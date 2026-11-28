@@ -56,7 +56,7 @@
   </branding>
 
   <releases>
-      <release version="2.10.0" date="2026-11-22" type="stable">
+      <release version="2.10.0" date="2026-11-29" type="stable">
         <description>
           <ul>
             <li>Fixed a security issue where any device on your network could make Go2TV send requests to internet, loopback or cloud addresses during device discovery.</li>
