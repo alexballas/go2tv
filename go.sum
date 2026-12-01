@@ -28,12 +28,12 @@ github.com/alexballas/go-ssdp v0.0.6-0.20261119000644-effbd3c03632 h1:jNbvLryTCM
 github.com/alexballas/go-ssdp v0.0.6-0.20261119000644-effbd3c03632/go.mod h1:bvfmHkfGgEntZVIbSzazSp6zSxD68BJGsLVASpcEHxI=
 github.com/alexballas/portal v0.5.1-0.20260919195621-cd0a66028e66 h1:4//lMfzkqL9h10j+2vFfd4SBGT8zU5lfGpfcLo184Hk=
 github.com/alexballas/portal v0.5.1-0.20260919195621-cd0a66028e66/go.mod h1:dR5jsSfTTvnMf3WVYVprxGAAN9ge+9S5tG6hl4xEpGQ=
-github.com/alexballas/refyne/v2 v2.8.116 h1:mEkz/WcxK2VMCPGEoV2U/q1AgN4t7KobTlmcdLDsIhQ=
-github.com/alexballas/refyne/v2 v2.8.116/go.mod h1:Aj+lAUYuQQqhkrQ8SG12hQuKrCOzWtYLBGeoPMt/nqY=
+github.com/alexballas/refyne/v2 v2.8.117-0.20261201182104-138a69b64ab4 h1:zAdpK9rkg2ufbOv7fhMqRBiQHtqt+R0X06Zh+eywiUU=
+github.com/alexballas/refyne/v2 v2.8.117-0.20261201182104-138a69b64ab4/go.mod h1:Aj+lAUYuQQqhkrQ8SG12hQuKrCOzWtYLBGeoPMt/nqY=
 github.com/alexballas/tunetag v0.0.0-20260922200838-ac09c80877d1 h1:GKfk+IfNDnxfTSIb7k1rLiFY7n6Y1Cdu9IBxf7BwdbA=
 github.com/alexballas/tunetag v0.0.0-20260922200838-ac09c80877d1/go.mod h1:HURLWYLMoZtxUiboPNZ5/en9npmAWfnC23RAOwgFv8Y=
-github.com/alexballas/xfilepicker v0.0.0-20260921231749-b5e595de2dba h1:sweDU88QeH2oticuDt3JAdsgAypvpiF1k+UxESzwPaE=
-github.com/alexballas/xfilepicker v0.0.0-20260921231749-b5e595de2dba/go.mod h1:ZHb4HlFuW4EljFwasYHIlkzcIe9IcQspWph8yqU50SM=
+github.com/alexballas/xfilepicker v0.0.0-20261201182126-2ba16ec397bd h1:aI6OUuLCoH2sMzxCz9ynnnOJJK/MCnIPVZNsB9vDkHM=
+github.com/alexballas/xfilepicker v0.0.0-20261201182126-2ba16ec397bd/go.mod h1:ibTnJ/ARzgeYuZ/4wzIl/GVwda/WqjnqMLWHwrn5r7w=
 github.com/anacrolix/btree v0.1.1 h1:igdFPLrt82L6qovzbEGSMkTeiwcU3EFIGl2K8XWocAc=
 github.com/anacrolix/btree v0.1.1/go.mod h1:KHWYRZuUULATjUGJC4dQDXx/BPOnWrJozGR6TndjOmc=
 github.com/anacrolix/chansync v0.8.0 h1:Z/YLVXRDMTy3jFfHKSwzCRVD88ldnFoM4THdWqLjNxM=
