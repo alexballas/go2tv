@@ -76,10 +76,13 @@
             <li>Fixed the CLI sometimes staying open after a Chromecast cast finished.</li>
             <li>Fixed piped MPEG-TS video not playing on Chromecast with -tc.</li>
             <li>Fixed transcoded Chromecast casts sometimes freezing a few seconds in.</li>
+            <li>Desktop App: Redesigned the file picker, with Back, Forward and Up, a path bar you can type a location into, search, sorting, a details list view, keyboard shortcuts and the bookmarks from your file manager.</li>
+            <li>Desktop App: Colors now match the Go2TV logo.</li>
             <li>Desktop App: Cast Desktop is no longer marked as experimental.</li>
             <li>Desktop App: Fixed an "RTMP server stopped unexpectedly" error appearing when an RTMP stream ended normally.</li>
             <li>Desktop App: Fixed memory not being released after closing the Playlist window.</li>
             <li>Windows: Fixed DLNA discovery finding no devices while another Go2TV instance is scanning.</li>
+            <li>Windows: Fixed choosing media, subtitles and folders on network shares (\\server\share).</li>
             <li>Linux: Fixed Cast Desktop failing on KDE Plasma with an "unexpected response from dbus" error, or hanging while it starts.</li>
             <li>Linux: Fixed Cast Desktop showing a garbled, repeated picture on displays with scaling enabled.</li>
             <li>Linux: Fixed sharing a single window with Cast Desktop on KDE Plasma failing with "invalid stream size 0x0".</li>
