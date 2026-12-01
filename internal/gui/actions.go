@@ -471,7 +471,7 @@ func openMediaPickerForWindow(screen *FyneScreen, w fyne.Window, onPaths func(*F
 
 		paths := make([]string, 0, len(readers))
 		for _, reader := range readers {
-			paths = append(paths, reader.URI().Path())
+			paths = append(paths, storage.LocalPath(reader.URI()))
 		}
 
 		checkInWindow(screen, onPaths(screen, paths), w)
@@ -574,7 +574,7 @@ func updateInternalSubsDropdownAsync(screen *FyneScreen, mediaFile string) {
 }
 
 func selectSubsFile(screen *FyneScreen, f fyne.URI) {
-	sfile := f.Path()
+	sfile := storage.LocalPath(f)
 	absSubtitlesFile, err := filepath.Abs(sfile)
 	check(screen, err)
 	if err != nil {

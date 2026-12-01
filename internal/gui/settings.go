@@ -166,7 +166,7 @@ func settingsWindow(s *FyneScreen) fyne.CanvasObject {
 				return
 			}
 
-			p := filepath.ToSlash(lu.Path())
+			p := filepath.ToSlash(storage.LocalPath(lu))
 			ffmpegTextEntry.SetText(p)
 		}, w)
 
