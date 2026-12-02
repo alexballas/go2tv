@@ -32,8 +32,8 @@ github.com/alexballas/refyne/v2 v2.8.118 h1:XGGOaJcKW5QUCEwcD+D0N5wK6MAPTg3u880p
 github.com/alexballas/refyne/v2 v2.8.118/go.mod h1:Aj+lAUYuQQqhkrQ8SG12hQuKrCOzWtYLBGeoPMt/nqY=
 github.com/alexballas/tunetag v0.0.0-20260922200838-ac09c80877d1 h1:GKfk+IfNDnxfTSIb7k1rLiFY7n6Y1Cdu9IBxf7BwdbA=
 github.com/alexballas/tunetag v0.0.0-20260922200838-ac09c80877d1/go.mod h1:HURLWYLMoZtxUiboPNZ5/en9npmAWfnC23RAOwgFv8Y=
-github.com/alexballas/xfilepicker v0.2.0 h1:KhHv7ozTblI2bXB99sVb7L17T8mkwJfuqp7/tcH1ANM=
-github.com/alexballas/xfilepicker v0.2.0/go.mod h1:c4ZrCxpErMK6UzWzyLFSaoP5c0gVlH/JCHJimyEhV1Y=
+github.com/alexballas/xfilepicker v0.3.0 h1:nCQCfyV60EKgvbE2O+/973a2Md8kN/ZjYW+wiDGyUZc=
+github.com/alexballas/xfilepicker v0.3.0/go.mod h1:c4ZrCxpErMK6UzWzyLFSaoP5c0gVlH/JCHJimyEhV1Y=
 github.com/anacrolix/btree v0.1.1 h1:igdFPLrt82L6qovzbEGSMkTeiwcU3EFIGl2K8XWocAc=
 github.com/anacrolix/btree v0.1.1/go.mod h1:KHWYRZuUULATjUGJC4dQDXx/BPOnWrJozGR6TndjOmc=
 github.com/anacrolix/chansync v0.8.0 h1:Z/YLVXRDMTy3jFfHKSwzCRVD88ldnFoM4THdWqLjNxM=
