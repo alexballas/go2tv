@@ -28,8 +28,8 @@ github.com/alexballas/go-ssdp v0.0.6-0.20261119000644-effbd3c03632 h1:jNbvLryTCM
 github.com/alexballas/go-ssdp v0.0.6-0.20261119000644-effbd3c03632/go.mod h1:bvfmHkfGgEntZVIbSzazSp6zSxD68BJGsLVASpcEHxI=
 github.com/alexballas/portal v0.5.1-0.20260919195621-cd0a66028e66 h1:4//lMfzkqL9h10j+2vFfd4SBGT8zU5lfGpfcLo184Hk=
 github.com/alexballas/portal v0.5.1-0.20260919195621-cd0a66028e66/go.mod h1:dR5jsSfTTvnMf3WVYVprxGAAN9ge+9S5tG6hl4xEpGQ=
-github.com/alexballas/refyne/v2 v2.8.117 h1:/Vwmz8mXPHTdiEjmvX+A4IlHkBB5wWBfJFH1Gbu/g3o=
-github.com/alexballas/refyne/v2 v2.8.117/go.mod h1:Aj+lAUYuQQqhkrQ8SG12hQuKrCOzWtYLBGeoPMt/nqY=
+github.com/alexballas/refyne/v2 v2.8.118 h1:XGGOaJcKW5QUCEwcD+D0N5wK6MAPTg3u880p12sX05k=
+github.com/alexballas/refyne/v2 v2.8.118/go.mod h1:Aj+lAUYuQQqhkrQ8SG12hQuKrCOzWtYLBGeoPMt/nqY=
 github.com/alexballas/tunetag v0.0.0-20260922200838-ac09c80877d1 h1:GKfk+IfNDnxfTSIb7k1rLiFY7n6Y1Cdu9IBxf7BwdbA=
 github.com/alexballas/tunetag v0.0.0-20260922200838-ac09c80877d1/go.mod h1:HURLWYLMoZtxUiboPNZ5/en9npmAWfnC23RAOwgFv8Y=
 github.com/alexballas/xfilepicker v0.1.0 h1:j+d0Jem2M3O97R2X7EUkVDZpz3X7kwLtayHND1+ROoQ=
