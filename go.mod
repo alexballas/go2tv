@@ -7,7 +7,7 @@ require (
 	github.com/alexballas/go-ssdp v0.0.6-0.20261119000644-effbd3c03632
 	github.com/alexballas/refyne/v2 v2.8.118
 	github.com/alexballas/tunetag v0.0.0-20260922200838-ac09c80877d1
-	github.com/alexballas/xfilepicker v0.1.0
+	github.com/alexballas/xfilepicker v0.2.0
 	github.com/anacrolix/torrent v1.61.1-0.20260927071845-d913b30f520e
 	github.com/buger/jsonparser v1.6.1
 	github.com/charmbracelet/bubbletea v1.3.10
