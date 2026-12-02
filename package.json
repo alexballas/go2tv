@@ -12,7 +12,7 @@
     "test:webui": "node --test internal/webui/src/client.test.js"
   },
   "devDependencies": {
-    "@tailwindcss/cli": "^4.1.14",
+    "@tailwindcss/cli": "^4.3.5",
     "esbuild": "^0.25.10",
     "prettier": "^3.6.2",
     "tailwindcss": "^4.1.14"
