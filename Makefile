@@ -147,6 +147,7 @@ windows: clean
 	CGO_CFLAGS="$(WINDOWS_CGO_INCLUDE)" \
 	CGO_CXXFLAGS="$(WINDOWS_CGO_INCLUDE)" \
 	CGO_LDFLAGS="$(WINDOWS_CGO_LDFLAGS)" \
+	CGO_LDFLAGS_ALLOW='-l:lib(stdc\+\+|winpthread)\.a' \
 	GOARCH=amd64 \
 	GOFLAGS="-ldflags=-linkmode=external -ldflags=-extldflags=-static" \
 	"$(WINDOWS_FYNE)" package \
