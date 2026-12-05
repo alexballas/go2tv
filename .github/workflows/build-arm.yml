@@ -28,16 +28,19 @@ jobs:
         go-version-file: go.mod
 
     - name: Install cross toolchain
-      run: sudo apt update && sudo apt install -y clang lld mmdebstrap fakeroot pkg-config
+      run: sudo apt update && sudo apt install -y clang lld llvm mmdebstrap fakeroot pkg-config
 
     - name: Build Raspbian Bookworm sysroot
       run: |
-        curl -fsSL https://archive.raspbian.org/raspbian.public.key -o "$RUNNER_TEMP/raspbian.asc"
-        gpg --show-keys --with-colons "$RUNNER_TEMP/raspbian.asc" | grep -q "^fpr:::::::::$RASPBIAN_KEY_FPR:"
+        # Export only the pinned key, so extra keys in the download are never trusted.
+        export GNUPGHOME=$(mktemp -d)
+        curl -fsSL https://archive.raspbian.org/raspbian.public.key | gpg -q --import
+        gpg -q --export "$RASPBIAN_KEY_FPR" > "$RUNNER_TEMP/raspbian.gpg"
+        test -s "$RUNNER_TEMP/raspbian.gpg"
         fakeroot mmdebstrap --mode=chrootless --variant=extract --architectures=armhf \
           --include=libc6-dev,libgcc-12-dev,libstdc++-12-dev,xorg-dev,libwayland-dev,libxkbcommon-dev,libegl-dev,libpipewire-0.3-dev \
           bookworm "$SYSROOT" \
-          "deb [signed-by=$RUNNER_TEMP/raspbian.asc] http://raspbian.raspberrypi.com/raspbian bookworm main"
+          "deb [signed-by=$RUNNER_TEMP/raspbian.gpg] http://raspbian.raspberrypi.com/raspbian bookworm main"
         # Absolute .so symlinks would resolve against the host; make them sysroot-relative.
         find "$SYSROOT/usr/lib" -lname '/*' | while read -r l; do ln -sfnr "$SYSROOT$(readlink "$l")" "$l"; done
 
@@ -45,11 +48,16 @@ jobs:
       run: |
         T="--target=arm-linux-gnueabihf -march=armv6 -mfpu=vfp -mfloat-abi=hard --sysroot=$SYSROOT"
         export GOOS=linux GOARCH=arm GOARM=6 CGO_ENABLED=1 \
-          CC="clang $T" CXX="clang++ $T" CGO_LDFLAGS="-fuse-ld=lld -no-pie" \
+          CC="clang $T" CXX="clang++ $T" CGO_LDFLAGS="-fuse-ld=lld -no-pie -Wl,--as-needed" \
           PKG_CONFIG_SYSROOT_DIR="$SYSROOT" \
           PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/arm-linux-gnueabihf/pkgconfig:$SYSROOT/usr/share/pkgconfig"
         go build -tags migrated_fynedo -ldflags "-s -w" -o go2tv ./cmd/go2tv
-        readelf -A go2tv | grep -q 'Tag_CPU_arch: v6$'
+        # ARMv7 canary: movw/movt don't exist on ARMv6. readelf -A can't tell:
+        # lld copies the first object's attributes (the Raspbian crt file).
+        n=$(llvm-objdump -d --mcpu=cortex-a15 go2tv | grep -cwE 'movw|movt' || true)
+        test "$n" = 0 || { echo "::error::$n ARMv7 movw/movt instructions in go2tv"; exit 1; }
+        # PipeWire/X11 are dlopened; hard deps would break startup on Pi OS Lite.
+        if readelf -d go2tv | grep -E 'NEEDED.*(libpipewire|libX11)'; then echo "::error::unexpected hard lib deps"; exit 1; fi
 
     - uses: actions/upload-artifact@v6
       with:
