@@ -4,41 +4,52 @@ on: [push]
 jobs:
   build:
     runs-on: ubuntu-24.04
+
+    # Cross-compile against a Raspbian sysroot, no emulation. Raspbian (not
+    # Debian armhf) because its libs/crt files are built for ARMv6; Debian's
+    # target ARMv7 and crash on a Pi Zero/1. Bookworm keeps glibc at 2.36.
+    env:
+      RASPBIAN_KEY_FPR: A0DA38D0D76E8B5D638872819165938D90FDDD2E
+      # Must stay outside the checkout, /tmp and GOMODCACHE: Go 1.27+ scans
+      # -L dirs there and rejects glibc's libc.so linker script.
+      SYSROOT: /home/runner/rpi-sysroot
+      # The pipewire pkg-config exposes -fno-strict-overflow as of PipeWire
+      # 1.6.0, which cgo rejects unless it is explicitly allowed.
+      CGO_CFLAGS_ALLOW: -fno-strict-overflow
+
     steps:
     - uses: actions/checkout@v6
 
     - name: Set env
       run: if grep -Fxq "devel" version.txt;then echo "GO2TV_VERSION=$(cat version.txt)";else echo "GO2TV_VERSION=v$(cat version.txt)";fi  >> $GITHUB_ENV
 
-    - uses: pguyot/arm-runner-action@v2
-      id: main_image
+    - uses: actions/setup-go@v6
       with:
-        copy_repository_path: /go2tv_dir
-        copy_artifact_path: go2tv
-        image_additional_mb: 4096
-        # Ubuntu doesn't target ARMv6. Bookworm (glibc 2.36) provides the
-        # Wayland/PipeWire headers this app needs; Bullseye's are too old.
-        # Pin the dated image so Raspberry Pi OS updates don't raise the ABI.
-        base_image: https://downloads.raspberrypi.org/raspios_lite_armhf/images/raspios_lite_armhf-2025-05-13/2025-05-13-raspios-bookworm-armhf-lite.img.xz
-        cpu: arm1176
-        commands: |
-            cd /
-            df -h
-            sudo apt update
-            sudo apt install -y xorg-dev libwayland-dev libxkbcommon-dev libegl-dev libpipewire-0.3-dev pkg-config
-            sudo apt clean
-            sudo rm -rf /var/lib/apt/lists/*
-            wget -nv https://go.dev/dl/go1.26.9.linux-armv6l.tar.gz
-            tar -xzf go1.26.9.linux-armv6l.tar.gz
-            rm go1.26.9.linux-armv6l.tar.gz
-            export GOROOT=/go
-            # The pipewire pkg-config exposes -fno-strict-overflow as of
-            # PipeWire 1.6.0, which cgo rejects unless it is explicitly allowed.
-            # Exported here rather than in a job-level env block because these
-            # commands run inside the emulated image, which that would not reach.
-            export CGO_CFLAGS_ALLOW=-fno-strict-overflow
-            cd /go2tv_dir
-            GOARM=6 /go/bin/go build -tags migrated_fynedo -ldflags "-s -w" -o go2tv ./cmd/go2tv
+        go-version-file: go.mod
+
+    - name: Install cross toolchain
+      run: sudo apt update && sudo apt install -y clang lld mmdebstrap fakeroot pkg-config
+
+    - name: Build Raspbian Bookworm sysroot
+      run: |
+        curl -fsSL https://archive.raspbian.org/raspbian.public.key -o "$RUNNER_TEMP/raspbian.asc"
+        gpg --show-keys --with-colons "$RUNNER_TEMP/raspbian.asc" | grep -q "^fpr:::::::::$RASPBIAN_KEY_FPR:"
+        fakeroot mmdebstrap --mode=chrootless --variant=extract --architectures=armhf \
+          --include=libc6-dev,libgcc-12-dev,libstdc++-12-dev,xorg-dev,libwayland-dev,libxkbcommon-dev,libegl-dev,libpipewire-0.3-dev \
+          bookworm "$SYSROOT" \
+          "deb [signed-by=$RUNNER_TEMP/raspbian.asc] http://raspbian.raspberrypi.com/raspbian bookworm main"
+        # Absolute .so symlinks would resolve against the host; make them sysroot-relative.
+        find "$SYSROOT/usr/lib" -lname '/*' | while read -r l; do ln -sfnr "$SYSROOT$(readlink "$l")" "$l"; done
+
+    - name: Package (Linux)
+      run: |
+        T="--target=arm-linux-gnueabihf -march=armv6 -mfpu=vfp -mfloat-abi=hard --sysroot=$SYSROOT"
+        export GOOS=linux GOARCH=arm GOARM=6 CGO_ENABLED=1 \
+          CC="clang $T" CXX="clang++ $T" CGO_LDFLAGS="-fuse-ld=lld -no-pie" \
+          PKG_CONFIG_SYSROOT_DIR="$SYSROOT" \
+          PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/arm-linux-gnueabihf/pkgconfig:$SYSROOT/usr/share/pkgconfig"
+        go build -tags migrated_fynedo -ldflags "-s -w" -o go2tv ./cmd/go2tv
+        readelf -A go2tv | grep -q 'Tag_CPU_arch: v6$'
 
     - uses: actions/upload-artifact@v6
       with:
