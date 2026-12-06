@@ -23,6 +23,17 @@ jobs:
     - uses: actions/setup-go@v6
       with:
         go-version-file: go.mod
+        # setup-go's key is shared with other workflows on the same image;
+        # whichever saves first wins, so -race objects were never cached.
+        cache: false
+
+    - uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: go-test-race-${{ matrix.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+        restore-keys: go-test-race-${{ matrix.os }}-
 
     - name: Install Linux deps
       # Subtitle rendering tests exercise FFmpeg's libass support.
