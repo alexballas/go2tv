@@ -48,8 +48,66 @@ func (m go2tvTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) c
 		}
 	}
 
+	if c, ok := brandColor(name, variant); ok {
+		return c
+	}
+
 	theme.InnerPadding()
 	return theme.DefaultTheme().Color(name, variant)
+}
+
+// Accent colours taken from the logo. Light mode uses the logo's own purple,
+// the midpoint of its magenta-to-cyan gradient, with white text on it. No
+// purple can carry white text and also stand out on the dark background, so
+// dark mode uses a lighter lavender with dark text instead. Links take the
+// logo's cyan end, darkened in light mode so they stay readable.
+type brandPalette struct {
+	primary, onPrimary, hyperlink color.NRGBA
+	selectionAlpha, focusAlpha    uint8
+}
+
+var (
+	brandLight = brandPalette{
+		primary:        color.NRGBA{R: 0x9b, G: 0x3b, B: 0xdd, A: 0xff},
+		onPrimary:      color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff},
+		hyperlink:      color.NRGBA{R: 0x0a, G: 0x7f, B: 0x8c, A: 0xff},
+		selectionAlpha: 0x38,
+		focusAlpha:     0x1f,
+	}
+	brandDark = brandPalette{
+		primary:        color.NRGBA{R: 0xbb, G: 0x7c, B: 0xf2, A: 0xff},
+		onPrimary:      color.NRGBA{R: 0x1a, G: 0x0b, B: 0x2e, A: 0xff},
+		hyperlink:      color.NRGBA{R: 0x4d, G: 0xd8, B: 0xde, A: 0xff},
+		selectionAlpha: 0x40,
+		focusAlpha:     0x26,
+	}
+)
+
+// brandColor returns go2tv's accent for the colour names derived from the
+// primary colour. Selection and focus are translucent primary, as in refyne.
+func brandColor(name fyne.ThemeColorName, variant fyne.ThemeVariant) (color.Color, bool) {
+	p := brandLight
+	if variant == theme.VariantDark {
+		p = brandDark
+	}
+
+	switch name {
+	case theme.ColorNamePrimary:
+		return p.primary, true
+	case theme.ColorNameForegroundOnPrimary:
+		return p.onPrimary, true
+	case theme.ColorNameHyperlink:
+		return p.hyperlink, true
+	case theme.ColorNameSelection:
+		c := p.primary
+		c.A = p.selectionAlpha
+		return c, true
+	case theme.ColorNameFocus:
+		c := p.primary
+		c.A = p.focusAlpha
+		return c, true
+	}
+	return nil, false
 }
 
 func (m go2tvTheme) Icon(name fyne.ThemeIconName) fyne.Resource {
