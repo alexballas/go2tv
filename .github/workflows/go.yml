@@ -43,7 +43,8 @@ jobs:
       run: go build -v ./...
 
     - name: Test
-      run: go test -race -v ./...
+      # -count=1: restored GOCACHE holds test results; always rerun.
+      run: go test -race -count=1 -v ./...
 
   webui:
     runs-on: ubuntu-latest
