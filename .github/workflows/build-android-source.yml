@@ -46,6 +46,14 @@ jobs:
           unzip -q "$archive"
           echo "ANDROID_NDK_HOME=$GITHUB_WORKSPACE/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
 
+      # Pinned FFmpeg/x264/libass build. build-android-ffmpeg.sh checks its own
+      # .build-key and rebuilds on mismatch, so a stale restore is safe.
+      - uses: actions/cache@v6
+        with:
+          path: build/ffmpeg-android-source
+          key: android-ffmpeg-${{ env.NDK_VERSION }}-${{ hashFiles('Makefile', 'scripts/build-android-ffmpeg.sh', 'scripts/build-android-subtitle-deps.sh', 'scripts/android-ffmpeg-deps.txt') }}
+          restore-keys: android-ffmpeg-${{ env.NDK_VERSION }}-
+
       - name: Build FFmpeg and package APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
