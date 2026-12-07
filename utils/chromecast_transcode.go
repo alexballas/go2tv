@@ -28,6 +28,10 @@ func escapeFFmpegPath(path string) string {
 // chromecastMinFragment (us): 8s validated on device; 4s still stalled.
 const chromecastMinFragment = "8000000"
 
+// chromecastFragInterleave: 8s fragments otherwise hold ~10MB video before
+// their audio (10M VBR); receiver then buffers whole file, plays at ~0.4x.
+var chromecastFragInterleave = []string{"-frag_interleave", "1"}
+
 // ServeChromecastTranscodedStream transcodes media to Chromecast-compatible format.
 // Output: fragmented MP4 with H.264 video and AAC audio for HTTP streaming.
 // The context is used to kill ffmpeg when the HTTP request is cancelled.
@@ -171,6 +175,7 @@ func ServeChromecastTranscodedStream(
 				// otherwise require downloading the entire low-frame-rate file.
 				// Exactly 8s, not 1s: short fragments stall the receiver (below).
 				args = append(args, "-frag_duration", chromecastMinFragment, "-min_frag_duration", chromecastMinFragment)
+				args = append(args, chromecastFragInterleave...)
 			case fileInput && plan.codec != "libx264":
 				// Chromecast intermittently stalls for good at the first fragment
 				// boundary when it falls within ~5s of the start (1s GOP: stuck at
@@ -178,6 +183,7 @@ func ServeChromecastTranscodedStream(
 				// libx264 here keeps its long default GOP, which never stalled;
 				// a minimum would delay its first fragment to the second keyframe.
 				args = append(args, "-min_frag_duration", chromecastMinFragment)
+				args = append(args, chromecastFragInterleave...)
 			}
 			args = append(
 				args,

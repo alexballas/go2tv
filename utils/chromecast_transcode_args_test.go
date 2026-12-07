@@ -56,6 +56,8 @@ printf '%s\n' "$@" > "$GO2TV_CHROMECAST_ARGS"
 // the receiver stall for good at ~3s in roughly a third of -tc casts and skips.
 // Short-GOP file transcodes and torrent burn-in need long fragments; torrent
 // burn-in also caps them so playback starts before the download completes.
+// Long fragments interleave A/V: 8s non-interleaved fragments at 10M VBR
+// made the receiver buffer the whole file, then play at ~0.4x.
 // Live pipes keep fast startup.
 func TestChromecastTranscodeFragmentLength(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -126,6 +128,11 @@ case " $* " in *" -movflags "*) printf '%s\n' "$@" > "$GO2TV_CHROMECAST_ARGS" ;;
 				if !flag.want && i >= 0 {
 					t.Fatalf("args = %q, want no %s", args, flag.name)
 				}
+			}
+			// Long fragments must interleave A/V, else receiver plays ~0.4x.
+			i := slices.Index(args, "-frag_interleave")
+			if interleaved := i >= 0 && i+1 < len(args) && args[i+1] == "1"; interleaved != tc.wantMin {
+				t.Fatalf("args = %q, want -frag_interleave 1: %v", args, tc.wantMin)
 			}
 		})
 	}
