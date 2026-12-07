@@ -1,4 +1,4 @@
-FROM golang:1.26
+FROM golang:1.27
 
 ARG DEBIAN_FRONTEND=noninteractive
 RUN \
