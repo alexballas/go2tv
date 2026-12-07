@@ -56,7 +56,7 @@
   </branding>
 
   <releases>
-      <release version="2.10.1" date="2026-12-07" type="stable">
+      <release version="2.10.1" date="2026-12-08" type="stable">
         <description>
           <ul>
             <li>Fixed transcoded Chromecast casts using hardware encoding, including torrents, taking a long time to start and then playing in slow motion or not starting after skipping.</li>
