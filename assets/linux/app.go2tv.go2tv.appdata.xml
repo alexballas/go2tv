@@ -56,6 +56,14 @@
   </branding>
 
   <releases>
+      <release version="2.10.1" date="2026-12-07" type="stable">
+        <description>
+          <ul>
+            <li>Fixed transcoded Chromecast casts using hardware encoding, including torrents, taking a long time to start and then playing in slow motion or not starting after skipping.</li>
+          </ul>
+        </description>
+        <url type="details">https://github.com/alexballas/go2tv/releases/tag/v2.10.1</url>
+      </release>
       <release version="2.10.0" date="2026-12-06" type="stable">
         <description>
           <ul>
