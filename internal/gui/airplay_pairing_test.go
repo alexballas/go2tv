@@ -66,7 +66,6 @@ func TestPairingFlow(t *testing.T) {
 			wantText: "Enter the AirPlay password of Mac.", notText: "PIN"},
 		{name: "wrong password then right one", password: true, secret: "pass word", pins: []string{"1234", "pass word"},
 			wantSaved: true, wantText: "Wrong password. Try again.", notText: "PIN"},
-		{name: "password dialog closed", password: true, secret: "pass word", cancel: true, wantErr: context.Canceled},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {

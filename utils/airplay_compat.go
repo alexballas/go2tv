@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 )
@@ -103,11 +104,17 @@ const (
 	airPlayEAC3Channels = 6
 )
 
-// Extensions AirPlay receivers play as-is when probing is impossible.
-var airPlayBlindDirectExts = []string{"mp4", "m4v", "mov", "m4a", "mp3", "wav", "flac", "aac"}
+// airPlayDirectExts are the containers AirPlay receivers open as-is.
+var airPlayDirectExts = []string{"mp4", "m4v", "mov", "m4a", "mp3", "wav", "flac", "aac"}
 
-// AirPlayDecide picks how to cast a local media item (design decision table
-// rows 0 and 4-15; remote URLs are decided by the caller).
+// AirPlayDirectExt reports whether AirPlay receivers open files with
+// extension ext (dot optional, any case) as-is, without a probe.
+func AirPlayDirectExt(ext string) bool {
+	return slices.Contains(airPlayDirectExts, strings.ToLower(strings.TrimPrefix(ext, ".")))
+}
+
+// AirPlayDecide picks how to cast a local media item; remote URLs are
+// decided by the caller.
 func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
 	ext := strings.ToLower(strings.TrimPrefix(in.Ext, "."))
 	s := in.Streams
@@ -131,7 +138,7 @@ func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
 	burn := in.Subtitle == AirPlaySubtitleBitmap || (in.Burn && in.Subtitle != AirPlaySubtitleNone)
 	webVTT := in.Subtitle == AirPlaySubtitleText && !burn
 
-	// Row 0: user toggle or subtitles that only burn-in can show.
+	// User toggle or subtitles that only burn-in can show.
 	if in.ForceTranscode || burn {
 		reason := "Transcoding requested"
 		switch {
@@ -143,9 +150,9 @@ func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
 		return airPlayTranscode(s, audio, audioNum, in.ForceTranscode, burn, webVTT, reason)
 	}
 
-	// Row 15: probe failed or ffprobe missing.
+	// Probe failed or ffprobe missing.
 	if s == nil || s.Video == nil {
-		if slices.Contains(airPlayBlindDirectExts, ext) {
+		if AirPlayDirectExt(ext) {
 			return AirPlayDecision{Mode: AirPlayDirect, Reason: "Media not probed: playing directly"}
 		}
 		return airPlayTranscode(s, audio, audioNum, true, false, webVTT, "Unknown media format: transcoding")
@@ -168,7 +175,7 @@ func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
 		return d
 	}
 
-	// Rows 8-13: video copies into fMP4 HLS.
+	// Video copies into fMP4 HLS.
 	d := AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, VideoTag: tag, WebVTT: webVTT}
 	setAirPlayAudio(&d, s, audio, audioNum, false)
 	switch {
@@ -199,7 +206,7 @@ func inferAirPlayKind(ext string, s *MediaStreams) string {
 	}
 }
 
-// decideAirPlayAudio covers audio files (rows 5-6).
+// decideAirPlayAudio covers audio files.
 func decideAirPlayAudio(in AirPlayDecisionInput, ext string) AirPlayDecision {
 	toAAC := AirPlayDecision{Mode: AirPlayAudioFile, AudioCodec: "aac", AudioTrack: in.AudioTrack}
 	if in.Streams == nil {
@@ -282,7 +289,7 @@ func airPlayVideoTarget(v *VideoStream) (tag string, ok bool, why string) {
 	case "hevc":
 		if !slices.Contains([]string{"", "main", "main 10"}, profile) || v.BitDepth > 10 ||
 			!slices.Contains([]string{"", "yuv420p", "yuv420p10le"}, v.PixFmt) {
-			return "", false, "HEVC " + nonEmpty(v.Profile, v.PixFmt)
+			return "", false, "HEVC " + cmp.Or(v.Profile, v.PixFmt, "format")
 		}
 		if v.DVProfile == 5 {
 			// No HDR10 base layer: the dvh1 tag is what makes it play.
@@ -312,16 +319,7 @@ func h264ProfileLabel(v *VideoStream) string {
 	case strings.HasPrefix(v.PixFmt, "yuv444"):
 		return "4:4:4"
 	}
-	return nonEmpty(v.Profile, v.PixFmt)
-}
-
-func nonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return "format"
+	return cmp.Or(v.Profile, v.PixFmt, "format")
 }
 
 // airPlayMP4Container reports an MP4/MOV the receiver can open directly: the

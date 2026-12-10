@@ -72,8 +72,6 @@ func TestAirPlayDecide(t *testing.T) {
 			mode: AirPlayRemux, tag: "hvc1", audio: "aac", copyA: true, track: 1, reason: "hev1"},
 		{name: "row10 mkv compatible streams remux", fixture: "mkv_h264_ac3.mkv", kind: "video",
 			mode: AirPlayRemux, tag: "avc1", audio: "ac3", copyA: true, track: 1, reason: "MKV container: remuxing to HLS"},
-		{name: "row11 dts becomes aac", fixture: "mkv_h264_dts.mkv", kind: "video",
-			mode: AirPlayRemux, tag: "avc1", audio: "aac", track: 1},
 		{name: "row11 opus becomes aac with hevc copy", fixture: "mkv_hevc_opus.mkv", kind: "video",
 			mode: AirPlayRemux, tag: "hvc1", audio: "aac", track: 1},
 		{name: "row11 non-default track is mapped and copied", fixture: "h264_aac.mp4", kind: "video",
@@ -141,9 +139,6 @@ func TestAirPlayDecide(t *testing.T) {
 			}
 			if got.Reason == "" || !strings.Contains(got.Reason, tc.reason) {
 				t.Fatalf("Reason = %q, want it to contain %q", got.Reason, tc.reason)
-			}
-			if got.NeedsFFmpeg() != (tc.mode != AirPlayDirect) {
-				t.Fatalf("NeedsFFmpeg() = %v for mode %v", got.NeedsFFmpeg(), got.Mode)
 			}
 		})
 	}

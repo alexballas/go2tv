@@ -12,10 +12,9 @@ import (
 	"go2tv.app/go2tv/v2/utils"
 )
 
-// airplayCompatKey identifies a probe result. The device type keeps a
-// Chromecast check of the same file from standing in for AirPlay.
+// airplayCompatKey identifies an AirPlay probe result.
 type airplayCompatKey struct {
-	path, deviceType, ffmpeg string
+	path, ffmpeg string
 }
 
 type airplayCompatProbe struct {
@@ -32,7 +31,7 @@ func (s *FyneScreen) airplayCompatibilityPending() bool {
 	if s.selectedDeviceType != devices.DeviceTypeAirPlay {
 		return false
 	}
-	key := airplayCompatKey{airplayCompatMediaKey(s), devices.DeviceTypeAirPlay, s.ffmpegPath}
+	key := airplayCompatKey{airplayCompatMediaKey(s), s.ffmpegPath}
 	rt := airplayRT(s)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
@@ -55,7 +54,7 @@ func checkAirPlayCompatibility(screen *FyneScreen, path string) {
 			// Images always render a still; nothing to probe.
 			return
 		}
-		key := airplayCompatKey{path, deviceType, ffmpeg}
+		key := airplayCompatKey{path, ffmpeg}
 		rt := airplayRT(screen)
 		rt.mu.Lock()
 		if _, done := rt.compat[key]; done || (rt.compatProbe != nil && rt.compatProbe.key == key) {
@@ -135,7 +134,7 @@ func airplayCompatibilityNote(screen *FyneScreen) string {
 	if screen.airplayCompatibilityPending() {
 		return lang.L("Checking media compatibility…")
 	}
-	key := airplayCompatKey{airplayCompatMediaKey(screen), devices.DeviceTypeAirPlay, screen.ffmpegPath}
+	key := airplayCompatKey{airplayCompatMediaKey(screen), screen.ffmpegPath}
 	rt := airplayRT(screen)
 	rt.mu.Lock()
 	d, ok := rt.compat[key]

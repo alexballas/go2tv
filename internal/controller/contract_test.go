@@ -25,9 +25,6 @@ func TestErrorContract(t *testing.T) {
 		{name: "canceled", err: context.Canceled, code: CodeCanceled},
 		{name: "deadline", err: context.DeadlineExceeded, code: CodeDeadline},
 		{name: "unknown", err: errors.New("adapter failed"), code: CodeInternal},
-		{name: "pairing required from adapter", err: fmt.Errorf("Factory.Open: %w", playback.ErrPairingRequired), code: CodePairingRequired},
-		{name: "unsupported from adapter", err: fmt.Errorf("volume: %w", playback.ErrUnsupported), code: CodeUnsupported},
-		{name: "receiver never started", err: fmt.Errorf("load: %w", playback.ErrAirPlayNotStarted), code: CodeUnplayable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -37,36 +34,35 @@ func TestErrorContract(t *testing.T) {
 		})
 	}
 
-	// Clients act on these codes, e.g. opening pairing and retrying play.
-	roundTrips := []struct {
-		err     error
-		message string
+	// Clients act on these codes (e.g. open pairing) and show the message;
+	// session failures also surface it as the snapshot LastError.
+	userFacing := []struct {
+		name      string
+		err       error
+		code      ErrorCode
+		message   string
+		lastError bool
 	}{
-		{playback.ErrPairingRequired, "pair with this AirPlay device first"},
-		{playback.ErrUnsupported, "not supported by this device"},
-		{playback.ErrAirPlayNotStarted, "device could not play this media"},
+		{"pairing required", playback.ErrPairingRequired, CodePairingRequired, "pair with this AirPlay device first", true},
+		{"unsupported", playback.ErrUnsupported, CodeUnsupported, "not supported by this device", false},
+		{"receiver never started", playback.ErrAirPlayNotStarted, CodeUnplayable, "device could not play this media", true},
+		// Missing FFmpeg stays "unsupported" but must not blame the device.
+		{"missing FFmpeg", fmt.Errorf("%w: %w", playback.ErrUnsupported, playback.ErrFFmpegRequired), CodeUnsupported, "FFmpeg is needed to play this media on this device", false},
+		{"accept prompt unanswered", playback.ErrNotAccepted, CodeInternal, "accept the AirPlay request on the device, then try again", true},
+		// An unreachable media server must point at the network, not the codec.
+		{"media server unreachable", playback.ErrAirPlayCannotFetch, CodeInternal, "device could not load the media; check that a firewall is not blocking go2tv", true},
 	}
-	for _, tt := range roundTrips {
-		t.Run(tt.message, func(t *testing.T) {
-			result := fail("request", 1, fmt.Errorf("adapter: %w", tt.err))
-			if result.Message != tt.message || !errors.Is(result.Err(), tt.err) {
+	for _, tt := range userFacing {
+		t.Run(tt.name, func(t *testing.T) {
+			err := fmt.Errorf("adapter: %w", tt.err)
+			result := fail("request", 1, err)
+			if result.Code != tt.code || result.Message != tt.message || ErrorCodeOf(result.Err()) != tt.code {
 				t.Fatalf("result = %#v, err = %v", result, result.Err())
 			}
+			if tt.lastError && playbackFailure(err) != tt.message {
+				t.Fatalf("LastError = %q", playbackFailure(err))
+			}
 		})
-	}
-
-	// Missing FFmpeg stays "unsupported" but must not blame the device.
-	noFFmpeg := fail("request", 1, fmt.Errorf("start: %w: %w", playback.ErrUnsupported, playback.ErrFFmpegRequired))
-	if noFFmpeg.Code != CodeUnsupported || noFFmpeg.Message != "FFmpeg is needed to play this media on this device" {
-		t.Fatalf("missing FFmpeg result = %#v", noFFmpeg)
-	}
-	// An unanswered Mac accept prompt must tell the user what to do.
-	if msg := playbackFailure(fmt.Errorf("open: %w", playback.ErrNotAccepted)); msg != "accept the AirPlay request on the device, then try again" {
-		t.Fatalf("not accepted message = %q", msg)
-	}
-	// An unreachable media server must point at the network, not the codec.
-	if msg := playbackFailure(fmt.Errorf("load: %w", playback.ErrAirPlayCannotFetch)); msg != "device could not load the media; check that a firewall is not blocking go2tv" {
-		t.Fatalf("cannot fetch message = %q", msg)
 	}
 
 	result := fail("request", 7, ErrConflict)

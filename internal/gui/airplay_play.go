@@ -31,12 +31,15 @@ var errAirPlayStale = fmt.Errorf("airplay: action replaced: %w", context.Cancele
 const (
 	// airplayControlTimeout bounds one control round trip (pause, seek, volume).
 	airplayControlTimeout = 10 * time.Second
+	// airplayVolumeStep is one volume button press, in percent.
+	airplayVolumeStep = 5
 	// airplayDefaultVolume is the assumed level when neither go2tv set one on
 	// the client nor the receiver reports one (GET_PARAMETER is unverified).
 	airplayDefaultVolume = 50
 )
 
-// airplayPlayInput is one item to cast; G2/G3 build it from their widgets.
+// airplayPlayInput is one item to cast, built from the desktop or mobile
+// widgets (desktopAirPlayInput, airplayMobilePlay).
 type airplayPlayInput struct {
 	// MediaPath is a local file or torrent logical path. With Open it only
 	// names the media (extension).
@@ -692,6 +695,14 @@ func airplayVolume(screen *FyneScreen) (int, error) {
 		return 0, fmt.Errorf("airplayVolume: %w", err)
 	}
 	return level, nil
+}
+
+// airplayVolumeDelta is the level change of one volume up or down press.
+func airplayVolumeDelta(up bool) int {
+	if up {
+		return airplayVolumeStep
+	}
+	return -airplayVolumeStep
 }
 
 // airplayAdjustVolume steps the level by delta and returns the new level.

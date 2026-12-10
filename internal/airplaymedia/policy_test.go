@@ -6,6 +6,7 @@ import (
 	"go2tv.app/go2tv/v2/airplay"
 )
 
+// Mime-only and no-FFmpeg cases; the rest run end to end in TestPrepare.
 func TestExternalURLPolicy(t *testing.T) {
 	tt := []struct {
 		name         string
@@ -17,24 +18,12 @@ func TestExternalURLPolicy(t *testing.T) {
 		wantSeekable bool
 		wantProbe    bool
 	}{
-		{name: "hls by extension streams", url: "https://cdn.example/live/index.m3u8?x=1", live: true, ffmpeg: true,
-			wantForm: FormDirectURL, wantPlay: airplay.MediaTypeStreaming, wantLive: true},
 		{name: "hls by mime streams and never transcodes", url: "https://cdn.example/play", mime: "application/x-mpegURL", ffmpeg: true,
 			wantForm: FormDirectURL, wantPlay: airplay.MediaTypeStreaming, wantSeekable: true},
-		{name: "mp3 radio plays directly as live file", url: "http://radio.example:8000/stream", mime: "audio/mpeg", live: true, ffmpeg: true,
-			wantForm: FormDirectURL, wantPlay: airplay.MediaTypeFile, wantLive: true},
-		{name: "aac radio plays directly as live file", url: "http://radio.example/aac", mime: "audio/aacp", live: true, ffmpeg: true,
-			wantForm: FormDirectURL, wantPlay: airplay.MediaTypeFile, wantLive: true},
-		{name: "ogg radio relays as live hls", url: "http://radio.example/stream.ogg", mime: "application/ogg", live: true, ffmpeg: true,
-			wantForm: FormLiveHLS, wantPlay: airplay.MediaTypeStreaming, wantLive: true},
 		{name: "ogg radio without ffmpeg is best effort", url: "http://radio.example/stream.ogg", mime: "audio/ogg; codecs=opus", live: true,
 			wantForm: FormDirectURL, wantPlay: airplay.MediaTypeFile, wantLive: true},
-		{name: "remote mp4 plays directly", url: "https://media.example/movie.MP4", ffmpeg: true,
-			wantForm: FormDirectURL, wantPlay: airplay.MediaTypeFile, wantSeekable: true},
 		{name: "remote mp4 by mime plays directly", url: "https://media.example/get?id=7", mime: "video/mp4", ffmpeg: true,
 			wantForm: FormDirectURL, wantPlay: airplay.MediaTypeFile, wantSeekable: true},
-		{name: "remote mkv is probed", url: "https://media.example/movie.mkv", mime: "video/x-matroska", ffmpeg: true,
-			wantForm: FormDirectURL, wantPlay: airplay.MediaTypeFile, wantSeekable: true, wantProbe: true},
 		{name: "remote mkv without ffmpeg is best effort", url: "https://media.example/movie.mkv",
 			wantForm: FormDirectURL, wantPlay: airplay.MediaTypeFile, wantSeekable: true},
 	}

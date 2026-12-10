@@ -294,8 +294,8 @@ func (m *guiMPRIS) setVolume(value float64) {
 }
 
 // airplayKnownVolume is the level the AirPlay cast's client knows (set
-// through it, or read by a volume step). It never asks the receiver
-// (GET_PARAMETER is unverified): this read runs unprompted on every cast.
+// through it, or read by a volume step). It never asks the receiver for its
+// level (GET_PARAMETER is unverified): this read runs unprompted on every cast.
 func airplayKnownVolume(s *FyneScreen) (int, bool) {
 	client := s.activeAirPlayClient()
 	if client == nil {

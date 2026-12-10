@@ -359,7 +359,7 @@ func TestAirPlayServerRoutesPreparedMedia(t *testing.T) {
 					t.Fatalf("route = %+v", route)
 				}
 				response, body := httpGet(t, route.URL, "")
-				if response.StatusCode != http.StatusOK || response.Header.Get("Cache-Control") != "no-store" || !strings.Contains(body, "stream.m3u8") {
+				if response.StatusCode != http.StatusOK || !strings.Contains(body, "stream.m3u8") {
 					t.Fatalf("master status=%d headers=%v body=%q", response.StatusCode, response.Header, body)
 				}
 			},

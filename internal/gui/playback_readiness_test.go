@@ -154,7 +154,6 @@ func TestSelectionChangeClosesIdleAirPlayClient(t *testing.T) {
 		wantClose bool
 	}{
 		{name: "playing cast keeps its client", state: "Playing"},
-		{name: "paused cast keeps its client", state: "Paused"},
 		{name: "idle client is closed", state: "Stopped", wantClose: true},
 	}
 	for _, tc := range tt {

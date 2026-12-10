@@ -15,45 +15,22 @@ import (
 	"time"
 )
 
-func TestStillVideoArgs(t *testing.T) {
+// The libx264 path is covered by rendering real stills below.
+func TestStillVideoArgsHardwareFallback(t *testing.T) {
 	vaapi := transcodeHardwareEncoderPlan(videoEncoderProfileAirPlay, "h264_vaapi", []string{"-vaapi_device", "/dev/dri/renderD128"})
-	tt := []struct {
-		name      string
-		plan      *videoEncoderPlan
-		codec     string
-		vfSuffix  string
-		stillTune bool
-	}{
-		{name: "libx264", codec: "libx264", vfSuffix: ",format=yuv420p", stillTune: true},
-		// Without libx264 the hardware encoder needs its device and upload.
-		{name: "hardware fallback", plan: &vaapi, codec: "h264_vaapi", vfSuffix: ",format=nv12,hwupload"},
+	args := stillVideoArgs("ffmpeg", "photo.jpg", 30*time.Second, "out.tmp", &vaapi)
+	// Without libx264 the hardware encoder needs its device and upload.
+	if device, input := slices.Index(args, "-vaapi_device"), slices.Index(args, "-i"); device < 0 || device > input {
+		t.Fatalf("device args must precede -i: %q", args)
 	}
-	for _, tc := range tt {
-		t.Run(tc.name, func(t *testing.T) {
-			args := stillVideoArgs("ffmpeg", "photo.jpg", 30*time.Second, "out.tmp", tc.plan)
-			input := slices.Index(args, "-i")
-			if input < 0 || args[input+1] != "photo.jpg" {
-				t.Fatalf("input missing: %q", args)
-			}
-			if tc.plan != nil && slices.Index(args, "-vaapi_device") > input {
-				t.Fatalf("device args must precede -i: %q", args)
-			}
-			if got := argAfter(args, "-c:v"); got != tc.codec {
-				t.Fatalf("-c:v = %q, want %q", got, tc.codec)
-			}
-			if got := argAfter(args, "-vf"); !strings.HasSuffix(got, tc.vfSuffix) {
-				t.Fatalf("-vf = %q, want suffix %q", got, tc.vfSuffix)
-			}
-			if got := argAfter(args, "-tune") == "stillimage"; got != tc.stillTune {
-				t.Fatalf("-tune stillimage = %v, want %v", got, tc.stillTune)
-			}
-			if got := argAfter(args, "-t"); got != "30.000" {
-				t.Fatalf("-t = %q, want 30.000", got)
-			}
-			if args[len(args)-1] != "out.tmp" || argAfter(args, "-f") != "mp4" {
-				t.Fatalf("output must be the temp file as mp4: %q", args)
-			}
-		})
+	if got := argAfter(args, "-c:v"); got != "h264_vaapi" {
+		t.Fatalf("-c:v = %q, want h264_vaapi", got)
+	}
+	if got := argAfter(args, "-vf"); !strings.HasSuffix(got, ",format=nv12,hwupload") {
+		t.Fatalf("-vf = %q, want hardware upload", got)
+	}
+	if slices.Contains(args, "-tune") {
+		t.Fatalf("-tune is libx264 only: %q", args)
 	}
 }
 

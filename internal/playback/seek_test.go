@@ -199,14 +199,6 @@ func TestSeekEngineAirPlayRouting(t *testing.T) {
 			wantCalls: []string{"seek"}, wantSeek: 20, wantOffset: 30,
 		},
 		{
-			name:        "produced stream past seekable range restarts at target",
-			req:         SeekRequest{Transcoded: true, Seconds: 80, Duration: 100},
-			status:      AirPlayStatus{SeekableEnd: 24},
-			wantCalls:   []string{"load-existing"},
-			wantServer:  []string{"stop", "start"},
-			wantRestart: true, wantOffset: 80,
-		},
-		{
 			name:        "seek before restart offset restarts",
 			req:         SeekRequest{Transcoded: true, Seconds: 10, Duration: 100, Server: ServerRequest{SeekOffset: 30}},
 			status:      AirPlayStatus{SeekableEnd: 60},

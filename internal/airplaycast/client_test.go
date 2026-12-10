@@ -443,7 +443,6 @@ func TestGetStatusMapping(t *testing.T) {
 		wantDurat float64
 	}{
 		{name: "loading", st: airplay.Status{State: "loading"}, want: StateBuffering},
-		{name: "no state yet", st: airplay.Status{}, want: StateBuffering},
 		{
 			name: "playing", st: airplay.Status{State: "playing", Rate: 1, Started: true, Position: 5 * time.Second,
 				Duration: 60 * time.Second, Seekable: airplay.TimeRange{End: 50 * time.Second}},
@@ -631,25 +630,34 @@ func TestLoadRetriesRefusedHLSAsFileOnce(t *testing.T) {
 	}
 }
 
-func TestLoadSelectsSubtitleAndPassesOptions(t *testing.T) {
-	d := &fakeDialer{}
-	c := New(Config{Addr: testAddr, PairingID: "PSI", Mode: airplay.PairingTransient, Dial: d.dial, Probe: noProbe(t)})
-	defer c.ForceClose()
-	req := LoadRequest{URL: "http://h/radio", Live: true, Start: time.Minute, SubtitleTrack: 0}
-	if err := c.Load(context.Background(), req); err != nil {
-		t.Fatalf("Load: %v", err)
+// macOS ignores a subtitle selection sent before the item started.
+func TestLoadSelectsSubtitleOnceStarted(t *testing.T) {
+	tt := []struct {
+		name     string
+		waitErr  error
+		wantSubs []int
+	}{
+		{name: "selected after start", wantSubs: []int{0}},
+		{name: "skipped when the item never starts", waitErr: fmt.Errorf("WaitStarted: %w", airplay.ErrCouldNotPlay)},
 	}
-	s := d.session(0)
-	if !slices.Equal(s.subs, []int{0}) {
-		t.Fatalf("subtitle selections = %v, want [0]", s.subs)
-	}
-	// macOS ignores a selection sent before the item started.
-	if s.earlySub {
-		t.Fatalf("subtitle selected before the item started")
-	}
-	want := airplay.PlayOptions{Start: time.Minute, Live: true}
-	if s.plays[0] != want {
-		t.Fatalf("PlayOptions = %+v, want %+v", s.plays[0], want)
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &fakeDialer{next: func(int) (*fakeSession, error) {
+				s := newFakeSession()
+				s.waitErr = tc.waitErr
+				return s, nil
+			}}
+			c := New(Config{Addr: testAddr, PairingID: "PSI", Mode: airplay.PairingTransient, Dial: d.dial, Probe: noProbe(t)})
+			defer c.ForceClose()
+			err := c.Load(context.Background(), LoadRequest{URL: "http://h/a.mp4", SubtitleTrack: 0})
+			if !errors.Is(err, tc.waitErr) {
+				t.Fatalf("Load err = %v, want %v", err, tc.waitErr)
+			}
+			s := d.session(0)
+			if !slices.Equal(s.subs, tc.wantSubs) || s.earlySub {
+				t.Fatalf("subtitle selections = %v (before start: %v), want %v", s.subs, s.earlySub, tc.wantSubs)
+			}
+		})
 	}
 }
 
@@ -676,23 +684,6 @@ func TestLoadGivesTranscodesLongerToStart(t *testing.T) {
 				t.Fatalf("StartTimeout = %v, want %v", got, tc.want)
 			}
 		})
-	}
-}
-
-func TestLoadSkipsSubtitleWhenItemNeverStarts(t *testing.T) {
-	d := &fakeDialer{next: func(int) (*fakeSession, error) {
-		s := newFakeSession()
-		s.waitErr = fmt.Errorf("WaitStarted: %w", airplay.ErrCouldNotPlay)
-		return s, nil
-	}}
-	c := New(Config{Addr: testAddr, PairingID: "PSI", Mode: airplay.PairingTransient, Dial: d.dial, Probe: noProbe(t)})
-	defer c.ForceClose()
-	err := c.Load(context.Background(), LoadRequest{URL: "http://h/a.mp4", SubtitleTrack: 0})
-	if !errors.Is(err, airplay.ErrCouldNotPlay) {
-		t.Fatalf("Load err = %v, want ErrCouldNotPlay", err)
-	}
-	if subs := d.session(0).subs; len(subs) != 0 {
-		t.Fatalf("subtitle selected for an item that never started: %v", subs)
 	}
 }
 

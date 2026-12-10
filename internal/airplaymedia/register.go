@@ -54,18 +54,6 @@ func (p *Prepared) Register(srv *httphandlers.HTTPserver, base string) (string, 
 	}
 }
 
-// Unregister removes p's route from srv (nil = the server it is registered
-// on), cancelling in-flight requests. Safe to call when not registered.
-func (p *Prepared) Unregister(srv *httphandlers.HTTPserver) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.srv == nil || (srv != nil && srv != p.srv) {
-		return
-	}
-	unregister(p.srv, p.route, p.hls)
-	p.srv, p.route = nil, ""
-}
-
 func unregister(srv *httphandlers.HTTPserver, route string, hls bool) {
 	switch {
 	case srv == nil || route == "":

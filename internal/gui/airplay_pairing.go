@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/container"
 	"github.com/alexballas/refyne/v2/dialog"
 	"github.com/alexballas/refyne/v2/driver/mobile"
@@ -19,9 +19,6 @@ import (
 	"go2tv.app/go2tv/v2/internal/airplaycreds"
 	"go2tv.app/go2tv/v2/internal/logging"
 )
-
-// airplayPINLength is the length of the PIN AirPlay receivers show.
-const airplayPINLength = 4
 
 var (
 	errNoPairingWindow = errors.New("no window to show the AirPlay pairing dialog")
@@ -68,7 +65,7 @@ func (f *pairingFlow) valid(s string) bool {
 	if f.password {
 		return s != ""
 	}
-	return validAirPlayPIN(s)
+	return airplaycast.ValidPIN(s)
 }
 
 // startText is what the dialog shows before the first stage.
@@ -77,18 +74,6 @@ func (f *pairingFlow) startText() string {
 		return fmt.Sprintf(lang.L("Enter the AirPlay password of %s."), f.name)
 	}
 	return fmt.Sprintf(lang.L("Requesting a PIN from %s… If asked, accept the AirPlay request there."), f.name)
-}
-
-func validAirPlayPIN(pin string) bool {
-	if utf8.RuneCountInString(pin) != airplayPINLength {
-		return false
-	}
-	for _, r := range pin {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 func (f *pairingFlow) stage(s airplaycast.PairStage) {
@@ -170,7 +155,7 @@ func (f *pairingFlow) run(ctx context.Context, cfg airplaycast.PairConfig,
 	return pair(ctx, cfg)
 }
 
-// pinEntry accepts up to airplayPINLength digits and asks mobile platforms
+// pinEntry accepts up to airplaycast.PINLength digits and asks mobile platforms
 // for the number keyboard.
 type pinEntry struct {
 	widget.Entry
@@ -184,7 +169,7 @@ func newPINEntry() *pinEntry {
 }
 
 func (e *pinEntry) TypedRune(r rune) {
-	if r < '0' || r > '9' || utf8.RuneCountInString(e.Text) >= airplayPINLength {
+	if r < '0' || r > '9' || utf8.RuneCountInString(e.Text) >= airplaycast.PINLength {
 		return
 	}
 	e.Entry.TypedRune(r)

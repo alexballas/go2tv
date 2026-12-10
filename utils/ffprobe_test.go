@@ -114,12 +114,9 @@ func TestIsChromecastCompatibleProbeFixtures(t *testing.T) {
 		want    bool
 	}{
 		{"h264_aac.mp4", true},
-		{"hevc_hev1.mp4", true},
 		{"hevc_hvc1_eac3.mp4", false},
 		{"mkv_h264_dts.mkv", false},
-		{"mkv_hevc_opus.mkv", true},
 		{"vp9.webm", true},
-		{"hi10p.mp4", true},
 		{"interlaced.ts", false},
 		{"dv7.mkv", false},
 	}

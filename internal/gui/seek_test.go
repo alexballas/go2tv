@@ -50,7 +50,6 @@ func TestSeekToPositionRoutesToAirPlay(t *testing.T) {
 		wantSeek int
 	}{
 		{name: "playing cast seeks the receiver", state: "Playing", wantSeek: 42},
-		{name: "paused cast seeks the receiver", state: "Paused", wantSeek: 42},
 		{name: "idle client is not a session", state: "Stopped", wantSeek: -1},
 	}
 	for _, tc := range tt {

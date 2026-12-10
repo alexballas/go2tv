@@ -11,8 +11,7 @@ import (
 	"go2tv.app/go2tv/v2/utils"
 )
 
-// URLPolicy is how a remote http(s) URL reaches the receiver (decision
-// table rows 1-3).
+// URLPolicy is how a remote http(s) URL reaches the receiver.
 type URLPolicy struct {
 	// Form is FormDirectURL or FormLiveHLS.
 	Form     Form
@@ -28,15 +27,12 @@ type URLPolicy struct {
 	Reason       string
 }
 
-// Remote files AVPlayer opens as-is (row 2).
-var (
-	directURLExts  = []string{".mp4", ".m4v", ".mov", ".m4a", ".mp3", ".aac", ".wav", ".flac"}
-	directURLTypes = []string{
-		"video/mp4", "video/quicktime", "video/x-m4v",
-		"audio/mp4", "audio/x-m4a", "audio/mpeg", "audio/mp3", "audio/aac", "audio/x-aac",
-		"audio/wav", "audio/x-wav", "audio/flac", "audio/x-flac",
-	}
-)
+// directURLTypes are the remote file types AVPlayer opens as-is.
+var directURLTypes = []string{
+	"video/mp4", "video/quicktime", "video/x-m4v",
+	"audio/mp4", "audio/x-m4a", "audio/mpeg", "audio/mp3", "audio/aac", "audio/x-aac",
+	"audio/wav", "audio/x-wav", "audio/flac", "audio/x-flac",
+}
 
 // ExternalURLPolicy decides how to play a remote URL with Content-Type
 // mediaType. HLS is never transcoded. Endless MP3/AAC radio plays directly
@@ -66,7 +62,7 @@ func ExternalURLPolicy(mediaURL, mediaType string, live, haveFFmpeg bool) URLPol
 }
 
 func directURL(mediaURL, mediaType string) bool {
-	if slices.Contains(directURLExts, urlExt(mediaURL)) {
+	if utils.AirPlayDirectExt(urlExt(mediaURL)) {
 		return true
 	}
 	parsed, _, err := mime.ParseMediaType(mediaType)

@@ -57,7 +57,7 @@ type HLSJob struct {
 	closeErr  error
 }
 
-// Dir is the output directory, served as-is (H1 AddAirPlayHLS).
+// Dir is the output directory, served as-is (HTTPserver.AddAirPlayHLS).
 func (j *HLSJob) Dir() string { return j.dir }
 
 // Master is the master playlist name inside Dir.

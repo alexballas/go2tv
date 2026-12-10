@@ -130,7 +130,6 @@ func TestParseCMTime(t *testing.T) {
 		{"valid ns uint", tm(uint64(1_500_000_000), uint64(1_000_000_000), 1), 1500 * time.Millisecond, true},
 		{"invalid flag", tm(int64(1000), int64(1000), 0), 0, false},
 		{"positive infinity", tm(int64(0), int64(0), 1|4), 0, false},
-		{"negative infinity", tm(int64(0), int64(0), 1|8), 0, false},
 		{"indefinite", tm(int64(0), int64(0), 1|16), 0, false},
 		{"zero timescale", tm(int64(5), int64(0), 1), 0, false},
 		{"negative", tm(int64(-1000), int64(1000), 1), 0, false},

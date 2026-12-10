@@ -15,9 +15,6 @@ import (
 // receiverDialTimeout bounds the TCP connect to a receiver.
 const receiverDialTimeout = 10 * time.Second
 
-// probeUserAgent is what Probe sends; receivers answer /info to any AirPlay UA.
-const probeUserAgent = "AirPlay/550.10"
-
 var (
 	// ErrInfoRestricted reports a receiver that hides /info from unpaired
 	// senders (macOS with "Anyone on the same network").
@@ -40,7 +37,7 @@ func Probe(ctx context.Context, addr string) (ReceiverInfo, error) {
 	c := newRTSPConn(nc)
 	defer c.Close()
 
-	req := request{method: "GET", uri: "/info", proto: protoRTSP, headers: []header{{"User-Agent", probeUserAgent}}}
+	req := request{method: "GET", uri: "/info", proto: protoRTSP, headers: []header{{"User-Agent", userAgent}}}
 	resp, err := c.do(ctx, req)
 	if err != nil {
 		return ReceiverInfo{}, fmt.Errorf("Probe: %w", err)

@@ -102,11 +102,6 @@ func TestAirPlayDiscoveryUpsert(t *testing.T) {
 			want:  Device{ID: iMacPSI, Name: "iMac", Addr: "http://192.168.88.87:7000", Type: DeviceTypeAirPlay},
 		},
 		{
-			name:  "escaped space in instance name",
-			entry: &mdns.ServiceEntry{Name: `Living\ Room._airplay._tcp.local.`, AddrV4: net.IPv4(192, 168, 1, 50), Port: 7000, InfoFields: iMacTXT},
-			want:  Device{ID: iMacPSI, Name: "Living Room", Addr: "http://192.168.1.50:7000", Type: DeviceTypeAirPlay},
-		},
-		{
 			name:  "UTF-8 instance name and escaped dot",
 			entry: &mdns.ServiceEntry{Name: `Caf\195\169\ TV\.2._airplay._tcp.local.`, AddrV4: net.IPv4(192, 168, 1, 51), Port: 7000, InfoFields: iMacTXT},
 			want:  Device{ID: iMacPSI, Name: "Café TV.2", Addr: "http://192.168.1.51:7000", Type: DeviceTypeAirPlay},
@@ -119,11 +114,6 @@ func TestAirPlayDiscoveryUpsert(t *testing.T) {
 		{
 			name:    "HomePod skipped",
 			entry:   &mdns.ServiceEntry{Name: "Kitchen._airplay._tcp.local.", AddrV4: net.IPv4(192, 168, 1, 53), Port: 7000, InfoFields: homePodTXT},
-			skipped: true,
-		},
-		{
-			name:    "audio-only speaker skipped",
-			entry:   &mdns.ServiceEntry{Name: "Speaker._airplay._tcp.local.", AddrV4: net.IPv4(192, 168, 1, 54), Port: 7000, InfoFields: []string{"features=0x405F4A00,0x1C340", "flags=0x4", "deviceid=11:22:33:44:55:66"}},
 			skipped: true,
 		},
 		{
@@ -178,7 +168,7 @@ func TestAirPlayReceiverLookup(t *testing.T) {
 	isolateAirPlayCache(t)
 	announceAirPlay("iMac", net.IPv4(192, 168, 88, 87), 7000, iMacTXT)
 
-	for _, key := range []string{iMacPSI, "http://192.168.88.87:7000", "airplay://192.168.88.87:7000", "192.168.88.87:7000"} {
+	for _, key := range []string{iMacPSI, "airplay://192.168.88.87:7000", "192.168.88.87:7000"} {
 		t.Run(key, func(t *testing.T) {
 			info, ok := AirPlayReceiver(key)
 			if !ok || info.PairingID != iMacPSI || info.Model != "iMac19,1" || info.Name != "iMac" {

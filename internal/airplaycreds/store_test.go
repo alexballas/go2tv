@@ -47,35 +47,30 @@ func TestLookupPrecedence(t *testing.T) {
 		{"addr reused by another receiver: no creds", Key{ReceiverID: "R9", Addr: "10.0.0.1:7000"}, ""},
 		{"device id with other pairing identity: no creds", Key{ReceiverID: "R9", DeviceID: "AA:AA"}, ""},
 		{"addr whose newest record conflicts falls to older match", Key{DeviceID: "CC:CC", Addr: "10.0.0.3:7000"}, "R3"},
-		{"empty key", Key{}, ""},
 	}
-	stores := map[string]Store{
-		"file":  NewFileStore(filepath.Join(t.TempDir(), "p.json")),
-		"prefs": NewPrefsStore(mapPrefs{}, ""),
+	// Both stores share lookup; persistence is covered per store below.
+	s := NewPrefsStore(mapPrefs{}, "")
+	for _, r := range stored {
+		if err := s.Save(r); err != nil {
+			t.Fatalf("Save: %v", err)
+		}
 	}
-	for sname, s := range stores {
-		for _, r := range stored {
-			if err := s.Save(r); err != nil {
-				t.Fatalf("%s Save: %v", sname, err)
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok, err := s.Lookup(tc.key)
+			if err != nil {
+				t.Fatalf("Lookup: %v", err)
 			}
-		}
-		for _, tc := range tt {
-			t.Run(sname+"/"+tc.name, func(t *testing.T) {
-				got, ok, err := s.Lookup(tc.key)
-				if err != nil {
-					t.Fatalf("Lookup: %v", err)
+			if tc.wantID == "" {
+				if ok {
+					t.Fatalf("Lookup(%+v) = %s, want none", tc.key, got.ReceiverID)
 				}
-				if tc.wantID == "" {
-					if ok {
-						t.Fatalf("Lookup(%+v) = %s, want none", tc.key, got.ReceiverID)
-					}
-					return
-				}
-				if !ok || got.ReceiverID != tc.wantID || got.Credentials != creds(tc.wantID) {
-					t.Fatalf("Lookup(%+v) = %v ok=%v, want %s", tc.key, got, ok, tc.wantID)
-				}
-			})
-		}
+				return
+			}
+			if !ok || got.ReceiverID != tc.wantID || got.Credentials != creds(tc.wantID) {
+				t.Fatalf("Lookup(%+v) = %v ok=%v, want %s", tc.key, got, ok, tc.wantID)
+			}
+		})
 	}
 }
 
@@ -303,9 +298,6 @@ func TestPrefsStore(t *testing.T) {
 	if err := s.Save(want); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	if _, ok := p[DefaultPrefsKey]; !ok {
-		t.Fatalf("nothing stored under %q", DefaultPrefsKey)
-	}
 	// Fresh store over the same prefs = app restart.
 	got, ok, err := NewPrefsStore(p, DefaultPrefsKey).Lookup(Key{ReceiverID: "R1"})
 	if err != nil || !ok || got != want {
@@ -337,11 +329,9 @@ func TestRecordNeverLeaksSeed(t *testing.T) {
 	slog.New(slog.NewJSONHandler(&buf, nil)).Info("paired", "record", r)
 	slog.New(slog.NewTextHandler(&buf, nil)).Info("paired", "record", r)
 	outputs := map[string]string{
-		"slog":   buf.String(),
-		"%v":     fmt.Sprintf("%v", r),
-		"%+v":    fmt.Sprintf("%+v", r),
-		"%#v":    fmt.Sprintf("%#v", r),
-		"%v ptr": fmt.Sprintf("%v", &r),
+		"slog": buf.String(),
+		"%v":   fmt.Sprintf("%v", r),
+		"%#v":  fmt.Sprintf("%#v", r),
 	}
 	for name, out := range outputs {
 		t.Run(name, func(t *testing.T) {

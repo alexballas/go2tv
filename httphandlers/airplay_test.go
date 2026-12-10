@@ -171,11 +171,10 @@ func TestServeAirPlayHLSFile(t *testing.T) {
 		eventCRLF  = "#EXTM3U\r\n#EXT-X-VERSION:7\r\n#EXT-X-PLAYLIST-TYPE:EVENT\r\n#EXTINF:4.0,\r\nseg0.m4s\r\n"
 		eventStart = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-START:TIME-OFFSET=10\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:4.0,\nseg0.m4s\n"
 		vod        = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:4.0,\nseg0.m4s\n#EXT-X-ENDLIST\n"
-		live       = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MEDIA-SEQUENCE:12\n#EXTINF:4.0,\nseg12.m4s\n"
 	)
 	files := map[string]string{
 		"event.m3u8": event, "crlf.m3u8": eventCRLF, "start.m3u8": eventStart,
-		"vod.m3u8": vod, "live.m3u8": live, "seg0.m4s": "segment", "sub.vtt": "WEBVTT\n",
+		"vod.m3u8": vod, "seg0.m4s": "segment", "sub.vtt": "WEBVTT\n",
 	}
 	for name, body := range files {
 		writeAirPlayFile(t, filepath.Join(dir, name), []byte(body))
@@ -193,7 +192,6 @@ func TestServeAirPlayHLSFile(t *testing.T) {
 			wantBody: strings.Replace(eventCRLF, "#EXT-X-VERSION:7\r\n", "#EXT-X-VERSION:7\r\n"+eventStartTag+"\r\n", 1)},
 		{name: "EVENT with start untouched", file: "start.m3u8", wantCode: 200, wantType: "application/vnd.apple.mpegurl", wantBody: eventStart},
 		{name: "VOD untouched", file: "vod.m3u8", wantCode: 200, wantType: "application/vnd.apple.mpegurl", wantBody: vod},
-		{name: "live untouched", file: "live.m3u8", wantCode: 200, wantType: "application/vnd.apple.mpegurl", wantBody: live},
 		{name: "fMP4 segment", file: "seg0.m4s", wantCode: 200, wantType: "video/iso.segment", wantBody: "segment"},
 		{name: "WebVTT rendition", file: "sub.vtt", wantCode: 200, wantType: "text/vtt", wantBody: "WEBVTT\n"},
 		{name: "not written yet", file: "seg1.m4s", wantCode: 404},

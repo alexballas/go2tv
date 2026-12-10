@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"go2tv.app/go2tv/v2/devices"
 	"go2tv.app/go2tv/v2/internal/airplaycreds"
 	"go2tv.app/go2tv/v2/internal/airplaymedia"
 	"go2tv.app/go2tv/v2/internal/controller"
@@ -165,7 +166,7 @@ type runtimeLogger interface {
 
 func (s *runtimeMediaServer) Start(ctx context.Context, request playback.ServerRequest) (playback.MediaRoute, error) {
 	request = s.prepareRequest(request)
-	if request.Target.Protocol == protocolAirPlay {
+	if request.Target.Protocol == devices.DeviceTypeAirPlay {
 		return s.startAirPlay(ctx, request, true)
 	}
 	return s.Server.Start(ctx, request)
@@ -173,7 +174,7 @@ func (s *runtimeMediaServer) Start(ctx context.Context, request playback.ServerR
 
 func (s *runtimeMediaServer) AddMedia(ctx context.Context, request playback.ServerRequest) (playback.MediaRoute, error) {
 	request = s.prepareRequest(request)
-	if request.Target.Protocol == protocolAirPlay {
+	if request.Target.Protocol == devices.DeviceTypeAirPlay {
 		return s.startAirPlay(ctx, request, false)
 	}
 	return s.Server.AddMedia(ctx, request)
@@ -217,7 +218,7 @@ func (s *runtimeMediaServer) Remove(ctx context.Context, id string) error {
 func (s *runtimeMediaServer) prepareRequest(request playback.ServerRequest) playback.ServerRequest {
 	// AirPlay shows text subtitles as a WebVTT HLS rendition and burns them
 	// on request even without a transcode: airplaymedia decides.
-	if request.Target.Protocol == protocolAirPlay {
+	if request.Target.Protocol == devices.DeviceTypeAirPlay {
 		return request
 	}
 	if (request.Subtitle != nil || request.TorrentSource != nil) && request.Transcode && request.Target.Protocol == "DLNA" {
@@ -330,8 +331,6 @@ func transcode(ctx context.Context, w http.ResponseWriter, input io.ReadCloser, 
 	return utils.ServeDLNATranscodedStream(ctx, w, input, &command, opts)
 }
 
-const protocolAirPlay = "AirPlay"
-
 // prepareAirPlayMedia and newAirPlayWorkDir are test seams.
 var (
 	prepareAirPlayMedia = airplaymedia.Prepare
@@ -342,7 +341,6 @@ var (
 type airplayItem struct {
 	prepared *airplaymedia.Prepared
 	routeID  string
-	dir      string
 	release  func()
 	cancel   context.CancelFunc
 	once     sync.Once
@@ -406,7 +404,7 @@ func (s *runtimeMediaServer) prepareAirPlay(ctx context.Context, request playbac
 	}
 	// Readers outlive the request: an HLS job reads its source until Stop.
 	itemCtx, cancel := context.WithCancel(context.Background())
-	item := &airplayItem{dir: dir, release: release, cancel: cancel}
+	item := &airplayItem{release: release, cancel: cancel}
 	req := airplaymedia.Request{
 		MediaType:        request.MediaType,
 		EmbeddedSubtitle: -1,
@@ -484,7 +482,7 @@ func (s *runtimeMediaServer) serveAirPlay(ctx context.Context, request playback.
 		result.Offset = p.Offset
 		if p.SubtitleTrack >= 0 {
 			// Signals the rendition to select; the master references it.
-			result.SubtitleURL = route.URL + airplaySubtitlePlaylist
+			result.SubtitleURL = route.URL + utils.AirPlaySubtitlePlaylist
 		}
 	default:
 		open, ext := request.Media, request.MediaExt
@@ -505,9 +503,6 @@ func (s *runtimeMediaServer) serveAirPlay(ctx context.Context, request playback.
 	}
 	return result, nil
 }
-
-// airplaySubtitlePlaylist is the WebVTT rendition of utils.StartAirPlayHLS.
-const airplaySubtitlePlaylist = "subs.m3u8"
 
 // writeAirPlaySubtitle copies the confined subtitle into dir for FFmpeg.
 func writeAirPlaySubtitle(ctx context.Context, open playback.SourceOpener, extension, dir string) (string, error) {

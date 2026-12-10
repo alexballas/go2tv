@@ -4,24 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"net"
 	"testing"
 )
-
-// streamConn is a net.Conn over a reader and a writer.
-type streamConn struct {
-	net.Conn
-	r io.Reader
-	w io.Writer
-}
-
-func (c streamConn) Read(p []byte) (int, error)  { return c.r.Read(p) }
-func (c streamConn) Write(p []byte) (int, error) { return c.w.Write(p) }
 
 func TestHAPConnTruncatedFrameIsSticky(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, 32)
 	var wire bytes.Buffer
-	enc, err := newHAPConn(streamConn{w: &wire}, key, key)
+	enc, err := newHAPConn(rwConn{w: &wire}, key, key)
 	if err != nil {
 		t.Fatalf("newHAPConn: %v", err)
 	}
@@ -41,7 +30,7 @@ func TestHAPConnTruncatedFrameIsSticky(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			h, err := newHAPConn(streamConn{r: bytes.NewReader(frame[:tc.keep]), w: &out}, key, key)
+			h, err := newHAPConn(rwConn{r: bytes.NewReader(frame[:tc.keep]), w: &out}, key, key)
 			if err != nil {
 				t.Fatalf("newHAPConn: %v", err)
 			}

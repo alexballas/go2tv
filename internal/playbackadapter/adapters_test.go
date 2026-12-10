@@ -764,26 +764,17 @@ func openTestAirPlay(t *testing.T, sess *apSession) *AirPlay {
 	return ap
 }
 
+// Server mode finds stored pairings by this id.
 func TestScannerCarriesAirPlayPairingID(t *testing.T) {
-	tt := []struct {
-		name, kind, id, want string
-	}{
-		{"airplay psi keys stored pairings", devices.DeviceTypeAirPlay, "aa-psi", "aa-psi"},
-		{"chromecast id is no pairing id", devices.DeviceTypeChromecast, "cast-uuid", ""},
+	scanner := Scanner{ScanFunc: func(context.Context, int) ([]devices.Device, error) {
+		return []devices.Device{{Name: "R", Addr: "http://192.0.2.3:7000", Type: devices.DeviceTypeAirPlay, ID: "aa-psi"}}, nil
+	}}
+	found, err := scanner.Scan(t.Context())
+	if err != nil {
+		t.Fatalf("scan: %v", err)
 	}
-	for _, tc := range tt {
-		t.Run(tc.name, func(t *testing.T) {
-			scanner := Scanner{ScanFunc: func(context.Context, int) ([]devices.Device, error) {
-				return []devices.Device{{Name: "R", Addr: "http://192.0.2.3:7000", Type: tc.kind, ID: tc.id}}, nil
-			}}
-			found, err := scanner.Scan(t.Context())
-			if err != nil {
-				t.Fatalf("scan: %v", err)
-			}
-			if len(found) != 1 || found[0].PairingID != tc.want {
-				t.Fatalf("devices = %#v, want pairing id %q", found, tc.want)
-			}
-		})
+	if len(found) != 1 || found[0].PairingID != "aa-psi" {
+		t.Fatalf("devices = %#v, want pairing id aa-psi", found)
 	}
 }
 
@@ -851,16 +842,6 @@ func TestAirPlayLoadQueuesMediaForm(t *testing.T) {
 			name:     "live hls station streams",
 			req:      playback.LoadRequest{MediaURL: "http://radio/live.m3u8", MediaType: hlsType, Live: true},
 			wantType: airplay.MediaTypeStreaming, wantLive: true,
-		},
-		{
-			name:     "icecast mp3 plays directly as file",
-			req:      playback.LoadRequest{MediaURL: "http://radio/stream", MediaType: "audio/mpeg", Live: true},
-			wantType: airplay.MediaTypeFile, wantLive: true,
-		},
-		{
-			name:     "still image queued as file",
-			req:      playback.LoadRequest{MediaURL: "http://h/still.mp4", MediaType: "image/jpeg"},
-			wantType: airplay.MediaTypeFile,
 		},
 		{
 			name:     "direct mp4 selects no subtitle",

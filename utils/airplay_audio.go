@@ -33,7 +33,7 @@ func TranscodeAudioFile(ctx context.Context, ffmpegPath string, input any, audio
 	if err != nil {
 		return fmt.Errorf("TranscodeAudioFile: %w", err)
 	}
-	err = writeFFmpegOutputAtomic(outPath, func(tmp string) error {
+	err = writeAtomic(outPath, func(tmp string) error {
 		var ff exec.Cmd
 		return runFFmpegToDir(ctx, &ff, input, in, audioFileArgs(ffmpegPath, in, audioTrack, tmp))
 	})

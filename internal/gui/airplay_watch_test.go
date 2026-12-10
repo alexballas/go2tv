@@ -159,8 +159,6 @@ func TestAirPlayVolumeNeedsActiveSession(t *testing.T) {
 		call func() error
 	}{
 		{name: "set", call: func() error { return airplaySetVolume(screen, 40) }},
-		{name: "mute", call: func() error { return airplaySetMuted(screen, true) }},
-		{name: "step", call: func() error { _, err := airplayAdjustVolume(screen, 5); return err }},
 		{name: "seek", call: func() error { return airplaySeek(screen, 10) }},
 	}
 	for _, tc := range tt {

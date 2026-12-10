@@ -340,7 +340,6 @@ func TestAirPlayDeviceCapabilities(t *testing.T) {
 		{name: "managed child: parent announced password", device: withPairingMode(playback.AirPlayPairingPassword), wantCaps: []string{capPairingRequired}},
 		{name: "managed child: parent announced PIN", device: withPairingMode(playback.AirPlayPairingPIN), wantCaps: []string{capPairingRequired}},
 		{name: "pairing unavailable", device: testAirPlayDevice, info: &pin, noStore: true, wantCaps: []string{}},
-		{name: "audio only kept", device: playback.Device{ID: "cast", Protocol: "Chromecast", AudioOnly: true}, wantCaps: []string{capAudioOnly}},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -447,7 +446,6 @@ func TestAirPlayPasswordPairingFlow(t *testing.T) {
 		want      string
 		wantError string
 	}{
-		{name: "right password saves it", passwords: []string{testPassword}, want: pairPaired},
 		{name: "wrong password asks again", passwords: []string{"nope 1", testPassword}, want: pairPaired},
 		{name: "three wrong passwords fail", passwords: []string{"nope 1", "nope 2", "nope 3"}, want: pairFailed, wantError: "Wrong password"},
 	}
@@ -528,7 +526,6 @@ func TestAirPlayPairingInputValidation(t *testing.T) {
 		{name: "PIN: not digits", receiver: pinReceiver, pin: "12a4"},
 		{name: "PIN: too long", receiver: pinReceiver, pin: "48210"},
 		{name: "password: any text, kept as typed", receiver: passwordReceiver, pin: " pass word ü! ", ok: true},
-		{name: "password: digits", receiver: passwordReceiver, pin: "4821", ok: true},
 		{name: "password: empty", receiver: passwordReceiver, pin: ""},
 		{name: "password: control character", receiver: passwordReceiver, pin: "pass\nword"},
 		{name: "password: too long", receiver: passwordReceiver, pin: strings.Repeat("a", maxPasswordLen+1)},

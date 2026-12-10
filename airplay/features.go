@@ -163,6 +163,22 @@ func (m PairingMode) String() string {
 	}
 }
 
+// ParsePairingMode is the inverse of PairingMode.String; anything else is
+// PairingUnknown.
+func ParsePairingMode(s string) PairingMode {
+	switch s {
+	case "pin":
+		return PairingPIN
+	case "transient":
+		return PairingTransient
+	case "password":
+		return PairingPassword
+	case "unsupported":
+		return PairingUnsupported
+	}
+	return PairingUnknown
+}
+
 // ReceiverInfo is what a receiver announces about itself, from mDNS TXT or /info.
 type ReceiverInfo struct {
 	// DeviceID is the MAC style deviceid.

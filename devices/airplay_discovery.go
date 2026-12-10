@@ -312,6 +312,20 @@ func AirPlayReceiver(addrOrID string) (airplay.ReceiverInfo, bool) {
 	return airplay.ReceiverInfo{}, false
 }
 
+// AirPlayReceiverFor is AirPlayReceiver by pairing id, then by address;
+// empty keys are skipped.
+func AirPlayReceiverFor(id, addr string) (airplay.ReceiverInfo, bool) {
+	for _, key := range []string{id, addr} {
+		if key == "" {
+			continue
+		}
+		if info, ok := AirPlayReceiver(key); ok {
+			return info, true
+		}
+	}
+	return airplay.ReceiverInfo{}, false
+}
+
 // isOwnAddr reports whether ip belongs to this host. Interface addresses are
 // cached for ownAddrsTTL; a miss re-reads them when older than
 // ownAddrsMissRefresh, so a freshly assigned address is caught at once.

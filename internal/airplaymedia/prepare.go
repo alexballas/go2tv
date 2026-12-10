@@ -5,6 +5,7 @@
 package airplaymedia
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -167,7 +168,6 @@ type Prepared struct {
 
 	open     func() (io.ReadSeekCloser, error)
 	ext      string
-	stdin    io.ReadCloser
 	workRoot string
 
 	mu  sync.Mutex
@@ -654,7 +654,7 @@ func (b *builder) startHLS(d utils.AirPlayDecision, input any) error {
 		return err
 	}
 	p.Decision = d
-	p.Reason = nonEmpty(p.Reason, d.Reason)
+	p.Reason = cmp.Or(p.Reason, d.Reason)
 	p.Form = FormHLS
 	p.MediaType = hlsMIME
 	p.PlayType = airplay.MediaTypeFile
@@ -841,11 +841,4 @@ func directMIME(ext, fallback string) string {
 
 func seconds(s int) time.Duration {
 	return time.Duration(max(s, 0)) * time.Second
-}
-
-func nonEmpty(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }

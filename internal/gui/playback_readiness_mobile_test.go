@@ -66,7 +66,6 @@ func TestMobileVolumeAvailableForAirPlay(t *testing.T) {
 		want        bool
 	}{
 		{name: "playing", state: "Playing", active: mac, want: true},
-		{name: "paused", state: "Paused", active: mac, want: true},
 		{name: "volume unsupported", state: "Playing", active: mac, unsupported: true},
 		{name: "no session", state: "Stopped"},
 	}

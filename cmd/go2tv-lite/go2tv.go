@@ -548,14 +548,11 @@ func targetProtocol(target string) castProtocol {
 // progName is the command hints tell users to run.
 const progName = "go2tv-lite"
 
-// airplayLookupWait bounds the wait for mDNS to announce the target.
-const airplayLookupWait = 1500 * time.Millisecond
-
 // airplayConfig builds the AirPlay cast of the resolved CLI media.
 func airplayConfig(ctx context.Context, target, mediaPath string, mediaFile any, mediaType, subsPath, ffmpegPath string, transcode, externalURL bool, audio playback.AudioChoice) airplaycli.Config {
 	cfg := airplaycli.Config{
 		Target:       target,
-		Name:         discoverAirPlay(ctx, target),
+		Name:         airplaycli.Discover(ctx, target),
 		MediaPath:    mediaPath,
 		MediaType:    mediaType,
 		SubtitlePath: subsPath,
@@ -579,31 +576,6 @@ func airplayConfig(ctx context.Context, target, mediaPath string, mediaFile any,
 		cfg.Stdin = stream // airplaycli.Run closes it
 	}
 	return cfg
-}
-
-// discoverAirPlay starts AirPlay mDNS so the cast learns the target's pairing
-// id and mode, and returns its announced name when seen within
-// airplayLookupWait. Unannounced targets still work by address.
-func discoverAirPlay(ctx context.Context, target string) string {
-	addr, err := devices.AirPlayHTTPAddr(target)
-	if err != nil {
-		return ""
-	}
-	devices.StartAirPlayDiscoveryLoop(ctx)
-	ctx, cancel := context.WithTimeout(ctx, airplayLookupWait)
-	defer cancel()
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		if info, ok := devices.AirPlayReceiver(addr); ok {
-			return info.Name
-		}
-		select {
-		case <-ctx.Done():
-			return ""
-		case <-tick.C:
-		}
-	}
 }
 
 // checkPairFlags validates -pair: an airplay://host:port target and no
@@ -631,7 +603,7 @@ func pairFlagFunction(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("pairFlagFunction: %w", err)
 	}
-	discoverAirPlay(ctx, *targetPtr) // primes the mDNS cache Pair takes the name and pairing mode from
+	airplaycli.Discover(ctx, *targetPtr) // primes the mDNS cache Pair takes the name and pairing mode from
 	return airplaycli.Pair(ctx, *targetPtr, airplaycreds.NewFileStore(path), os.Stdout)
 }
 

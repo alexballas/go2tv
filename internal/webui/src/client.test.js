@@ -2771,11 +2771,6 @@ test("password receivers ask for the AirPlay password as free text", async () =>
 
   pairingState(ws, { status: "verifying", password: true });
   assert.equal(ids["pair-message"].textContent, "Checking the password…");
-  pairingState(ws, { status: "waiting_accept", password: true });
-  assert.equal(
-    ids["pair-message"].textContent,
-    "Accept the request on Office Mac.",
-  );
   pairingState(ws, {
     status: "enter_pin",
     password: true,

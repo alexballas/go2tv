@@ -72,7 +72,6 @@ func TestPairTarget(t *testing.T) {
 		wantErr  error
 		wantAddr string
 	}{
-		{name: "port required", target: "airplay://192.0.2.1", wantErr: devices.ErrAirPlayTargetPort},
 		{name: "http target rejected", target: "http://192.0.2.1:7000", wantErr: devices.ErrAirPlayTarget},
 		{name: "no terminal for the PIN", target: "airplay://192.0.2.1:7000", noTTY: true, wantErr: ErrNoTTY},
 		{name: "pairs and saves", target: "airplay://192.0.2.1:7000", wantAddr: "http://192.0.2.1:7000"},

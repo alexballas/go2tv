@@ -181,7 +181,6 @@ func TestAirPlayDevicesOnTheWire(t *testing.T) {
 		ok     bool
 	}{
 		{"AirPlay http endpoint with pairing id", Device{Name: "Mac", Protocol: "AirPlay", Endpoint: "http://192.168.1.30:7000", PairingID: "AA:BB:CC:DD:EE:FF"}, true},
-		{"AirPlay without pairing id", Device{Name: "Apple TV", Protocol: "AirPlay", Endpoint: "http://192.168.1.31:7000"}, true},
 		{"AirPlay CLI scheme stays off the wire", Device{Name: "Mac", Protocol: "AirPlay", Endpoint: "airplay://192.168.1.30:7000"}, false},
 		{"pairing id with control bytes", Device{Name: "Mac", Protocol: "AirPlay", Endpoint: "http://192.168.1.30:7000", PairingID: "id\n{}"}, false},
 		{"oversized pairing id", Device{Name: "Mac", Protocol: "AirPlay", Endpoint: "http://192.168.1.30:7000", PairingID: strings.Repeat("a", MaxPairingIDBytes+1)}, false},

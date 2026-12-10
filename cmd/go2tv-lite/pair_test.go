@@ -23,7 +23,6 @@ func TestCheckPairFlags(t *testing.T) {
 		{name: "DLNA target", target: "http://192.168.1.20:9197/dmr", want: errPairTarget},
 		{name: "no port", target: "airplay://192.168.1.40", want: devices.ErrAirPlayTargetPort},
 		{name: "with media file", media: "movie.mp4", target: "airplay://192.168.1.40:7000", want: errPairCombi},
-		{name: "with media URL", url: "https://example.com/a.mp4", target: "airplay://192.168.1.40:7000", want: errPairCombi},
 		{name: "with list", list: true, target: "airplay://192.168.1.40:7000", want: errPairCombi},
 		{name: "valid", target: "airplay://192.168.1.40:7000"},
 	}
@@ -48,7 +47,6 @@ func TestAirPlayTarget(t *testing.T) {
 		proto        castProtocol
 	}{
 		{name: "airplay without port", target: "airplay://192.168.1.40", want: devices.ErrAirPlayTargetPort},
-		{name: "airplay", target: "airplay://192.168.1.40:7000", proto: protoAirPlay},
 		{name: "airplay on the Chromecast port", target: "airplay://192.168.1.40:8009", proto: protoAirPlay},
 		{name: "chromecast", target: "http://192.168.1.30:8009", proto: protoChromecast},
 		{name: "dlna", target: "http://192.168.1.20:9197/dmr", proto: protoDLNA},

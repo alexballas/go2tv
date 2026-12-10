@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"math"
 	"net"
 	"os"
@@ -25,8 +24,12 @@ import (
 	"go2tv.app/go2tv/v2/utils"
 )
 
-// maxStatusErrors is how many failed status polls in a row end playback.
-const maxStatusErrors = 3
+const (
+	// maxStatusErrors is how many failed status polls in a row end playback.
+	maxStatusErrors = 3
+	// lookupWait bounds Discover's wait for mDNS to announce a target.
+	lookupWait = 1500 * time.Millisecond
+)
 
 // pollInterval is how often UIs read the receiver status.
 var pollInterval = time.Second
@@ -52,8 +55,8 @@ type Config struct {
 	// MediaType is the MIME type when known.
 	MediaType    string
 	SubtitlePath string
-	// External marks MediaPath/MediaURL as a remote URL; Live as endless.
-	External, Live bool
+	// Live marks the media as an endless stream.
+	Live bool
 	// Transcode forces a transcode; Burn renders subtitles into the video.
 	Transcode, Burn bool
 	// AudioTrack is the one-based -a override, 0 = default; AudioLabel names it.
@@ -67,8 +70,7 @@ type Config struct {
 	TorrentSource mediasource.Source
 	Store         airplaycreds.Store
 	// Out receives progress lines; nil is stdout.
-	Out    io.Writer
-	Logger *slog.Logger
+	Out io.Writer
 	// Program is the command the pairing hint names; empty is "go2tv".
 	Program string
 }
@@ -114,6 +116,31 @@ func (d deps) lookup(addr string) (airplay.ReceiverInfo, bool) {
 		return devices.AirPlayReceiver(addr)
 	}
 	return d.receiver(addr)
+}
+
+// Discover starts AirPlay mDNS so a cast or pairing learns target's pairing
+// id and mode, and returns its announced name when seen within lookupWait.
+// Unannounced targets still work by address.
+func Discover(ctx context.Context, target string) string {
+	addr, err := devices.AirPlayHTTPAddr(target)
+	if err != nil {
+		return ""
+	}
+	devices.StartAirPlayDiscoveryLoop(ctx)
+	ctx, cancel := context.WithTimeout(ctx, lookupWait)
+	defer cancel()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if info, ok := devices.AirPlayReceiver(addr); ok {
+			return info.Name
+		}
+		select {
+		case <-ctx.Done():
+			return ""
+		case <-tick.C:
+		}
+	}
 }
 
 // Run casts cfg to an AirPlay receiver and hands playback to ui. An
@@ -179,7 +206,7 @@ func run(ctx context.Context, cfg Config, ui UI, d deps) error {
 	req := airplaymedia.Request{
 		Media:            cmp.Or(cfg.MediaURL, cfg.MediaPath),
 		MediaType:        cfg.MediaType,
-		External:         cfg.External || cfg.MediaURL != "",
+		External:         cfg.MediaURL != "",
 		Live:             cfg.Live,
 		SubtitlePath:     cfg.SubtitlePath,
 		EmbeddedSubtitle: -1,
@@ -207,10 +234,9 @@ func run(ctx context.Context, cfg Config, ui UI, d deps) error {
 // connect opens the session, pairing inline when the receiver asks for it.
 func (r *runner) connect(ctx context.Context, addr string) error {
 	cfg := airplaycast.Config{
-		Addr:   addr,
-		Name:   r.name,
-		Store:  r.cfg.Store,
-		Logger: r.cfg.Logger,
+		Addr:  addr,
+		Name:  r.name,
+		Store: r.cfg.Store,
 		OnAcceptPrompt: func() {
 			r.say("Accept the AirPlay request on " + r.name)
 		},
@@ -245,7 +271,7 @@ func (r *runner) connect(ctx context.Context, addr string) error {
 		r.say("The saved AirPlay password for " + r.name + " was rejected")
 	}
 	_, err = pairOn(ctx, r.d.pair, airplaycast.PairConfig{
-		Addr: addr, Name: r.cfg.Name, PairingID: cfg.PairingID, Store: r.cfg.Store, Logger: r.cfg.Logger,
+		Addr: addr, Name: r.cfg.Name, PairingID: cfg.PairingID, Store: r.cfg.Store,
 		Password: password,
 	}, tty, r.out)
 	_ = tty.Close()
@@ -356,9 +382,6 @@ func loadError(err error) error {
 func mediaTitle(cfg Config) string {
 	if cfg.MediaURL != "" {
 		return cfg.MediaURL
-	}
-	if cfg.External {
-		return cfg.MediaPath
 	}
 	return filepath.Base(cfg.MediaPath)
 }

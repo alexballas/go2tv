@@ -37,7 +37,7 @@ func RenderStillVideo(ctx context.Context, ffmpegPath string, input any, dur tim
 	if err != nil {
 		return fmt.Errorf("RenderStillVideo: %w", err)
 	}
-	err = writeFFmpegOutputAtomic(outPath, func(tmp string) error {
+	err = writeAtomic(outPath, func(tmp string) error {
 		var ff exec.Cmd
 		return runFFmpegToDir(ctx, &ff, input, in, stillVideoArgs(ffmpegPath, in, dur, tmp, plan))
 	})
@@ -95,9 +95,9 @@ func stillVideoArgs(ffmpegPath, in string, dur time.Duration, out string, plan *
 	return append(args, "-movflags", "+faststart", "-f", "mp4", "-y", out)
 }
 
-// writeFFmpegOutputAtomic lets run write a temp file beside outPath, then
-// renames it, so HTTP readers never see a partial file.
-func writeFFmpegOutputAtomic(outPath string, run func(tmp string) error) error {
+// writeAtomic lets run write a temp file beside outPath, then renames it, so
+// HTTP readers never see a partial file.
+func writeAtomic(outPath string, run func(tmp string) error) error {
 	f, err := os.CreateTemp(filepath.Dir(outPath), "."+filepath.Base(outPath)+".*.tmp")
 	if err != nil {
 		return err

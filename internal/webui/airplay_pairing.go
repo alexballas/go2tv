@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -43,8 +42,6 @@ const (
 
 // maxPasswordLen bounds an AirPlay password sent by a browser, in bytes.
 const maxPasswordLen = 256
-
-var pinPattern = regexp.MustCompile(`^[0-9]{4}$`)
 
 // airplayPairDTO is the shared pairing state. It never carries the receiver
 // endpoint, credentials or password.
@@ -300,7 +297,7 @@ func (h *Handler) airplayPIN(ctx context.Context, id, pin string) controller.Res
 		h.pairing.mu.Unlock()
 		return h.pairResult(ctx, id, controller.CodeInvalid, "no PIN requested")
 	}
-	valid := pinPattern.MatchString(pin)
+	valid := airplaycast.ValidPIN(pin)
 	if dto.Password {
 		valid = validPassword(pin)
 	}
@@ -372,17 +369,7 @@ func (h *Handler) airplayMode(d playback.Device) (airplay.ReceiverInfo, airplay.
 	if info, ok := h.airplayReceiver(d); ok {
 		return info, info.PairingMode()
 	}
-	switch d.PairingMode {
-	case playback.AirPlayPairingPIN:
-		return airplay.ReceiverInfo{}, airplay.PairingPIN
-	case playback.AirPlayPairingTransient:
-		return airplay.ReceiverInfo{}, airplay.PairingTransient
-	case playback.AirPlayPairingPassword:
-		return airplay.ReceiverInfo{}, airplay.PairingPassword
-	case playback.AirPlayPairingUnsupported:
-		return airplay.ReceiverInfo{}, airplay.PairingUnsupported
-	}
-	return airplay.ReceiverInfo{}, airplay.PairingUnknown
+	return airplay.ReceiverInfo{}, airplay.ParsePairingMode(d.PairingMode)
 }
 
 // airplayNeedsPairing reports an AirPlay device that has no stored pairing or

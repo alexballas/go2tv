@@ -672,7 +672,7 @@ func (m *remoteSessionManager) writeFrame(run *remoteSessionRun, frame managedse
 // anything that fails validation instead of poisoning the whole frame.
 func wireDevices(snapshot []devices.Device) []managedsession.Device {
 	return wireDevicesWith(snapshot, func(d devices.Device) (airplay.ReceiverInfo, bool) {
-		return airplayReceiverInfo(devType{id: d.ID, addr: d.Addr})
+		return devices.AirPlayReceiverFor(d.ID, d.Addr)
 	})
 }
 
@@ -701,13 +701,16 @@ func wireDevicesWith(snapshot []devices.Device, receiver func(devices.Device) (a
 		if _, dup := seen[key]; dup {
 			continue
 		}
-		if managedsession.ValidateDevices([]managedsession.Device{wire}) != nil && wire.PairingID != "" {
+		if managedsession.ValidateDevices([]managedsession.Device{wire}) != nil {
+			if wire.PairingID == "" {
+				continue
+			}
 			// Bad id or mode only: keep the receiver, the child falls back to
 			// its address and probes the mode.
 			wire.PairingID, wire.PairingMode = "", ""
-		}
-		if managedsession.ValidateDevices([]managedsession.Device{wire}) != nil {
-			continue
+			if managedsession.ValidateDevices([]managedsession.Device{wire}) != nil {
+				continue
+			}
 		}
 		seen[key] = struct{}{}
 		result = append(result, wire)

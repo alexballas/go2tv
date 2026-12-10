@@ -11,6 +11,10 @@ import (
 	"strings"
 )
 
+// AirPlaySubtitlePlaylist is the WebVTT rendition playlist StartAirPlayHLS
+// writes beside the master playlist when the item has subtitles.
+const AirPlaySubtitlePlaylist = hlsSubsPlaylist
+
 // ErrMalformedMP4 reports an fMP4 init or media segment that cannot be parsed.
 var ErrMalformedMP4 = errors.New("malformed fMP4")
 
@@ -590,23 +594,7 @@ func lastCueEnd(vtt []byte) float64 {
 
 // writeFileAtomic replaces path so HTTP readers never see a partial file.
 func writeFileAtomic(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	_, err = f.Write(data)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Chmod(tmp, 0o644)
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-	}
-	return err
+	return writeAtomic(path, func(tmp string) error {
+		return os.WriteFile(tmp, data, 0o644)
+	})
 }

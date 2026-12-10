@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+
+	"go2tv.app/go2tv/v2/internal/filelock"
 )
 
 const fileName = "airplay-pairings.json"
@@ -108,11 +110,11 @@ func (s *FileStore) update(modify func(recs []Record) ([]Record, bool)) (err err
 		return fmt.Errorf("update: %w", err)
 	}
 	defer lf.Close()
-	if err := lockFile(lf); err != nil {
+	if err := filelock.Lock(lf); err != nil {
 		return fmt.Errorf("update: lock: %w", err)
 	}
 	defer func() {
-		if uerr := unlockFile(lf); uerr != nil && err == nil {
+		if uerr := filelock.Unlock(lf); uerr != nil && err == nil {
 			err = fmt.Errorf("update: unlock: %w", uerr)
 		}
 	}()

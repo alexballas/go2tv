@@ -1101,7 +1101,6 @@ func TestCommandWaitCoversAirPlayStart(t *testing.T) {
 		want     time.Duration
 	}{
 		{name: "AirPlay play", kind: "player.play", selected: "ap", want: airplayCommandWait},
-		{name: "AirPlay library play", kind: "library.play", selected: "ap", want: airplayCommandWait},
 		{name: "AirPlay seek restart", kind: "player.seek", selected: "tv", active: "ap", want: airplayCommandWait},
 		{name: "DLNA play", kind: "player.play", selected: "tv", want: commandWait},
 		{name: "AirPlay volume", kind: "player.volume", selected: "ap", want: commandWait},

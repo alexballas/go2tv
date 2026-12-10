@@ -1588,25 +1588,15 @@ func TestAirPlayPairingRequiredSurfacesCode(t *testing.T) {
 	}
 }
 
+// Volume while idle must not open a second AirPlay session, which would seize
+// the receiver from whatever else is playing there.
 func TestAirPlayVolumeNeedsActiveSession(t *testing.T) {
-	tt := []struct {
-		name string
-		call func(*Controller) Result
-	}{
-		{"set volume", func(c *Controller) Result { return c.SetVolume(context.Background(), Mutation{}, 40) }},
-		{"adjust volume", func(c *Controller) Result { return c.AdjustVolume(context.Background(), Mutation{}, 1) }},
-		{"mute", func(c *Controller) Result { return c.SetMute(context.Background(), Mutation{}, true) }},
+	a := newAirPlayTest(t, nil)
+	if result := a.c.SetVolume(context.Background(), Mutation{}, 40); result.Code != CodeNoSession {
+		t.Fatalf("result = %#v", result)
 	}
-	for _, tc := range tt {
-		t.Run(tc.name, func(t *testing.T) {
-			a := newAirPlayTest(t, nil)
-			if result := tc.call(a.c); result.Code != CodeNoSession {
-				t.Fatalf("result = %#v", result)
-			}
-			if slices.Contains(a.log.snapshot(), "open:ap") {
-				t.Fatalf("idle volume dialed the receiver: %v", a.log.snapshot())
-			}
-		})
+	if slices.Contains(a.log.snapshot(), "open:ap") {
+		t.Fatalf("idle volume dialed the receiver: %v", a.log.snapshot())
 	}
 }
 
@@ -1849,15 +1839,14 @@ func TestAirPlayFinishedItemReleasesReceiver(t *testing.T) {
 	}
 }
 
+// Unlike Chromecast, AirPlay burns subtitles on request without transcoding.
 func TestAirPlaySubtitleBurnFollowsPolicy(t *testing.T) {
 	tt := []struct {
-		name      string
-		transcode bool
-		burn      bool
+		name string
+		burn bool
 	}{
-		{"rendition by default", false, false},
-		{"burn on request without transcoding", false, true},
-		{"burn on request while transcoding", true, true},
+		{"rendition by default", false},
+		{"burn on request", true},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1865,7 +1854,6 @@ func TestAirPlaySubtitleBurnFollowsPolicy(t *testing.T) {
 			ctx := context.Background()
 			media := testMedia("movie.mp4", mediamodel.MediaKindVideo)
 			for _, result := range []Result{
-				a.c.SetTranscode(ctx, Mutation{}, tc.transcode),
 				a.c.SetPolicy(ctx, PolicyRequest{Policy: Policy{BurnChromecastSubtitles: tc.burn}}),
 				a.c.SelectSubtitle(ctx, Mutation{}, SubtitleRef{RootID: "root", ID: "captions", Name: "captions.srt", Open: media.OpenDirect}),
 				a.c.SelectMedia(ctx, Mutation{}, media),

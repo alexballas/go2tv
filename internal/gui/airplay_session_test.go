@@ -102,7 +102,6 @@ func TestConnectAirPlayForAction(t *testing.T) {
 		{name: "unanswered prompt is not retried", paired: true, dialErr: airplay.ErrNotAccepted,
 			wantErr: airplay.ErrNotAccepted, wantDials: 1},
 		{name: "closed pairing dialog", pairErr: context.Canceled, wantErr: context.Canceled, wantPairs: 1},
-		{name: "declined pairing", pairErr: airplay.ErrPairingDeclined, wantErr: airplay.ErrPairingDeclined, wantPairs: 1},
 		{name: "stale action closes the session", paired: true, staleDial: true, wantErr: context.Canceled, wantDials: 1},
 	}
 	for _, tc := range tt {

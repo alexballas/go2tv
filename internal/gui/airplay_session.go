@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/lang"
 	"go2tv.app/go2tv/v2/airplay"
 	"go2tv.app/go2tv/v2/devices"
@@ -199,7 +199,7 @@ func (p *FyneScreen) clearAirPlayStatus(actionID uint64) {
 // newAirPlayClient builds a facade client for device; it does no I/O.
 func newAirPlayClient(screen *FyneScreen, device devType, onAcceptPrompt func()) *airplaycast.Client {
 	mode := airplay.PairingUnknown
-	if info, ok := airplayReceiverInfo(device); ok {
+	if info, ok := devices.AirPlayReceiverFor(device.id, device.addr); ok {
 		mode = info.PairingMode()
 	}
 	return airplaycast.New(airplaycast.Config{
@@ -215,18 +215,6 @@ func newAirPlayClient(screen *FyneScreen, device devType, onAcceptPrompt func())
 	})
 }
 
-func airplayReceiverInfo(device devType) (airplay.ReceiverInfo, bool) {
-	if device.id != "" {
-		if info, ok := devices.AirPlayReceiver(device.id); ok {
-			return info, true
-		}
-	}
-	if device.addr == "" {
-		return airplay.ReceiverInfo{}, false
-	}
-	return devices.AirPlayReceiver(device.addr)
-}
-
 // airplayNeedsPassword reports whether pairing with device asks for its
 // AirPlay password rather than a PIN: it announces a password, or connectErr
 // says it wants one. A rejected stored password only carries
@@ -235,7 +223,7 @@ func airplayNeedsPassword(device devType, connectErr error) bool {
 	if errors.Is(connectErr, airplay.ErrPasswordRequired) {
 		return true
 	}
-	info, ok := airplayReceiverInfo(device)
+	info, ok := devices.AirPlayReceiverFor(device.id, device.addr)
 	return ok && info.PairingMode() == airplay.PairingPassword
 }
 

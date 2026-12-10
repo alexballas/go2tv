@@ -16,6 +16,8 @@ import (
 )
 
 const (
+	// PINLength is the number of digits in the PIN receivers show.
+	PINLength = 4
 	// maxPINAttempts is how many PINs Pair tries; each retry shows a new one.
 	maxPINAttempts = 3
 	// pairProbeTimeout bounds the best-effort /info read after pairing.
@@ -49,6 +51,19 @@ func (s PairStage) String() string {
 		return "wrong_pin"
 	}
 	return "unknown"
+}
+
+// ValidPIN reports whether s is a PIN as receivers show it: PINLength digits.
+func ValidPIN(s string) bool {
+	if len(s) != PINLength {
+		return false
+	}
+	for _, c := range []byte(s) {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // pairer is a started pair-setup, *airplay.Pairing outside tests.

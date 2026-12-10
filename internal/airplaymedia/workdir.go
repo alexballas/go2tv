@@ -1,13 +1,14 @@
 package airplaymedia
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"go2tv.app/go2tv/v2/internal/filelock"
 )
 
 const (
@@ -18,9 +19,6 @@ const (
 	// locked yet.
 	staleWorkDirAge = time.Minute
 )
-
-// errWorkDirBusy reports a work dir another live owner holds.
-var errWorkDirBusy = errors.New("work dir in use")
 
 // sweptRoots remembers the roots swept by this process.
 var sweptRoots sync.Map
@@ -110,7 +108,7 @@ func lockWorkDir(dir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := lockFile(f); err != nil {
+	if err := filelock.TryLock(f); err != nil {
 		_ = f.Close()
 		return nil, err
 	}

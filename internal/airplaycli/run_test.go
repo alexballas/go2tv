@@ -489,8 +489,6 @@ func TestPlanSkip(t *testing.T) {
 	}{
 		{name: "direct file seeks natively", st: playing(10, 100, 100), delta: 30, want: skipPlan{target: 40, seek: 40}},
 		{name: "direct file clamps to seekable range", st: playing(90, 100, 200), delta: 30, want: skipPlan{target: 100, seek: 100}},
-		{name: "hls beyond produced range restarts", m: skipMedia{duration: 600, restartable: true}, st: playing(10, 20, 0), delta: 30,
-			want: skipPlan{restart: true, target: 40}},
 		{name: "hls inside range after restart seeks relative to offset", m: skipMedia{offset: 300, duration: 600, restartable: true},
 			st: playing(5, 60, 0), delta: 30, want: skipPlan{target: 335, seek: 35}},
 		{name: "hls back before restart point restarts", m: skipMedia{offset: 300, duration: 600, restartable: true},

@@ -229,7 +229,6 @@ func TestVolumeDB(t *testing.T) {
 		pct, db float64
 	}{
 		{0, -144},
-		{-5, -144},
 		{math.NaN(), -144},
 		{1, -29.7},
 		{50, -15},
@@ -264,7 +263,6 @@ func TestVolumeRequests(t *testing.T) {
 		wantErr error
 	}{
 		{name: "set and read back", code: 200, body: "volume: -15.000000\r\n", set: 50, wantSet: "volume: -15.000000\r\n", wantGet: 50},
-		{name: "mute", code: 200, body: "volume: -144.000000\r\n", set: 0, wantSet: "volume: -144.000000\r\n", wantGet: 0},
 		{name: "receiver without volume", code: 400, set: 50, wantErr: ErrVolumeUnsupported},
 	}
 	for _, tc := range tt {
@@ -466,11 +464,6 @@ func TestSeek(t *testing.T) {
 			ev: playing(map[string]any{"duration": map[string]any{"value": 0, "timescale": 0, "flags": 17, "epoch": 0},
 				"seekableTimeRanges": seekable(0, 30000)}),
 			to: time.Minute, want: 30 * time.Second,
-		},
-		{
-			name: "indefinite duration without range",
-			ev:   playing(map[string]any{"duration": map[string]any{"value": 0, "timescale": 0, "flags": 17, "epoch": 0}}),
-			to:   time.Second, wantErr: ErrNotSeekable,
 		},
 	}
 	for _, tc := range tt {

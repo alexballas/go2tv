@@ -248,13 +248,6 @@ func (c *rtspConn) localIP() net.IP {
 	return nil
 }
 
-func (c *rtspConn) remoteIP() net.IP {
-	if a := c.remoteAddr(); a != nil {
-		return a.IP
-	}
-	return nil
-}
-
 // StatusError reports a non 2xx reply from the receiver.
 type StatusError struct {
 	Method, URI string

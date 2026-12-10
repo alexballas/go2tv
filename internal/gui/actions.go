@@ -3100,17 +3100,10 @@ func volumeAction(screen *FyneScreen, up bool) {
 	}()
 }
 
-// airplayVolumeStep is one volume button press, in percent.
-const airplayVolumeStep = 5
-
 // airplayVolumeAction steps the playing AirPlay cast's volume. Call it off
 // the UI thread.
 func airplayVolumeAction(screen *FyneScreen, up bool) {
-	delta := -airplayVolumeStep
-	if up {
-		delta = airplayVolumeStep
-	}
-	level, err := airplayAdjustVolume(screen, delta)
+	level, err := airplayAdjustVolume(screen, airplayVolumeDelta(up))
 	if err != nil {
 		airplayControlFailed(screen, err, "could not send volume action")
 		return

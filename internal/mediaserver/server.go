@@ -565,7 +565,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, request *http.Request) {
 
 	if r.dir != "" || r.request.Target.Protocol == protocolAirPlay {
 		// Remove deletes AirPlay output: fail writes stalled on the receiver.
-		defer failWritesOnCancel(ctx, w)()
+		defer httphandlers.FailWritesOnCancel(ctx, w)()
 	}
 
 	if r.handler != nil {
@@ -761,26 +761,5 @@ func extensionForType(mediaType string) string {
 		return ".png"
 	default:
 		return ""
-	}
-}
-
-// failWritesOnCancel sets an immediate write deadline once ctx ends, so a
-// write blocked on a client that stopped reading returns. Call the returned
-// stop before the handler returns.
-func failWritesOnCancel(ctx context.Context, w http.ResponseWriter) func() {
-	var mu sync.Mutex
-	done := false
-	stop := context.AfterFunc(ctx, func() {
-		mu.Lock()
-		defer mu.Unlock()
-		if !done {
-			_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
-		}
-	})
-	return func() {
-		stop()
-		mu.Lock()
-		done = true
-		mu.Unlock()
 	}
 }

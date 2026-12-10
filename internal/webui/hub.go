@@ -53,20 +53,10 @@ type hubConfig struct {
 	pingEvery     time.Duration
 	snapshotEvery time.Duration
 	writerGate    <-chan struct{}
-	// deviceRecheckEvery re-projects devices without a revision change;
-	// the package default if zero.
-	deviceRecheckEvery time.Duration
 	// project turns a controller snapshot into its DTO; safeSnapshot if nil.
 	project func(controller.Snapshot) snapshotDTO
 	// greet returns handler-owned state for a newly connected client.
 	greet func() []outbound
-}
-
-func (c hubConfig) deviceRecheck() time.Duration {
-	if c.deviceRecheckEvery > 0 {
-		return c.deviceRecheckEvery
-	}
-	return deviceRecheckEvery
 }
 
 func defaultHubConfig() hubConfig {
@@ -598,7 +588,7 @@ func (h *hub) snapshots() {
 			}
 			// Pairings saved by the GUI, CLI or a managed child's parent and
 			// receiver info from mDNS change without a revision: re-check.
-			force := h.forceDevices.Swap(false) || time.Since(lastDeviceCheck) >= h.cfg.deviceRecheck()
+			force := h.forceDevices.Swap(false) || time.Since(lastDeviceCheck) >= deviceRecheckEvery
 			s, err := h.controller.Snapshot(context.Background())
 			if err != nil || havePrevious && s.Revision == previous.Revision && !force {
 				continue

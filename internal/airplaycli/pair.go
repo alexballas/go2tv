@@ -243,23 +243,11 @@ func readPIN(ctx context.Context, lines *lineSource, w io.Writer, prompt string)
 			}
 			return "", fmt.Errorf("readPIN: %w", err)
 		}
-		if pin := strings.TrimSpace(line); validPIN(pin) {
+		if pin := strings.TrimSpace(line); airplaycast.ValidPIN(pin) {
 			return pin, nil
 		}
 		fmt.Fprintln(w, "The PIN is the 4 digits shown on the receiver.")
 	}
-}
-
-func validPIN(s string) bool {
-	if len(s) != 4 {
-		return false
-	}
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 // lineSource reads lines on demand from a blocking reader. A read only runs

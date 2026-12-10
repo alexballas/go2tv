@@ -144,28 +144,35 @@ func serveAirPlay(w http.ResponseWriter, r *http.Request, route *airplayRoute, m
 	r = r.WithContext(ctx)
 
 	// Route removal must also fail writes blocked on a stalled receiver.
-	var writeMu sync.Mutex
-	responded := false
-	stop := context.AfterFunc(route.ctx, func() {
-		cancel()
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		if !responded {
-			_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
-		}
-	})
-	defer func() {
-		stop()
-		writeMu.Lock()
-		responded = true
-		writeMu.Unlock()
-	}()
+	defer context.AfterFunc(route.ctx, cancel)()
+	defer FailWritesOnCancel(route.ctx, w)()
 
 	if route.dir != "" {
 		ServeAirPlayHLSFile(w, r, route.dir, strings.TrimPrefix(r.URL.Path, route.prefix))
 		return
 	}
 	serveAirPlayMedia(w, r, media, route.mimeType)
+}
+
+// FailWritesOnCancel sets an immediate write deadline once ctx ends, so a
+// write blocked on a client that stopped reading returns. Call the returned
+// stop before the handler returns.
+func FailWritesOnCancel(ctx context.Context, w http.ResponseWriter) (stop func()) {
+	var mu sync.Mutex
+	done := false
+	stopAfter := context.AfterFunc(ctx, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !done {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
+		}
+	})
+	return func() {
+		stopAfter()
+		mu.Lock()
+		done = true
+		mu.Unlock()
+	}
 }
 
 func allowAirPlayMethod(w http.ResponseWriter, r *http.Request) bool {

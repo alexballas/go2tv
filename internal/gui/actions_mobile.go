@@ -1060,12 +1060,8 @@ func volumeAction(screen *FyneScreen, up bool) {
 	w := screen.Current
 	selectedDevice := screen.selectedDevice
 	if screen.airplayVolumeTarget() {
-		step := -airplayVolumeStep
-		if up {
-			step = airplayVolumeStep
-		}
 		go func() {
-			if _, err := airplayAdjustVolume(screen, step); err != nil {
+			if _, err := airplayAdjustVolume(screen, airplayVolumeDelta(up)); err != nil {
 				showAirPlayVolumeError(screen, err, lang.L("could not send volume action"))
 			}
 		}()
@@ -1258,9 +1254,6 @@ func startAfreshPlayButton(screen *FyneScreen) {
 	screen.ffmpegSeek = 0
 	screen.mediaDuration = 0
 }
-
-// airplayVolumeStep is one volume button press, in percent.
-const airplayVolumeStep = 5
 
 // airplayVolumeTarget reports that the volume buttons drive the AirPlay
 // cast: an AirPlay device is selected, or one plays and the selection offers

@@ -1044,26 +1044,11 @@ func (f *Factory) openAirPlay(ctx context.Context, device playback.Device) (*Air
 // airplayPairingMode is the mode discovery announced; unknown makes the
 // facade probe the receiver.
 func airplayPairingMode(device playback.Device) airplay.PairingMode {
-	for _, key := range []string{device.PairingID, device.Endpoint} {
-		if key == "" {
-			continue
-		}
-		if info, ok := devices.AirPlayReceiver(key); ok {
-			return info.PairingMode()
-		}
+	if info, ok := devices.AirPlayReceiverFor(device.PairingID, device.Endpoint); ok {
+		return info.PairingMode()
 	}
 	// A GUI-managed child runs no discovery; the parent sends the mode.
-	switch device.PairingMode {
-	case playback.AirPlayPairingPIN:
-		return airplay.PairingPIN
-	case playback.AirPlayPairingTransient:
-		return airplay.PairingTransient
-	case playback.AirPlayPairingPassword:
-		return airplay.PairingPassword
-	case playback.AirPlayPairingUnsupported:
-		return airplay.PairingUnsupported
-	}
-	return airplay.PairingUnknown
+	return airplay.ParsePairingMode(device.PairingMode)
 }
 
 func RunMonitor(ctx context.Context, cfg playback.MonitorConfig, device playback.Device, transport playback.Transport) {
