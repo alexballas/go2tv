@@ -9,7 +9,6 @@ import (
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
-	"go2tv.app/go2tv/v2/internal/airplaycreds"
 )
 
 func newMobileSettingsSection(title string, content fyne.CanvasObject) fyne.CanvasObject {
@@ -129,6 +128,7 @@ func newMobileAirPlayPairings(s *FyneScreen) (fyne.CanvasObject, func()) {
 			list.Add(widget.NewLabel(lang.L("No paired AirPlay receivers")))
 			return
 		}
+		sortAirPlayPairings(records)
 		for _, record := range records {
 			name := airplayPairingName(record)
 			label := widget.NewLabel(name)
@@ -156,16 +156,4 @@ func newMobileAirPlayPairings(s *FyneScreen) (fyne.CanvasObject, func()) {
 	}
 	reload()
 	return list, reload
-}
-
-// airplayPairingName is how a pairing is listed: the receiver name, else
-// its address, else its pairing id.
-func airplayPairingName(record airplaycreds.Record) string {
-	switch {
-	case record.Name != "":
-		return record.Name
-	case record.Addr != "":
-		return record.Addr
-	}
-	return record.ReceiverID
 }

@@ -130,6 +130,27 @@ func (p *FyneScreen) shouldCloseAirPlayClientOnSelectionChange(state string) boo
 	return client != nil && !airplayClientOwnsDevice(client, active)
 }
 
+// closeIdleAirPlayClient closes the AirPlay connection kept between casts
+// when no cast uses it, so the receiver is not held while another device is
+// chosen. A cast playing or starting on its receiver keeps it.
+func (s *FyneScreen) closeIdleAirPlayClient(state string) {
+	if !s.shouldCloseAirPlayClientOnSelectionChange(state) {
+		return
+	}
+	active := s.getActiveDevice()
+	s.airplayMu.Lock()
+	client := s.airplayClient
+	if client == nil || airplayClientOwnsDevice(client, active) {
+		s.airplayMu.Unlock()
+		return
+	}
+	s.airplayClient = nil
+	s.airplayVolumeUnsupported = false
+	s.airplayMu.Unlock()
+	// Close waits for running calls; keep it off the UI thread.
+	go func() { _ = client.Close() }()
+}
+
 // swapAirPlayMedia installs media and returns the previous one for Cleanup.
 func (p *FyneScreen) swapAirPlayMedia(media *airplaymedia.Prepared, image bool) *airplaymedia.Prepared {
 	p.airplayMu.Lock()

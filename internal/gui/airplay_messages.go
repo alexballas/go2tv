@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/alexballas/refyne/v2/lang"
 	"go2tv.app/go2tv/v2/airplay"
@@ -51,6 +53,23 @@ func airplayErrorMessage(err error) string {
 		return lang.L("Pair with the AirPlay receiver to cast to it.")
 	}
 	return err.Error()
+}
+
+// airplayPairingName is how the pairings list names a receiver.
+func airplayPairingName(rec airplaycreds.Record) string {
+	for _, name := range []string{rec.Name, rec.Addr, rec.ReceiverID, rec.DeviceID} {
+		if name = strings.TrimSpace(name); name != "" {
+			return name
+		}
+	}
+	return "AirPlay"
+}
+
+// sortAirPlayPairings orders the pairings list by name, ignoring case.
+func sortAirPlayPairings(recs []airplaycreds.Record) {
+	slices.SortFunc(recs, func(a, b airplaycreds.Record) int {
+		return strings.Compare(strings.ToLower(airplayPairingName(a)), strings.ToLower(airplayPairingName(b)))
+	})
 }
 
 // airplayForgetPrompt asks to confirm forgetting rec, listed as name.

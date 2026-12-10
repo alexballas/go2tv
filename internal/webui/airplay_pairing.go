@@ -391,7 +391,7 @@ func (h *Handler) airplayNeedsPairing(d playback.Device) bool {
 		keys = append(keys, airplaycreds.Key{DeviceID: pairingID})
 	}
 	if info.DeviceID != "" {
-		keys = append(keys, airplaycreds.Key{DeviceID: info.DeviceID})
+		keys = append(keys, airplaycreds.Key{ReceiverID: pairingID, DeviceID: info.DeviceID})
 	}
 	for _, key := range keys {
 		if _, ok, err := store.Lookup(key); err == nil && ok {

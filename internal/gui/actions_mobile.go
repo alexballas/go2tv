@@ -1376,7 +1376,7 @@ func airplayMobileFileInput(ctx context.Context, screen *FyneScreen) (airplayPla
 // Stations and endless streams are live: no seek, and the receiver's
 // duration is ignored.
 func airplayMobileURLInput(ctx context.Context, screen *FyneScreen) (airplayPlayInput, error) {
-	mediaURL := screen.MediaText.Text
+	mediaURL := strings.TrimSpace(screen.MediaText.Text)
 	screen.clearCastAudio()
 	screen.clearResumeSession()
 	screen.resolveCurrentRadioArtwork(ctx, mediaURL)

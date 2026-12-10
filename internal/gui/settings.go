@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -413,9 +412,7 @@ func showAirPlayPairingsDialog(s *FyneScreen) {
 		case len(recs) == 0:
 			rows.Add(widget.NewLabel(lang.L("No paired AirPlay receivers")))
 		}
-		slices.SortFunc(recs, func(a, b airplaycreds.Record) int {
-			return strings.Compare(strings.ToLower(airplayPairingName(a)), strings.ToLower(airplayPairingName(b)))
-		})
+		sortAirPlayPairings(recs)
 		for _, rec := range recs {
 			name := airplayPairingName(rec)
 			forget := widget.NewButtonWithIcon(lang.L("Forget"), theme.DeleteIcon(), func() {
@@ -461,16 +458,6 @@ func showAirPlayPairingsDialog(s *FyneScreen) {
 	scroll.SetMinSize(fyne.NewSize(360, 180))
 	fynedialog.NewCustom(lang.L("AirPlay Pairings"), lang.L("Done"), scroll, w).Show()
 	reload()
-}
-
-// airplayPairingName is how the pairings list names a receiver.
-func airplayPairingName(rec airplaycreds.Record) string {
-	for _, name := range []string{rec.Name, rec.Addr, rec.ReceiverID, rec.DeviceID} {
-		if name = strings.TrimSpace(name); name != "" {
-			return name
-		}
-	}
-	return "AirPlay"
 }
 
 func showDiagnosticsSaveDialog(s *FyneScreen) {

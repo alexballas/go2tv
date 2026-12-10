@@ -320,6 +320,8 @@ func TestAirPlayDeviceCapabilities(t *testing.T) {
 	transient := airplay.ReceiverInfo{PairingID: testAirPlayID, Features: airplay.Features{1 << airplay.FeatureSystemPairing}}
 	password := airplay.ReceiverInfo{PairingID: testAirPlayID, PasswordRequired: true}
 	pin, _ := pinReceiver("")
+	withMAC := pin
+	withMAC.DeviceID = "AA:BB:CC:DD:EE:FF"
 	tt := []struct {
 		name     string
 		device   playback.Device
@@ -332,6 +334,7 @@ func TestAirPlayDeviceCapabilities(t *testing.T) {
 		{name: "PIN receiver not paired", device: testAirPlayDevice, info: &pin, wantCaps: []string{capPairingRequired}},
 		{name: "PIN receiver paired", device: testAirPlayDevice, info: &pin, stored: &airplaycreds.Record{ReceiverID: testAirPlayID, Addr: testAirPlayAddr, Credentials: testPairSecret}, wantCaps: []string{}},
 		{name: "paired record of a receiver that had this address", device: testAirPlayDevice, info: &pin, stored: &airplaycreds.Record{ReceiverID: "psi-other", Addr: testAirPlayAddr, Credentials: testPairSecret}, wantCaps: []string{capPairingRequired}},
+		{name: "reset receiver: same MAC, older pairing id", device: testAirPlayDevice, info: &withMAC, stored: &airplaycreds.Record{ReceiverID: "psi-old", DeviceID: withMAC.DeviceID, Addr: "192.0.2.8:7000", Credentials: testPairSecret}, wantCaps: []string{capPairingRequired}},
 		{name: "transient receiver", device: testAirPlayDevice, info: &transient, wantCaps: []string{}},
 		{name: "password receiver without password", device: testAirPlayDevice, info: &password, wantCaps: []string{capPairingRequired}},
 		{name: "password receiver with stored password", device: testAirPlayDevice, info: &password, stored: &airplaycreds.Record{ReceiverID: testAirPlayID, Addr: testAirPlayAddr, Password: testPassword}, wantCaps: []string{}},

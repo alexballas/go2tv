@@ -172,3 +172,22 @@ func TestPINEntryAcceptsFourDigits(t *testing.T) {
 		})
 	}
 }
+
+// Desktop and mobile settings list pairings through the same helpers.
+func TestAirPlayPairingsList(t *testing.T) {
+	recs := []airplaycreds.Record{
+		{ReceiverID: "psi-3", Name: " living room\t", Addr: "192.0.2.3:7000"},
+		{ReceiverID: "psi-2", Addr: "192.0.2.2:7000"},
+		{ReceiverID: "psi-1", Name: "Office Mac", Addr: "192.0.2.1:7000"},
+		{DeviceID: "AA:BB:CC:DD:EE:FF"},
+	}
+	sortAirPlayPairings(recs)
+	var got []string
+	for _, rec := range recs {
+		got = append(got, airplayPairingName(rec))
+	}
+	want := []string{"192.0.2.2:7000", "AA:BB:CC:DD:EE:FF", "living room", "Office Mac"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("pairings listed as %q, want %q", got, want)
+	}
+}

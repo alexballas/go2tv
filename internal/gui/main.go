@@ -677,17 +677,6 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 	return status.root
 }
 
-// closeIdleAirPlayClient drops the warm AirPlay client when the selection
-// moves while nothing plays on it; a cast or startup keeps it. UI thread.
-func (s *FyneScreen) closeIdleAirPlayClient(state string) {
-	if !s.shouldCloseAirPlayClientOnSelectionChange(state) {
-		return
-	}
-	if client := s.airplayClientForStop(); client != nil {
-		go client.Close()
-	}
-}
-
 // clearDeviceSelection forgets the selected renderer on the UI thread.
 func (s *FyneScreen) clearDeviceSelection() {
 	s.selectedDevice = devType{}
