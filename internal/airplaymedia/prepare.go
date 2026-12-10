@@ -191,6 +191,10 @@ var (
 		}
 		return ffmpeg, true
 	}
+	// keepsDolbyVision reports whether ffmpeg writes dvh1 and dvcC into HLS.
+	keepsDolbyVision = func(ctx context.Context, ffmpeg string) bool {
+		return utils.FFmpegAtLeast(ctx, ffmpeg, 6, 1)
+	}
 	probe       = utils.GetMediaStreamsContext
 	probeReader = utils.GetMediaStreamsReaderContext
 	startHLS    = func(ctx context.Context, input any, opts *utils.TranscodeOptions, d utils.AirPlayDecision, dir string) (Job, error) {
@@ -401,6 +405,9 @@ func (b *builder) local() error {
 			return ErrImageNeedsFFmpeg
 		}
 		return ErrFFmpegRequired
+	}
+	if d.VideoTag == "dvh1" && d.NeedsFFmpeg() && !keepsDolbyVision(b.ctx, b.ffmpeg) {
+		return ErrDolbyVisionFFmpeg
 	}
 	p.Decision = d
 	p.Reason = d.Reason

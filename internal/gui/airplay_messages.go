@@ -40,6 +40,8 @@ func airplayErrorMessage(err error) string {
 		return lang.L("The receiver could not load the media from this computer. Check that a firewall is not blocking Go2TV.")
 	case errors.Is(err, airplaymedia.ErrImageNeedsFFmpeg):
 		return lang.L("AirPlay needs FFmpeg to show images. Install it or set its path in Settings.")
+	case errors.Is(err, airplaymedia.ErrDolbyVisionFFmpeg):
+		return lang.L("This Dolby Vision video needs FFmpeg 6.1 or newer to play over AirPlay. Update FFmpeg or set its path in Settings.")
 	case errors.Is(err, airplaymedia.ErrFFmpegRequired):
 		return lang.L("This media needs FFmpeg to play over AirPlay. Install it or set its path in Settings.")
 	case errors.Is(err, airplay.ErrCouldNotPlay), errors.Is(err, airplay.ErrRefused):

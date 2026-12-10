@@ -373,6 +373,7 @@
     "The receiver could not load the media from this computer. Check that a firewall is not blocking Go2TV.": "The receiver could not load the media from this computer. Check that a firewall is not blocking Go2TV.",
     "AirPlay needs FFmpeg to show images. Install it or set its path in Settings.": "AirPlay needs FFmpeg to show images. Install it or set its path in Settings.",
     "This media needs FFmpeg to play over AirPlay. Install it or set its path in Settings.": "This media needs FFmpeg to play over AirPlay. Install it or set its path in Settings.",
+    "This Dolby Vision video needs FFmpeg 6.1 or newer to play over AirPlay. Update FFmpeg or set its path in Settings.": "This Dolby Vision video needs FFmpeg 6.1 or newer to play over AirPlay. Update FFmpeg or set its path in Settings.",
     "The receiver could not play this media. Enable Transcode and try again.": "The receiver could not play this media. Enable Transcode and try again.",
     "This receiver does not allow volume control over AirPlay.": "This receiver does not allow volume control over AirPlay.",
     "The connection to the AirPlay receiver was lost.": "The connection to the AirPlay receiver was lost.",

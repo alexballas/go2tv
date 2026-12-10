@@ -55,10 +55,12 @@ func (j *fakeJob) closeLocked() error {
 
 // fakeEnv replaces FFmpeg-backed seams and records what Prepare asked for.
 type fakeEnv struct {
-	have     bool
-	streams  *utils.MediaStreams
-	burn     *utils.EmbeddedSubtitle
-	readyErr error
+	have bool
+	// oldFFmpeg is FFmpeg before 6.1, which drops Dolby Vision in HLS.
+	oldFFmpeg bool
+	streams   *utils.MediaStreams
+	burn      *utils.EmbeddedSubtitle
+	readyErr  error
 
 	probed    []string
 	hlsOpts   *utils.TranscodeOptions
@@ -76,11 +78,11 @@ func (e *fakeEnv) install(t *testing.T) {
 	t.Helper()
 	saved := []func(){}
 	swap := func(restore func()) { saved = append(saved, restore) }
-	oldFind, oldProbe, oldProbeReader := findFFmpeg, probe, probeReader
+	oldFind, oldProbe, oldProbeReader, oldDV := findFFmpeg, probe, probeReader, keepsDolbyVision
 	oldHLS, oldLive, oldStill, oldAudio := startHLS, startLiveHLS, renderStill, transcodeAudio
 	oldExtract, oldExtractReader, oldBurn := extractSub, extractSubReader, burnSubtitle
 	swap(func() {
-		findFFmpeg, probe, probeReader = oldFind, oldProbe, oldProbeReader
+		findFFmpeg, probe, probeReader, keepsDolbyVision = oldFind, oldProbe, oldProbeReader, oldDV
 		startHLS, startLiveHLS, renderStill, transcodeAudio = oldHLS, oldLive, oldStill, oldAudio
 		extractSub, extractSubReader, burnSubtitle = oldExtract, oldExtractReader, oldBurn
 	})
@@ -96,6 +98,7 @@ func (e *fakeEnv) install(t *testing.T) {
 		}
 		return "", false
 	}
+	keepsDolbyVision = func(context.Context, string) bool { return !e.oldFFmpeg }
 	probe = func(_ context.Context, _ string, input string) (*utils.MediaStreams, error) {
 		e.probed = append(e.probed, input)
 		if e.streams == nil {
@@ -196,6 +199,11 @@ func TestPrepare(t *testing.T) {
 	dualAudio.Audio = []utils.AudioStream{
 		{Index: 1, Codec: "aac", Channels: 2},
 		{Index: 2, Codec: "aac", Channels: 2, Default: true},
+	}
+	dv5 := func(formats ...string) *utils.MediaStreams {
+		s := h264AAC(formats...)
+		s.Video = &utils.VideoStream{Codec: "hevc", Tag: "dvh1", Profile: "Main 10", PixFmt: "yuv420p10le", BitDepth: 10, DVProfile: 5, Width: 3840, Height: 2160, FPS: 24}
+		return s
 	}
 	ogg := &utils.MediaStreams{FormatNames: []string{"ogg"}, Duration: 200, Audio: []utils.AudioStream{{Codec: "vorbis", Channels: 2, Default: true}}}
 
@@ -318,6 +326,29 @@ func TestPrepare(t *testing.T) {
 			name:    "mkv without ffmpeg",
 			req:     Request{Media: "/m/movie.mkv", EmbeddedSubtitle: -1},
 			wantErr: ErrFFmpegRequired,
+		},
+		{
+			name:    "dolby vision 5 mkv needs FFmpeg 6.1",
+			req:     Request{Media: "/m/movie.mkv", EmbeddedSubtitle: -1},
+			env:     fakeEnv{have: true, oldFFmpeg: true, streams: dv5("matroska", "webm")},
+			wantErr: ErrDolbyVisionFFmpeg,
+		},
+		{
+			name:     "dolby vision 5 mkv remuxes as dvh1",
+			req:      Request{Media: "/m/movie.mkv", EmbeddedSubtitle: -1},
+			env:      fakeEnv{have: true, streams: dv5("matroska", "webm")},
+			wantForm: FormHLS, wantPlay: airplay.MediaTypeFile, wantSubTrack: -1, wantSeekable: true,
+			check: func(t *testing.T, _ *Prepared, e *fakeEnv) {
+				if e.hlsD.Mode != utils.AirPlayRemux || e.hlsD.VideoTag != "dvh1" {
+					t.Fatalf("mode %s tag %q; want remux dvh1", e.hlsD.Mode, e.hlsD.VideoTag)
+				}
+			},
+		},
+		{
+			name:     "dolby vision 5 mp4 plays directly with old FFmpeg",
+			req:      Request{Media: "/m/movie.mp4", EmbeddedSubtitle: -1},
+			env:      fakeEnv{have: true, oldFFmpeg: true, streams: dv5("mov", "mp4")},
+			wantForm: FormDirectFile, wantPlay: airplay.MediaTypeFile, wantSubTrack: -1, wantSeekable: true,
 		},
 		{
 			name:     "mp4 with srt and no ffmpeg still plays",

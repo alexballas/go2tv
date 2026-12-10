@@ -394,6 +394,8 @@ func TestStartAirPlayHLSSourcesWithFFmpeg(t *testing.T) {
 		mode   AirPlayMode
 		deint  bool
 		codecs []string
+		// dolbyVision needs FFmpeg 6.1 to write dvh1 and dvcC into HLS.
+		dolbyVision bool
 	}{
 		{
 			name: "mpeg-ts h264 aac copies adts audio",
@@ -430,12 +432,16 @@ func TestStartAirPlayHLSSourcesWithFFmpeg(t *testing.T) {
 				}
 				return renderTestMedia(t, ffmpeg, "source.mkv", "-i", dv, "-c", "copy")
 			},
-			mode:   AirPlayRemux,
-			codecs: []string{`CODECS="dvh1.05.01"`},
+			mode:        AirPlayRemux,
+			codecs:      []string{`CODECS="dvh1.05.01"`},
+			dolbyVision: true,
 		},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.dolbyVision && !FFmpegAtLeast(t.Context(), ffmpeg, 6, 1) {
+				t.Skip("FFmpeg before 6.1 drops Dolby Vision from HLS; airplaymedia refuses it")
+			}
 			source := tc.source(t)
 			streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)
 			if err != nil {

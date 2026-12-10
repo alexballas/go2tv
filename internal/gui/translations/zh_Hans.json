@@ -373,6 +373,7 @@
     "The receiver could not load the media from this computer. Check that a firewall is not blocking Go2TV.": "接收器无法从此计算机加载媒体。请检查防火墙是否阻止了 Go2TV。",
     "AirPlay needs FFmpeg to show images. Install it or set its path in Settings.": "AirPlay 需要 FFmpeg 才能显示图片。请安装它或在设置中设定其路径。",
     "This media needs FFmpeg to play over AirPlay. Install it or set its path in Settings.": "此媒体需要 FFmpeg 才能通过 AirPlay 播放。请安装它或在设置中设定其路径。",
+    "This Dolby Vision video needs FFmpeg 6.1 or newer to play over AirPlay. Update FFmpeg or set its path in Settings.": "此杜比视界视频需要 FFmpeg 6.1 或更高版本才能通过 AirPlay 播放。请更新 FFmpeg 或在设置中设定其路径。",
     "The receiver could not play this media. Enable Transcode and try again.": "接收器无法播放此媒体。请启用转码后重试。",
     "This receiver does not allow volume control over AirPlay.": "此接收器不允许通过 AirPlay 控制音量。",
     "The connection to the AirPlay receiver was lost.": "与 AirPlay 接收器的连接已断开。",

@@ -98,6 +98,7 @@ browser or file manager). Allow **Install unknown apps** for it, then go back an
 ### Optional: FFmpeg for Transcoding
 
 For maximum compatibility with all devices and file formats, install [FFmpeg](https://ffmpeg.org/download.html). Go2TV will automatically use it when needed.
+Go2TV needs FFmpeg 4.4 or newer. AirPlay casts of Dolby Vision profile 5 video that is not a ready-to-play MP4 (for example MKV) need FFmpeg 6.1 or newer.
 When transcoding is enabled, Go2TV probes available GPU H.264 encoders first and falls back to `libx264` if hardware encoding is unavailable or fails at startup.
 
 - **Linux**: `sudo apt install ffmpeg` or equivalent for your distro
