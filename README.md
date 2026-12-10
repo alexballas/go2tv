@@ -20,7 +20,7 @@ Go2TV lets you play video, audio, and image files on your Smart TV, Chromecast o
 
 - **Smart TVs** - Samsung, LG, Sony, and others that support DLNA/UPnP
 - **Chromecast** - Google Chromecast, Chromecast with Google TV, and compatible devices
-- **AirPlay** - Apple TV, smart TVs with AirPlay 2, and Macs with AirPlay Receiver turned on
+- **AirPlay** - Apple TV, smart TVs with AirPlay 2, Macs with AirPlay Receiver turned on, and AirPlay 2 speakers (audio)
 - **Apps** - BubbleUPnP, GMediaRender, and other media receiver apps
 
 No need to copy files to a USB drive or set up a media server. Just select your file, pick your device, and play.
@@ -260,11 +260,22 @@ In the interactive screen, `p` pauses, `←`/`→` seek, `m` mutes and
 `PgUp`/`PgDn` change the volume. go2tv-lite prints playback state changes and
 exits when the media ends.
 
+AirPlay 2 speakers (HomePod, AirPort Express 2, other AirPlay 2 speakers) play
+audio only: Go2TV decodes the file, URL, torrent, radio station or stdin with
+FFmpeg (required) and streams it to the speaker. Video and images are refused.
+Pause, resume, seek and volume work; live streams cannot be seeked. Speakers
+start, resume and seek about 2 seconds late: that is the buffer Go2TV keeps on
+the speaker. Speakers that only sync time with PTP are not supported (Sonos Era,
+Samsung speakers, shairport-sync in AirPlay 2 mode): Go2TV uses NTP timing. They
+are still listed; a cast to one fails after a few seconds with "This speaker
+needs PTP timing".
+
 | Supported | Not supported |
 | --- | --- |
-| Apple TV (tvOS) | Audio-only receivers: HomePod, AirPort Express, AirPlay speakers |
-| Smart TVs with AirPlay 2 | Legacy AirPlay 1-only receivers |
+| Apple TV (tvOS) | AirPlay 2 speakers that only use PTP timing: Sonos Era, Samsung speakers, shairport-sync in AirPlay 2 mode |
+| Smart TVs with AirPlay 2 | Legacy AirPlay 1-only receivers and speakers (RAOP) |
 | Macs with AirPlay Receiver (macOS 12+), with or without a password | Receivers limited to the current user or home members |
+| AirPlay 2 speakers (NTP timing), audio only, with FFmpeg | Video and images on speakers |
 | Local files, URLs, torrents, stdin, radio | Cast Desktop (screen mirroring) and RTMP to AirPlay |
 
 Known AirPlay limitations:
@@ -415,7 +426,7 @@ URLs, and stop playback. For direct control, use the Go2TV GUI or CLI.
   (the name varies by brand).
 - Allow Go2TV through your firewall (see below).
 - `go2tv -l` keeps scanning; give slow devices a few seconds to appear.
-- AirPlay: only video receivers are listed (see [AirPlay](#airplay)). On a Mac, turn on
+- AirPlay: only AirPlay 2 receivers and speakers are listed (see [AirPlay](#airplay)). On a Mac, turn on
   **AirPlay Receiver** and allow AirPlay for **Anyone on the same network**.
 - Behind an SSDP relay/proxy, using a renderer with several network addresses, or on a
   network with public IP addresses? By default Go2TV only fetches DLNA device descriptions
@@ -440,6 +451,7 @@ If you're behind a firewall, allow inbound traffic from devices on your local ne
 
 - `3339-3438/udp` for DLNA/UPnP device discovery
 - `3500-4499/tcp` for the local HTTP media server used by DLNA, Chromecast and AirPlay playback
+- UDP from AirPlay receivers to random local ports: their clock sync requests, and for speakers their requests to resend lost audio
 - UDP *from* source port `5353` (mDNS replies for Chromecast and AirPlay discovery; they arrive on a random local port, so opening port 5353 itself does not help), e.g. `sudo ufw allow proto udp from 192.168.0.0/16 port 5353` or nftables `ip saddr 192.168.0.0/16 udp sport 5353 accept`. Windows and macOS firewalls usually let these replies through already
 
 ---
@@ -486,6 +498,11 @@ make build
 
 The binary is written to `build/go2tv`. AppImage, Android, and Docker builds are
 covered in [BUILDING.md](BUILDING.md).
+
+To try the AirPlay speaker path without a speaker, set `GO2TV_AIRPLAY_FORCE_AUDIO=1`:
+every AirPlay receiver (a Mac, say) is then listed and cast to as a speaker.
+`go run ./cmd/airplay-cast -addr HOST -transient -audio play FILE` does the same
+for one file.
 
 ---
 

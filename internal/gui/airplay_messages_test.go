@@ -53,6 +53,13 @@ func TestAirPlayErrorMessage(t *testing.T) {
 			want: "AirPlay needs FFmpeg to show images. Install it or set its path in Settings."},
 		{name: "ffmpeg required", err: fmt.Errorf("Prepare: %w", airplaymedia.ErrFFmpegRequired),
 			want: "This media needs FFmpeg to play over AirPlay. Install it or set its path in Settings."},
+		// Speaker failures must not send the user to Transcode or the generic FFmpeg hint.
+		{name: "speaker without ffmpeg", err: fmt.Errorf("Prepare: %w", airplaymedia.ErrSpeakerNeedsFFmpeg),
+			want: "AirPlay speakers need FFmpeg to play audio. Install it or set its path in Settings."},
+		{name: "speaker decode failure", err: fmt.Errorf("Load: %w", fmt.Errorf("WaitStarted: %w: %w", airplay.ErrCouldNotPlay, airplay.ErrAudioSource)),
+			want: "This audio could not be decoded for the AirPlay speaker."},
+		{name: "PTP-only speaker", err: fmt.Errorf("Load: %w", fmt.Errorf("WaitStarted: %w", airplay.ErrNeedsPTP)),
+			want: "This speaker needs PTP timing, which Go2TV does not support."},
 		{name: "volume", err: fmt.Errorf("SetVolume: %w", airplaycast.ErrVolumeUnsupported),
 			want: "This receiver does not allow volume control over AirPlay."},
 		{name: "receiver closed", err: fmt.Errorf("GetStatus: %w", airplay.ErrReceiverClosed),

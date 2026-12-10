@@ -13,7 +13,7 @@ import (
 const routePrefix = "/airplay/"
 
 // Register mounts p on srv and returns the absolute URL to queue (the master
-// playlist for HLS, the remote URL for FormDirectURL). base is the server
+// playlist for HLS, the remote URL for FormDirectURL, "" for FormPCM). base is the server
 // URL the receiver reaches, e.g. "http://192.168.1.10:3500"; empty uses the
 // server's listen address. srv must serve ServeMediaHandler on "/"
 // (StartServing). Registering again moves p to the new route.
@@ -21,8 +21,12 @@ func (p *Prepared) Register(srv *httphandlers.HTTPserver, base string) (string, 
 	if srv == nil {
 		return "", fmt.Errorf("Prepared.Register: %w", ErrNoServer)
 	}
-	if p.Form == FormDirectURL {
+	switch p.Form {
+	case FormDirectURL:
 		return p.URL, nil
+	case FormPCM:
+		// Nothing to serve: the client reads p.PCM.
+		return "", nil
 	}
 	if (p.Form == FormHLS || p.Form == FormLiveHLS) && p.Job == nil {
 		return "", fmt.Errorf("Prepared.Register: no HLS job: %w", ErrNoMedia)

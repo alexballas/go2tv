@@ -19,6 +19,7 @@ import (
 
 	"go2tv.app/go2tv/v2/airplay"
 	"go2tv.app/go2tv/v2/httphandlers"
+	"go2tv.app/go2tv/v2/internal/airplaycast"
 	"go2tv.app/go2tv/v2/internal/mediamodel"
 	"go2tv.app/go2tv/v2/internal/mediasource"
 	"go2tv.app/go2tv/v2/utils"
@@ -38,6 +39,9 @@ const (
 	FormLiveHLS
 	// FormFile serves a generated file (still video, AAC audio) with Range.
 	FormFile
+	// FormPCM is speaker audio decoded from a stream nothing serves (stdin);
+	// Prepared.PCM opens it.
+	FormPCM
 )
 
 func (f Form) String() string {
@@ -52,6 +56,8 @@ func (f Form) String() string {
 		return "live-hls"
 	case FormFile:
 		return "file"
+	case FormPCM:
+		return "pcm"
 	default:
 		return "unknown"
 	}
@@ -109,6 +115,11 @@ type Request struct {
 	OnTitle func(string)
 	// LogOutput receives FFmpeg and pipeline logs.
 	LogOutput io.Writer
+	// Speaker prepares for an AirPlay speaker: the source is served or
+	// passed as-is for the client to decode with FFmpeg (no remux,
+	// transcode or subtitles). Video and images fail with
+	// ErrSpeakerAudioOnly.
+	Speaker bool
 }
 
 // Job is the running HLS producer of FormHLS and FormLiveHLS
@@ -129,6 +140,22 @@ type Job interface {
 // (airplaycast.LoadRequest.Transcoded).
 func (p *Prepared) Transcoded() bool {
 	return (p.Form == FormHLS || p.Form == FormLiveHLS) && p.Decision.Mode == utils.AirPlayTranscode
+}
+
+// LoadRequest is how to load p once Register returned mediaURL.
+func (p *Prepared) LoadRequest(mediaURL string) airplaycast.LoadRequest {
+	return airplaycast.LoadRequest{
+		URL:           mediaURL,
+		MediaType:     p.PlayType,
+		Start:         p.Start,
+		Live:          p.Live,
+		Image:         p.Image,
+		SubtitleTrack: p.SubtitleTrack,
+		Transcoded:    p.Transcoded(),
+		Duration:      time.Duration(p.Duration * float64(time.Second)),
+		AudioTrack:    p.AudioTrack,
+		PCM:           p.PCM,
+	}
 }
 
 // Prepared is media ready to Register and queue.
@@ -165,6 +192,12 @@ type Prepared struct {
 	TranscodeFallback bool
 	// Reason is a short user-facing explanation of the decision.
 	Reason string
+	// Speaker marks media prepared for an AirPlay speaker
+	// (Request.Speaker); AudioTrack is then the one-based track to decode.
+	Speaker    bool
+	AudioTrack int
+	// PCM opens FormPCM audio once (airplaycast.LoadRequest.PCM).
+	PCM airplaycast.PCMOpener
 
 	open     func() (io.ReadSeekCloser, error)
 	ext      string
@@ -175,6 +208,7 @@ type Prepared struct {
 	// lock marks dir live for stale sweeps of other processes.
 	lock    *os.File
 	temps   []string
+	stdin   io.Closer // FormPCM's source, until Cleanup
 	srv     *httphandlers.HTTPserver
 	route   string
 	hls     bool
@@ -213,6 +247,7 @@ var (
 	}
 	renderStill      = utils.RenderStillVideo
 	transcodeAudio   = utils.TranscodeAudioFile
+	openPCM          = utils.OpenAudioPCM
 	extractSub       = utils.ExtractSubContext
 	extractSubReader = utils.ExtractSubReaderContext
 	burnSubtitle     = utils.EmbeddedSubtitleForBurnContext
@@ -248,7 +283,11 @@ func Prepare(ctx context.Context, req Request) (*Prepared, error) {
 		LogOutput:    req.LogOutput,
 	}
 	err := ctx.Err()
-	if err == nil {
+	switch {
+	case err != nil:
+	case req.Speaker:
+		err = b.speaker()
+	default:
 		err = b.run()
 	}
 	if err != nil {
@@ -272,6 +311,73 @@ func (b *builder) run() error {
 		}
 	}
 	return b.local()
+}
+
+// speakerReason is the Reason of speaker media.
+const speakerReason = "AirPlay speaker: streaming audio"
+
+// speaker prepares audio the client decodes with FFmpeg: stdin as FormPCM,
+// everything else served (FormDirectFile) or passed (FormDirectURL) as-is.
+func (b *builder) speaker() error {
+	req, p := b.req, b.p
+	// Unprobed (stdin, live) keeps the choice; probed drops a bad one below.
+	p.Speaker, p.AudioTrack = true, audioOverride(nil, req.AudioTrack)
+	switch {
+	case !b.have:
+		return ErrSpeakerNeedsFFmpeg
+	case b.kind == string(mediamodel.MediaKindImage), b.kind == string(mediamodel.MediaKindVideo) && req.Stdin == nil:
+		return ErrSpeakerAudioOnly
+	}
+	p.Decision = utils.AirPlayDecision{Mode: utils.AirPlayDirect, Reason: speakerReason}
+	p.Reason = speakerReason
+	p.PlayType = airplay.MediaTypeFile
+	switch {
+	case req.Stdin != nil:
+		// Read once, from the start: piped input cannot seek.
+		b.stdinTaken = true
+		p.Form, p.Live, p.stdin = FormPCM, true, req.Stdin
+		var once sync.Once
+		p.PCM = func(context.Context, time.Duration) (io.ReadCloser, error) {
+			err := airplay.ErrNotSeekable
+			var src io.ReadCloser
+			once.Do(func() {
+				src, err = openPCM(req.Stdin, &utils.TranscodeOptions{FFmpegPath: b.ffmpeg, AudioTrack: p.AudioTrack}), nil
+			})
+			return src, err
+		}
+		return nil
+	case b.remote:
+		p.Form, p.URL, p.MediaType = FormDirectURL, req.Media, req.MediaType
+		p.Live, p.Seekable = req.Live, !req.Live
+		if req.Live && req.OnTitle != nil {
+			// Decoding through the radio proxy reports ICY titles; clients
+			// that only get the URL (server mode) relay the station.
+			station := utils.RemoteAudio{URL: req.Media, OnTitle: req.OnTitle}
+			p.PCM = func(context.Context, time.Duration) (io.ReadCloser, error) {
+				return openPCM(station, &utils.TranscodeOptions{FFmpegPath: b.ffmpeg, AudioTrack: p.AudioTrack}), nil
+			}
+		}
+	default:
+		p.ext = strings.ToLower(path.Ext(req.Media))
+		p.Form, p.Seekable = FormDirectFile, true
+		if req.Open == nil {
+			p.Path = req.Media
+		}
+		p.MediaType = directMIME(p.ext, req.MediaType)
+	}
+	if p.Live {
+		return nil
+	}
+	p.Start = seconds(req.SeekSeconds)
+	streams, err := b.probe()
+	if err != nil {
+		return err
+	}
+	if streams != nil {
+		p.Duration = streams.Duration
+		p.AudioTrack = audioOverride(streams, req.AudioTrack)
+	}
+	return nil
 }
 
 // external applies ExternalURLPolicy; done=false continues with probing.
@@ -740,8 +846,11 @@ func (p *Prepared) Cleanup() {
 		p.cleaned = true
 		srv, route, hls := p.srv, p.route, p.hls
 		p.srv, p.route = nil, ""
-		temps, dir, lock := p.temps, p.dir, p.lock
+		temps, dir, lock, stdin := p.temps, p.dir, p.lock, p.stdin
 		p.mu.Unlock()
+		if stdin != nil {
+			_ = stdin.Close()
+		}
 		// Routes first: in-flight reads must release files before removal.
 		unregister(srv, route, hls)
 		if p.Job != nil {

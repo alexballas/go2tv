@@ -1,6 +1,8 @@
 package airplaycast
 
 import (
+	"context"
+	"io"
 	"net/url"
 	"path"
 	"strings"
@@ -41,7 +43,18 @@ type LoadRequest struct {
 	// Transcoded marks media go2tv re-encodes while the receiver plays it:
 	// the receiver gets TranscodeStartTimeout to start it.
 	Transcoded bool
+
+	// Speakers (Config.AudioOnly) only: go2tv decodes URL with FFmpeg and
+	// streams the audio, unless PCM opens it. Duration is the media length,
+	// 0 when unknown; AudioTrack the one-based track, 0 the first.
+	Duration   time.Duration
+	AudioTrack int
+	PCM        PCMOpener
 }
+
+// PCMOpener opens speaker audio from start: interleaved s16le PCM at
+// airplay.AudioSampleRate with airplay.AudioChannels channels.
+type PCMOpener func(ctx context.Context, start time.Duration) (io.ReadCloser, error)
 
 // Status is the receiver state shared by the GUI, CLI and server mode.
 type Status struct {

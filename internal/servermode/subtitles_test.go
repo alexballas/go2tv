@@ -414,6 +414,23 @@ func TestAirPlayServerRoutesPreparedMedia(t *testing.T) {
 			},
 		},
 		{
+			// go2tv decodes speaker audio: through the relay, ICY titles reach the Web UI.
+			name: "speaker radio goes through the title relay",
+			request: playback.ServerRequest{MediaType: "audio/ogg", Live: &playback.LiveSource{URL: station},
+				Target: playback.Device{Protocol: "AirPlay", Endpoint: "http://127.0.0.1:7000", AudioOnly: true}},
+			prepare: func(t *testing.T, req airplaymedia.Request) (*airplaymedia.Prepared, error) {
+				if !req.Speaker || !req.Live {
+					t.Errorf("request = %+v, want a live speaker request", req)
+				}
+				return &airplaymedia.Prepared{Form: airplaymedia.FormDirectURL, URL: station, MediaType: "audio/ogg", Live: true, Speaker: true, SubtitleTrack: -1}, nil
+			},
+			check: func(t *testing.T, route playback.MediaRoute) {
+				if route.URL == station || !strings.HasPrefix(route.URL, "http://127.0.0.1:") || route.Seekable || route.MediaType != "audio/ogg" {
+					t.Fatalf("route = %+v, want the server's relay of the station", route)
+				}
+			},
+		},
+		{
 			name:    "image is served as a still video without a fake duration",
 			request: playback.ServerRequest{Media: subtitleTestOpener("jpeg"), MediaExt: ".jpg", MediaType: "image/jpeg", Target: airplayTarget, ImageDuration: 20 * time.Second},
 			prepare: func(t *testing.T, req airplaymedia.Request) (*airplaymedia.Prepared, error) {

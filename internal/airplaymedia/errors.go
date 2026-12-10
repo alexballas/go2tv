@@ -13,6 +13,11 @@ var (
 	// while FFmpeg is older than 6.1: it drops the dvh1 tag and dvcC record,
 	// and the receiver shows wrong colors without them.
 	ErrDolbyVisionFFmpeg = errors.New("AirPlay needs FFmpeg 6.1 or newer to play this Dolby Vision file")
+	// ErrSpeakerNeedsFFmpeg reports a speaker cast without FFmpeg, which
+	// decodes all speaker audio. It matches ErrFFmpegRequired too.
+	ErrSpeakerNeedsFFmpeg error = speakerFFmpegError{}
+	// ErrSpeakerAudioOnly reports video or an image for a speaker.
+	ErrSpeakerAudioOnly = errors.New("AirPlay speakers play audio only")
 	// ErrNoMedia reports a Request without Media, Open or Stdin.
 	ErrNoMedia = errors.New("airplaymedia: no media given")
 	// ErrNoServer reports Register without an HTTP server.
@@ -20,3 +25,9 @@ var (
 	// ErrCleanedUp reports Register after Cleanup.
 	ErrCleanedUp = errors.New("airplaymedia: media already cleaned up")
 )
+
+type speakerFFmpegError struct{}
+
+func (speakerFFmpegError) Error() string { return "AirPlay speakers need FFmpeg to play audio" }
+
+func (speakerFFmpegError) Is(target error) bool { return target == ErrFFmpegRequired }

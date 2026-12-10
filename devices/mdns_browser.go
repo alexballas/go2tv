@@ -20,6 +20,8 @@ const (
 	mdnsPollIntervalSlow = 4 * time.Second
 	// Interface refresh cadence for add/remove changes
 	mdnsIfaceRefreshInterval = 20 * time.Second
+	// mdnsEntryBuffer holds one query's answers until it returns.
+	mdnsEntryBuffer = 256
 )
 
 // mdnsBrowser polls one DNS-SD service on every active IPv4 multicast
@@ -57,15 +59,7 @@ func (b *mdnsBrowser) params(entries chan<- *mdns.ServiceEntry, iface *net.Inter
 func (b *mdnsBrowser) warmup(ctx context.Context, timeout time.Duration) {
 	interfaces := getActiveNetworkInterfaces()
 
-	entriesCh := make(chan *mdns.ServiceEntry, 256)
-	doneCh := make(chan struct{})
-	go func() {
-		defer close(doneCh)
-		for entry := range entriesCh {
-			b.upsert(entry)
-		}
-	}()
-
+	entriesCh := make(chan *mdns.ServiceEntry, mdnsEntryBuffer)
 	queryIface := func(iface *net.Interface) {
 		if ctx.Err() != nil {
 			return
@@ -88,12 +82,25 @@ func (b *mdnsBrowser) warmup(ctx context.Context, timeout time.Duration) {
 		queryIface(nil)
 	}
 
-	close(entriesCh)
-	<-doneCh
+	b.drain(entriesCh)
 	b.finishRound()
 	b.notify()
 
 	discoveryDebugf("%s warmup interfaces=%d timeout=%s devices=%d", b.label, len(interfaces), timeout, b.count())
+}
+
+// drain upserts the entries of finished queries. The hashicorp client keeps
+// writing to an entry after sending it while the query runs, so entries are
+// read only once their query has returned.
+func (b *mdnsBrowser) drain(entries <-chan *mdns.ServiceEntry) {
+	for {
+		select {
+		case entry := <-entries:
+			b.upsert(entry)
+		default:
+			return
+		}
+	}
 }
 
 func (b *mdnsBrowser) pollInterval() time.Duration {
@@ -105,19 +112,8 @@ func (b *mdnsBrowser) pollInterval() time.Duration {
 
 // startWorker polls on iface (nil: OS default) until the returned cancel.
 func (b *mdnsBrowser) startWorker(parent context.Context, iface *net.Interface) context.CancelFunc {
-	entriesCh := make(chan *mdns.ServiceEntry, 256)
+	entriesCh := make(chan *mdns.ServiceEntry, mdnsEntryBuffer)
 	workerCtx, cancel := context.WithCancel(parent)
-
-	go func() {
-		for {
-			select {
-			case <-workerCtx.Done():
-				return
-			case entry := <-entriesCh:
-				b.upsert(entry)
-			}
-		}
-	}()
 
 	go func() {
 		pollTimer := time.NewTimer(0)
@@ -135,6 +131,7 @@ func (b *mdnsBrowser) startWorker(parent context.Context, iface *net.Interface) 
 			withMulticastGuard(func() {
 				queryErr = mdns.Query(params)
 			})
+			b.drain(entriesCh)
 			// A failing interface must not age the cache: only completed
 			// queries count towards expiry.
 			if queryErr == nil {

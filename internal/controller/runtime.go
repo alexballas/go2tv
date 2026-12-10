@@ -31,6 +31,8 @@ type RuntimeConfig struct {
 	// AirPlayStore holds AirPlay pairings shared with the GUI and CLI; nil
 	// means receivers that need a PIN fail with ErrPairingRequired.
 	AirPlayStore airplaycreds.Store
+	// FFmpegPath decodes AirPlay speaker audio; empty is the platform default.
+	FFmpegPath string
 }
 
 // NewRuntimeConfig builds a Config backed by production discovery, transport,
@@ -40,7 +42,7 @@ func NewRuntimeConfig(cfg RuntimeConfig) Config {
 	if discovery == nil {
 		discovery = playback.NewDiscoveryService(playbackadapter.Scanner{DLNADelay: cfg.DLNADelay}, nil, nil, cfg.DiscoveryInterval)
 	}
-	factory := &playbackadapter.Factory{LogOutput: cfg.LogOutput, CallbackURL: callbackURLProvider(cfg.MediaServer), Callbacks: cfg.Callbacks, AirPlayStore: cfg.AirPlayStore}
+	factory := &playbackadapter.Factory{LogOutput: cfg.LogOutput, CallbackURL: callbackURLProvider(cfg.MediaServer), Callbacks: cfg.Callbacks, AirPlayStore: cfg.AirPlayStore, FFmpegPath: cfg.FFmpegPath}
 	if logger := cfg.Logger; logger != nil {
 		factory.AirPlayAcceptPrompt = func(device playback.Device) {
 			logger.Info("Accept the AirPlay request on " + device.Name)

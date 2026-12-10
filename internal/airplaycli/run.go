@@ -158,6 +158,8 @@ type runner struct {
 	srv    *httphandlers.HTTPserver
 	base   string
 	sess   *Session
+	// speaker: the receiver is a speaker (Config.AudioOnly of the client).
+	speaker bool
 
 	mu  sync.Mutex
 	req airplaymedia.Request // the request of the media now queued
@@ -217,6 +219,7 @@ func run(ctx context.Context, cfg Config, ui UI, d deps) error {
 		FFmpegPath:       cfg.FFmpegPath,
 		Stdin:            stdin,
 		TorrentSource:    cfg.TorrentSource,
+		Speaker:          r.speaker,
 	}
 	stdin = nil // Prepare owns it now
 	p, err := r.start(ctx, req)
@@ -241,9 +244,13 @@ func (r *runner) connect(ctx context.Context, addr string) error {
 			r.say("Accept the AirPlay request on " + r.name)
 		},
 	}
-	if info, ok := r.d.lookup(addr); ok {
+	info, ok := r.d.lookup(addr)
+	if ok {
 		cfg.PairingID, cfg.Mode = info.PairingID, info.PairingMode()
 	}
+	// Speakers stream audio go2tv decodes with FFmpeg.
+	cfg.AudioOnly, cfg.FFmpegPath = devices.AirPlayAudioOnly(info), r.cfg.FFmpegPath
+	r.speaker = cfg.AudioOnly
 	// Before Connect: a rejected stored password is forgotten there.
 	storedPassword := r.storedPassword(addr, cfg.PairingID)
 	r.client = r.d.newClient(cfg)
@@ -327,15 +334,7 @@ func (r *runner) load(ctx context.Context, p *airplaymedia.Prepared) error {
 	if err != nil {
 		return err
 	}
-	return r.client.Load(ctx, airplaycast.LoadRequest{
-		URL:           mediaURL,
-		MediaType:     p.PlayType,
-		Start:         p.Start,
-		Live:          p.Live,
-		Image:         p.Image,
-		SubtitleTrack: p.SubtitleTrack,
-		Transcoded:    p.Transcoded(),
-	})
+	return r.client.Load(ctx, p.LoadRequest(mediaURL))
 }
 
 // restart queues the media again from source second sec.
@@ -373,6 +372,8 @@ func loadError(err error) error {
 	switch {
 	case errors.Is(err, airplay.ErrCannotFetch):
 		return fmt.Errorf("%w (check that the receiver can reach this computer)", err)
+	case errors.Is(err, airplay.ErrAudioSource):
+		return fmt.Errorf("%w (FFmpeg could not decode the audio)", err)
 	case errors.Is(err, airplay.ErrCouldNotPlay):
 		return fmt.Errorf("%w (format not supported by the receiver)", err)
 	}

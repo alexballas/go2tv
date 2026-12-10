@@ -233,6 +233,8 @@ func newAirPlayClient(screen *FyneScreen, device devType, onAcceptPrompt func())
 		Dial:           airplayDial,
 		Probe:          airplayProbe,
 		OnAcceptPrompt: onAcceptPrompt,
+		AudioOnly:      device.isAudioOnly,
+		FFmpegPath:     screen.ffmpegPath,
 	})
 }
 

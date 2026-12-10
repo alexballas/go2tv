@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,7 +71,7 @@ var airplayBrowser = &mdnsBrowser{
 	count:       airplayCount,
 }
 
-// StartAirPlayDiscoveryLoop continuously discovers AirPlay 2 video receivers
+// StartAirPlayDiscoveryLoop continuously discovers AirPlay 2 receivers and speakers
 // using mDNS until ctx ends.
 func StartAirPlayDiscoveryLoop(ctx context.Context) {
 	go airplayBrowser.run(ctx)
@@ -117,9 +118,22 @@ func airplayTXT(fields []string) map[string]string {
 	return txt
 }
 
+// airplayForceAudio is the GO2TV_AIRPLAY_FORCE_AUDIO=1 development override:
+// every AirPlay receiver counts as a speaker, so the audio stream path can
+// be tried on a Mac or Apple TV.
+var airplayForceAudio = os.Getenv("GO2TV_AIRPLAY_FORCE_AUDIO") == "1"
+
+// AirPlayAudioOnly reports a receiver go2tv streams audio to (an AirPlay 2
+// speaker) instead of queueing URLs on.
+func AirPlayAudioOnly(info airplay.ReceiverInfo) bool {
+	return airplayForceAudio || info.Family() == airplay.FamilyV2Audio
+}
+
 // airplaySkipReason returns why a receiver is not listed, or "".
 func airplaySkipReason(info airplay.ReceiverInfo) string {
-	if family := info.Family(); family != airplay.FamilyV2Video {
+	switch family := info.Family(); family {
+	case airplay.FamilyV2Video, airplay.FamilyV2Audio:
+	default:
 		return family.String()
 	}
 	switch mode := info.PairingMode(); mode {
@@ -282,10 +296,11 @@ func getAirPlayDevicesSnapshot() []Device {
 			name += " (" + device.addr + ")"
 		}
 		result = append(result, Device{
-			ID:   id,
-			Name: name,
-			Addr: "http://" + device.addr,
-			Type: DeviceTypeAirPlay,
+			ID:          id,
+			Name:        name,
+			Addr:        "http://" + device.addr,
+			Type:        DeviceTypeAirPlay,
+			IsAudioOnly: AirPlayAudioOnly(device.info),
 		})
 	}
 	return result

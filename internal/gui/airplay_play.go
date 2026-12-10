@@ -285,6 +285,7 @@ func airplayRunItem(ctx context.Context, screen *FyneScreen, actionID uint64, de
 // for media it cannot play, only a start timeout); transcoded reports that.
 func airplayStartItem(ctx context.Context, screen *FyneScreen, actionID uint64, dev devType, client *airplaycast.Client, in airplayPlayInput) (p *airplaymedia.Prepared, transcoded bool, err error) {
 	req := airplayMediaRequest(screen, in)
+	req.Speaker = dev.isAudioOnly
 	p, err = airplayPrepare(ctx, req)
 	if err != nil {
 		return nil, false, fmt.Errorf("airplayStartItem: %w", err)
@@ -326,15 +327,7 @@ func airplayLoadPrepared(ctx context.Context, screen *FyneScreen, actionID uint6
 	if ctx.Err() != nil || !screen.isChromecastActionCurrent(actionID) {
 		return errAirPlayStale
 	}
-	return client.Load(ctx, airplaycast.LoadRequest{
-		URL:           mediaURL,
-		MediaType:     p.PlayType,
-		Start:         p.Start,
-		Live:          p.Live,
-		Image:         p.Image,
-		SubtitleTrack: p.SubtitleTrack,
-		Transcoded:    p.Transcoded(),
-	})
+	return client.Load(ctx, p.LoadRequest(mediaURL))
 }
 
 // airplayEnsureServer returns the running AirPlay media server for dev's

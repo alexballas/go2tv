@@ -99,6 +99,13 @@ type Config struct {
 	// OnAcceptPrompt is called (from the dialing goroutine) when the receiver
 	// holds the connection, typically behind macOS's accept prompt.
 	OnAcceptPrompt func()
+	// AudioOnly marks a speaker (devices.AirPlayAudioOnly): Load streams
+	// the item's audio, decoded by FFmpeg at FFmpegPath (empty: platform
+	// default), over an airplay.AudioSession instead of queueing its URL.
+	AudioOnly  bool
+	FFmpegPath string
+	// DialAudio is the speaker test seam.
+	DialAudio AudioDialer
 }
 
 // infoFetch is one PlaybackInfo shared by concurrent GetStatus calls.
@@ -353,8 +360,8 @@ func (c *Client) dialLocked(ctx context.Context) error {
 	}
 	auth := *c.auth
 	c.log.Debug("airplay: dialing", "addr", c.addr, "receiver", c.cfg.Name,
-		"stored_credentials", auth.Creds != nil, "transient", auth.Transient)
-	sess, err := c.dial(ctx, c.addr, auth, c.options())
+		"stored_credentials", auth.Creds != nil, "transient", auth.Transient, "speaker", c.cfg.AudioOnly)
+	sess, err := c.dialSession(ctx, auth)
 	if err != nil {
 		return c.dialError(auth, err)
 	}
@@ -368,6 +375,22 @@ func (c *Client) dialLocked(ctx context.Context) error {
 	c.stateMu.Unlock()
 	c.played = false
 	return nil
+}
+
+// dialSession opens a play queue session, or an audio one for a speaker.
+func (c *Client) dialSession(ctx context.Context, auth airplay.Auth) (Session, error) {
+	if !c.cfg.AudioOnly {
+		return c.dial(ctx, c.addr, auth, c.options())
+	}
+	dial := c.cfg.DialAudio
+	if dial == nil {
+		dial = dialAirPlayAudio
+	}
+	audio, err := dial(ctx, c.addr, auth, c.options())
+	if err != nil {
+		return nil, err
+	}
+	return &speaker{audio: audio}, nil
 }
 
 // dialError maps auth failures that a (re)pairing fixes to ErrPairingRequired.
@@ -470,6 +493,9 @@ func (c *Client) Load(ctx context.Context, req LoadRequest) error {
 }
 
 func (c *Client) loadLocked(ctx context.Context, req LoadRequest) error {
+	if c.cfg.AudioOnly {
+		return c.loadSpeakerLocked(ctx, req)
+	}
 	switch {
 	case c.liveSession() == nil:
 		if err := c.connectLocked(ctx); err != nil {

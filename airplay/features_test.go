@@ -54,8 +54,30 @@ func TestParseTXT(t *testing.T) {
 		},
 		{
 			// HomePods set the video bit but have no screen.
-			name: "HomePod is audio only", txt: withTXT(iMacTXT, "model", "AudioAccessory5,1"),
-			family: FamilyAudioOnly, mode: PairingTransient, pairingID: "B1CB83CE-75BB-4E87-873C-757630995176",
+			name: "HomePod is an AirPlay 2 speaker", txt: withTXT(iMacTXT, "model", "AudioAccessory5,1"),
+			family: FamilyV2Audio, mode: PairingTransient, pairingID: "B1CB83CE-75BB-4E87-873C-757630995176",
+		},
+		{
+			// No screen for a PIN: the one-time pairing flag must not ask for one.
+			name:   "HomePod one-time pairing flag stays transient",
+			txt:    map[string]string{"features": "0x4A7FDFD5,0xBC157FDE", "flags": "0x18644", "model": "AudioAccessory5,1", "psi": "0A1B2C3D"},
+			family: FamilyV2Audio, mode: PairingTransient, pairingID: "0A1B2C3D",
+		},
+		{
+			// Third-party speakers may show a PIN (app, display): keep asking.
+			name:   "third-party speaker one-time pairing flag needs PIN",
+			txt:    map[string]string{"features": "0x405F4A00,0x1C340", "flags": "0x204", "deviceid": "11:22:33:44:55:66"},
+			family: FamilyV2Audio, mode: PairingPIN, pairingID: "11:22:33:44:55:66",
+		},
+		{
+			name:   "HomePod PIN flag needs PIN",
+			txt:    map[string]string{"features": "0x4A7FDFD5,0xBC157FDE", "flags": "0x1864C", "model": "AudioAccessory5,1", "psi": "0A1B2C3D"},
+			family: FamilyV2Audio, mode: PairingPIN, pairingID: "0A1B2C3D",
+		},
+		{
+			name:   "AirPort Express without AirPlay 2",
+			txt:    map[string]string{"features": "0x77", "model": "AirPort4,107", "deviceid": "11:22:33:44:55:66"},
+			family: FamilyLegacyAudio, mode: PairingPIN, pairingID: "11:22:33:44:55:66",
 		},
 		{
 			name:   "LG short low word",
@@ -66,7 +88,7 @@ func TestParseTXT(t *testing.T) {
 		{
 			name:   "shairport-sync speaker",
 			txt:    map[string]string{"features": "0x405F4A00,0x1C340", "flags": "0x4", "deviceid": "11:22:33:44:55:66"},
-			family: FamilyAudioOnly, mode: PairingTransient, pairingID: "11:22:33:44:55:66",
+			family: FamilyV2Audio, mode: PairingTransient, pairingID: "11:22:33:44:55:66",
 		},
 		{
 			name:   "AirPlay 1 only receiver",

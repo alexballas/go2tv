@@ -152,6 +152,10 @@ func airplayStatusWatcher(screen *FyneScreen, actionID uint64, client *airplayca
 		case airplayWatchStale:
 			return
 		default:
+			if act == airplayWatchFailed && err == nil && media.Speaker {
+				// Speakers play what go2tv decodes: FFmpeg failed.
+				err = airplay.ErrAudioSource
+			}
 			airplayEndItem(screen, actionID, client, act, err)
 			return
 		}

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"sync"
 	"time"
 )
 
@@ -38,6 +39,9 @@ func timingReply(req []byte, now time.Time) []byte {
 // timingServer answers the receiver's clock sync requests until closed.
 type timingServer struct {
 	pc net.PacketConn
+	// heard is closed on the first request: the receiver times with NTP.
+	heard     chan struct{}
+	heardOnce sync.Once
 }
 
 // listenTiming binds on the control connection's local address, keeping the
@@ -51,7 +55,7 @@ func listenTiming(local *net.TCPAddr) (*timingServer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listenTiming: %w", err)
 	}
-	t := &timingServer{pc: pc}
+	t := &timingServer{pc: pc, heard: make(chan struct{})}
 	go t.serve()
 	return t, nil
 }
@@ -68,6 +72,7 @@ func (t *timingServer) serve() {
 		if n < timingPacketLen {
 			continue
 		}
+		t.heardOnce.Do(func() { close(t.heard) })
 		_, _ = t.pc.WriteTo(timingReply(buf[:n], time.Now()), addr)
 	}
 }

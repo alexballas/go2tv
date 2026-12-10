@@ -883,6 +883,8 @@ func TestAirPlayLoadVerdict(t *testing.T) {
 		// A transcode retry cannot fix an unreachable media server.
 		{"receiver cannot fetch is no codec verdict", airplay.ErrCannotFetch, false, playback.ErrAirPlayCannotFetch},
 		{"refused item is no codec verdict", airplay.ErrRefused, false, airplay.ErrRefused},
+		// The Web UI must say the speaker is unsupported, not that the media is.
+		{"PTP-only speaker is unsupported", airplay.ErrNeedsPTP, false, playback.ErrUnsupported},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {

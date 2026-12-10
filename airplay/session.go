@@ -225,6 +225,9 @@ type Session struct {
 	acceptHint    time.Duration
 	hintOnce      sync.Once
 	notify        chan struct{}
+	// snapshot is what OnStatus reports; nil is Status. An AudioSession
+	// reports its own.
+	snapshot func() Status
 
 	mu      sync.Mutex
 	info    ReceiverInfo
@@ -300,25 +303,58 @@ func newSession(nc net.Conn, opts Options) *Session {
 }
 
 func (s *Session) setup(ctx context.Context, auth Auth) error {
-	shared, err := s.authenticate(ctx, auth)
+	if _, err := s.establish(ctx, auth); err != nil {
+		return err
+	}
+	reply, err := s.setupRequest(ctx, map[string]any{
+		"streams": []any{map[string]any{
+			"clientUUID":     strings.ToUpper(uuid.NewString()),
+			"clientTypeUUID": remoteControlClientType,
+			"channelID":      s.deviceID + "-RCS-1",
+			"controlType":    1,
+			"type":           remoteControlStream,
+		}},
+	})
 	if err != nil {
 		return err
+	}
+	streams, _ := reply["streams"].([]any)
+	if len(streams) == 0 {
+		return ErrNoStream
+	}
+	first, _ := streams[0].(map[string]any)
+	id, ok := number(first["streamID"])
+	if !ok {
+		return ErrNoStream
+	}
+	s.streamID = int64(id)
+	s.log.Debug("airplay control stream ready", "stream", s.streamID)
+	return nil
+}
+
+// establish authenticates, encrypts the control channel and sets up the
+// session (NTP timing, event channel, feedback, RECORD) that streams are
+// added to. It returns the pairing secret.
+func (s *Session) establish(ctx context.Context, auth Auth) ([]byte, error) {
+	shared, err := s.authenticate(ctx, auth)
+	if err != nil {
+		return nil, err
 	}
 	s.log.Debug("airplay session setup (receiver may ask the user to accept)")
 	out, err := deriveKey(shared, "Control-Salt", "Control-Write-Encryption-Key")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	in, err := deriveKey(shared, "Control-Salt", "Control-Read-Encryption-Key")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.ctl.encrypt(out, in); err != nil {
-		return err
+		return nil, err
 	}
 
 	if s.timing, err = listenTiming(s.ctl.localAddr()); err != nil {
-		return err
+		return nil, err
 	}
 
 	var reply map[string]any
@@ -345,15 +381,15 @@ func (s *Session) setup(ctx context.Context, auth Auth) error {
 		return err
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	port, ok := number(reply["eventPort"])
 	if !ok || port <= 0 || port > math.MaxUint16 {
-		return ErrNoEventPort
+		return nil, ErrNoEventPort
 	}
 	s.log.Debug("airplay event channel", "port", int(port))
 	if err := s.connectEvents(ctx, shared, int(port)); err != nil {
-		return err
+		return nil, err
 	}
 	go s.feedbackLoop()
 
@@ -368,32 +404,9 @@ func (s *Session) setup(ctx context.Context, auth Auth) error {
 		s.log.Debug("airplay info", "err", err)
 	}
 	if _, err := s.checked(ctx, "RECORD", s.rtspURI(), protoRTSP, nil, nil); err != nil {
-		return err
+		return nil, err
 	}
-	reply, err = s.setupRequest(ctx, map[string]any{
-		"streams": []any{map[string]any{
-			"clientUUID":     strings.ToUpper(uuid.NewString()),
-			"clientTypeUUID": remoteControlClientType,
-			"channelID":      s.deviceID + "-RCS-1",
-			"controlType":    1,
-			"type":           remoteControlStream,
-		}},
-	})
-	if err != nil {
-		return err
-	}
-	streams, _ := reply["streams"].([]any)
-	if len(streams) == 0 {
-		return ErrNoStream
-	}
-	first, _ := streams[0].(map[string]any)
-	id, ok := number(first["streamID"])
-	if !ok {
-		return ErrNoStream
-	}
-	s.streamID = int64(id)
-	s.log.Debug("airplay control stream ready", "stream", s.streamID)
-	return nil
+	return shared, nil
 }
 
 // authenticate returns the secret the channel keys derive from.
@@ -558,6 +571,10 @@ func (s *Session) dispatch() {
 		case <-s.done:
 			return
 		default:
+		}
+		if s.snapshot != nil {
+			s.opts.OnStatus(s.snapshot())
+			continue
 		}
 		s.opts.OnStatus(s.Status())
 	}

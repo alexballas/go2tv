@@ -112,8 +112,14 @@ func TestAirPlayDiscoveryUpsert(t *testing.T) {
 			want:  Device{ID: iMacPSI, Name: "UxPlay", Addr: "http://192.168.1.52:7100", Type: DeviceTypeAirPlay},
 		},
 		{
-			name:    "HomePod skipped",
-			entry:   &mdns.ServiceEntry{Name: "Kitchen._airplay._tcp.local.", AddrV4: net.IPv4(192, 168, 1, 53), Port: 7000, InfoFields: homePodTXT},
+			name:  "HomePod listed as audio only",
+			entry: &mdns.ServiceEntry{Name: "Kitchen._airplay._tcp.local.", AddrV4: net.IPv4(192, 168, 1, 53), Port: 7000, InfoFields: homePodTXT},
+			want: Device{ID: "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D", Name: "Kitchen", Addr: "http://192.168.1.53:7000",
+				Type: DeviceTypeAirPlay, IsAudioOnly: true},
+		},
+		{
+			name:    "AirPlay 1 only speaker skipped",
+			entry:   &mdns.ServiceEntry{Name: "Express._airplay._tcp.local.", AddrV4: net.IPv4(192, 168, 1, 54), Port: 7000, InfoFields: []string{"features=0x77", "model=AirPort4,107", "deviceid=11:22:33:44:55:66"}},
 			skipped: true,
 		},
 		{

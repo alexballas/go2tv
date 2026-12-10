@@ -13,6 +13,11 @@
 // While playing, stdin accepts: p (pause), r (resume), s SECONDS (seek),
 // i (playback info), t ID (subtitle rendition, -1 hides), v PCT (volume
 // 0..100), g (read volume), q (quit).
+//
+// -audio streams the play argument (any file or URL FFmpeg reads) as
+// speaker audio (airplay.AudioSession) instead of queueing a URL. It works
+// on any AirPlay 2 receiver that takes audio streams, Macs included, and
+// takes -start, -volume, -live and the commands above except t.
 package main
 
 import (
@@ -27,6 +32,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"go2tv.app/go2tv/v2/utils"
 
 	"go2tv.app/go2tv/v2/airplay"
 )
@@ -59,6 +66,7 @@ func main() {
 	acceptTimeout := flag.Duration("accept-timeout", airplay.DefaultAcceptTimeout, "max wait for the receiver's accept prompt")
 	startTimeout := flag.Duration("start-timeout", airplay.DefaultStartTimeout, "max wait for playback to start")
 	debug := flag.Bool("debug", false, "debug logging")
+	audio := flag.Bool("audio", false, "stream the play argument as speaker audio decoded by FFmpeg")
 	flag.Parse()
 
 	if *addr == "" || flag.NArg() == 0 {
@@ -93,6 +101,10 @@ func main() {
 			break
 		}
 		if cfg.auth, err = parseAuth(*creds, *transient); err != nil {
+			break
+		}
+		if *audio {
+			err = playAudio(cfg)
 			break
 		}
 		err = play(cfg)
@@ -324,6 +336,163 @@ func control(s *airplay.Session, line string) error {
 		return s.SetVolume(ctx, pct)
 	case "g":
 		v, err := s.Volume(ctx)
+		if err == nil {
+			fmt.Printf("volume: %.1f\n", v)
+		}
+		return err
+	case "q":
+		return errQuit
+	}
+	return fmt.Errorf("unknown command %q", f[0])
+}
+
+// speaker streams one source decoded by FFmpeg.
+type speaker struct {
+	s        *airplay.AudioSession
+	ffmpeg   string
+	media    string
+	duration time.Duration
+	live     bool
+}
+
+// play (re)starts the source at start, as a seek does.
+func (sp *speaker) play(ctx context.Context, start time.Duration) error {
+	src := utils.OpenAudioPCM(sp.media, &utils.TranscodeOptions{FFmpegPath: sp.ffmpeg, SeekSeconds: int(start / time.Second)})
+	err := sp.s.Play(ctx, src, airplay.AudioOptions{Start: start, Duration: sp.duration, Live: sp.live})
+	if err != nil {
+		return err
+	}
+	began := time.Now()
+	if err := sp.s.WaitStarted(ctx); err != nil {
+		return err
+	}
+	fmt.Printf("streaming from %s after %s\n", start, time.Since(began).Round(time.Millisecond))
+	return nil
+}
+
+func playAudio(cfg playConfig) error {
+	ffmpeg, err := utils.ResolveFFmpegPath("")
+	if err != nil {
+		return err
+	}
+	sp := &speaker{ffmpeg: ffmpeg, media: cfg.url, live: cfg.po.Live}
+	if !sp.live {
+		pctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if streams, err := utils.GetMediaStreamsContext(pctx, ffmpeg, cfg.url); err == nil {
+			sp.duration = time.Duration(streams.Duration * float64(time.Second))
+		}
+		cancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.acceptTimeout+30*time.Second)
+	began := time.Now()
+	var prompted atomic.Bool
+	sp.s, err = airplay.DialAudio(ctx, cfg.addr, cfg.auth, airplay.Options{
+		Name:           cfg.name,
+		Logger:         cfg.log,
+		AcceptTimeout:  cfg.acceptTimeout,
+		StartTimeout:   cfg.startTimeout,
+		OnAcceptPrompt: func() { prompted.Store(true); fmt.Println("waiting: accept the AirPlay request on the receiver") },
+		OnStatus: func(st airplay.Status) {
+			fmt.Printf("status: %s %s pos=%s dur=%s rate=%g started=%t failed=%t\n",
+				st.State, st.Reason, st.Position.Round(10*time.Millisecond), st.Duration.Round(10*time.Millisecond), st.Rate, st.Started, st.Failed)
+		},
+	})
+	cancel()
+	if err != nil {
+		return err
+	}
+	defer sp.s.Close()
+	info := sp.s.Info()
+	fmt.Printf("connected in %s (accept prompt: %t) model=%s family=%s duration=%s\n",
+		time.Since(began).Round(time.Millisecond), prompted.Load(), info.Model, info.Family(), sp.duration.Round(time.Millisecond))
+
+	ctx, cancel = context.WithTimeout(context.Background(), cfg.startTimeout+30*time.Second)
+	err = sp.play(ctx, cfg.po.Start)
+	if err == nil && cfg.volume >= 0 {
+		// After the stream SETUP: some speakers ignore an earlier volume.
+		if err := sp.s.SetVolume(ctx, cfg.volume); err != nil {
+			fmt.Println("volume error:", err)
+		}
+	}
+	cancel()
+	if err != nil {
+		return err
+	}
+
+	lines := make(chan string)
+	go func() {
+		sc := bufio.NewScanner(os.Stdin)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-sp.s.Done():
+			return sp.s.Err()
+		case <-tick.C:
+			if st := sp.s.Status(); st.Ended() {
+				fmt.Printf("ended: %s failed=%t pos=%s\n", st.Reason, st.Failed, st.Position.Round(10*time.Millisecond))
+				return nil
+			}
+		case line, ok := <-lines:
+			if !ok {
+				lines = nil
+				continue
+			}
+			if err := sp.control(line); err != nil {
+				if errors.Is(err, errQuit) {
+					return nil
+				}
+				fmt.Println("command error:", err)
+			}
+		}
+	}
+}
+
+func (sp *speaker) control(line string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	f := strings.Fields(line)
+	if len(f) == 0 {
+		return nil
+	}
+	arg := func(what string) (float64, error) {
+		if len(f) < 2 {
+			return 0, fmt.Errorf("%s needs %s", f[0], what)
+		}
+		return strconv.ParseFloat(f[1], 64)
+	}
+	fmt.Println("command:", line)
+	switch f[0] {
+	case "p":
+		return sp.s.Pause(ctx)
+	case "r":
+		return sp.s.Resume(ctx)
+	case "s":
+		sec, err := arg("seconds")
+		if err != nil {
+			return err
+		}
+		if sp.live {
+			return airplay.ErrNotSeekable
+		}
+		return sp.play(ctx, time.Duration(sec*float64(time.Second)))
+	case "i":
+		st := sp.s.Status()
+		fmt.Printf("info: %s pos=%s dur=%s rate=%g\n", st.State, st.Position.Round(10*time.Millisecond), st.Duration, st.Rate)
+		return nil
+	case "v":
+		pct, err := arg("a volume 0..100 (0 mutes)")
+		if err != nil {
+			return err
+		}
+		return sp.s.SetVolume(ctx, pct)
+	case "g":
+		v, err := sp.s.Volume(ctx)
 		if err == nil {
 			fmt.Printf("volume: %.1f\n", v)
 		}

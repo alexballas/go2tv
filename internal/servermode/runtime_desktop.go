@@ -4,6 +4,7 @@ package servermode
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -88,7 +89,7 @@ func newRuntime(cfg Config, log *serverLogger, discovery playback.Discovery) (*r
 			return utils.AudioTracksReaderContext(ctx, ffmpeg, media)
 		}
 	}
-	control := controller.New(controller.NewRuntimeConfig(controller.RuntimeConfig{MediaServer: media, Callbacks: callbacks, LogOutput: log.protocolOutput(), Logger: log, Artwork: artwork, DurationProbe: durationProbe, AudioTracksProbe: audioTracksProbe, Discovery: discovery, AirPlayStore: airplayStore}))
+	control := controller.New(controller.NewRuntimeConfig(controller.RuntimeConfig{MediaServer: media, Callbacks: callbacks, LogOutput: log.protocolOutput(), Logger: log, Artwork: artwork, DurationProbe: durationProbe, AudioTracksProbe: audioTracksProbe, Discovery: discovery, AirPlayStore: airplayStore, FFmpegPath: ffmpeg}))
 	web, err := webui.New(webui.Config{Version: cfg.Version, Controller: control, Library: lib, Artwork: artwork, FFmpegPath: ffmpeg, TranscodeAvailable: ffmpeg != "", Logger: log, ManagedByGUI: cfg.ManagedChild, RelaxedDiscovery: cfg.RelaxedDiscovery, RadioStorePath: radioStorePath(), AirPlayStore: airplayStore})
 	if err != nil {
 		control.Close()
@@ -406,6 +407,8 @@ func (s *runtimeMediaServer) prepareAirPlay(ctx context.Context, request playbac
 	itemCtx, cancel := context.WithCancel(context.Background())
 	item := &airplayItem{release: release, cancel: cancel}
 	req := airplaymedia.Request{
+		// A speaker's client decodes the media as served.
+		Speaker:          request.Target.AudioOnly,
 		MediaType:        request.MediaType,
 		EmbeddedSubtitle: -1,
 		BurnSubtitles:    request.BurnSubtitle,
@@ -466,14 +469,21 @@ func (s *runtimeMediaServer) serveAirPlay(ctx context.Context, request playback.
 		// The receiver reports 0 while an EVENT playlist grows.
 		result.Duration = p.Duration
 	}
-	switch p.Form {
-	case airplaymedia.FormDirectURL:
+	switch {
+	case p.Speaker && p.Live && request.Live != nil && !utils.IsHLSStream(request.Live.URL, request.MediaType):
+		// The speaker's client decodes the station through the relay, which
+		// reports its ICY titles. HLS stations are fetched directly.
+		route, err := s.Server.AddMedia(ctx, playback.ServerRequest{Live: request.Live, MediaExt: request.MediaExt, MediaType: request.MediaType, Target: request.Target})
+		if err != nil {
+			return playback.MediaRoute{}, err
+		}
+		item.routeID, result.ID, result.URL = route.ID, route.ID, route.URL
+		result.MediaType = cmp.Or(result.MediaType, request.MediaType)
+	case p.Form == airplaymedia.FormDirectURL:
 		// The receiver fetches the remote URL itself.
 		result.URL = p.URL
-		if result.MediaType == "" {
-			result.MediaType = request.MediaType
-		}
-	case airplaymedia.FormHLS, airplaymedia.FormLiveHLS:
+		result.MediaType = cmp.Or(result.MediaType, request.MediaType)
+	case p.Form == airplaymedia.FormHLS, p.Form == airplaymedia.FormLiveHLS:
 		if p.Job == nil {
 			return playback.MediaRoute{}, airplaymedia.ErrNoMedia
 		}

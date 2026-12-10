@@ -29,6 +29,50 @@ type RemoteAudio struct {
 // ServeAudioTranscodedStream converts a station/file to stereo AAC without
 // video filters or subtitles. URL inputs use a Go HTTP proxy for TLS and HLS segments.
 func ServeAudioTranscodedStream(ctx context.Context, w io.Writer, input any, ff *exec.Cmd, opts *TranscodeOptions) error {
+	return serveAudio(ctx, w, input, ff, opts, false,
+		"-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-f", "adts", "-flush_packets", "1", "pipe:1")
+}
+
+// ServeAudioPCMStream decodes the opts.AudioTrack audio of a station, file
+// or reader from opts.SeekSeconds to AirPlay speaker PCM: interleaved s16le,
+// 44.1 kHz, stereo. Reader input is decoded from its start and cut.
+func ServeAudioPCMStream(ctx context.Context, w io.Writer, input any, ff *exec.Cmd, opts *TranscodeOptions) error {
+	if opts == nil {
+		return ErrInvalidInput
+	}
+	audio := "0:a:0" // no "?": media without audio must fail
+	if opts.AudioTrack > 0 {
+		audio = audioStreamMap(opts.AudioTrack)
+	}
+	return serveAudio(ctx, w, input, ff, opts, true,
+		"-map", audio, "-vn", "-sn", "-dn", "-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2", "-f", "s16le", "pipe:1")
+}
+
+// OpenAudioPCM runs ServeAudioPCMStream in the background and returns its
+// output. Reads fail with FFmpeg's error when it fails; Close stops it.
+func OpenAudioPCM(input any, opts *TranscodeOptions) io.ReadCloser {
+	ctx, cancel := context.WithCancel(context.Background())
+	pr, pw := io.Pipe()
+	go func() {
+		var ff exec.Cmd
+		_ = pw.CloseWithError(ServeAudioPCMStream(ctx, pw, input, &ff, opts))
+	}()
+	return &pcmStream{PipeReader: pr, cancel: cancel}
+}
+
+type pcmStream struct {
+	*io.PipeReader
+	cancel context.CancelFunc
+}
+
+func (s *pcmStream) Close() error {
+	s.cancel()
+	return s.PipeReader.Close()
+}
+
+// serveAudio runs an audio-only FFmpeg into w; output is the output
+// arguments. readerSeek seeks reader input by decoding (output -ss).
+func serveAudio(ctx context.Context, w io.Writer, input any, ff *exec.Cmd, opts *TranscodeOptions, readerSeek bool, output ...string) error {
 	if opts == nil || opts.FFmpegPath == "" || ff == nil {
 		return ErrInvalidInput
 	}
@@ -79,7 +123,11 @@ func ServeAudioTranscodedStream(ctx context.Context, w io.Writer, input any, ff 
 	if in != "pipe:0" && opts.SeekSeconds > 0 {
 		args = append(args, "-ss", strconv.Itoa(opts.SeekSeconds))
 	}
-	args = append(args, "-i", in, "-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-f", "adts", "-flush_packets", "1", "pipe:1")
+	args = append(args, "-i", in)
+	if in == "pipe:0" && readerSeek && opts.SeekSeconds > 0 {
+		args = append(args, "-ss", strconv.Itoa(opts.SeekSeconds))
+	}
+	args = append(args, output...)
 	opts.Log().DebugContext(ctx, "audio transcode", "args", args)
 	_, err := runFFmpegTranscode(ctx, ff, input, in, w, args)
 	return err

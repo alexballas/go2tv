@@ -886,6 +886,7 @@ func airplayLoadRequest(req playback.LoadRequest) airplaycast.LoadRequest {
 	out := airplaycast.LoadRequest{
 		URL: req.MediaURL, Start: time.Duration(max(req.Start, 0)) * time.Second,
 		Live: req.Live, SubtitleTrack: -1, Transcoded: req.Transcode,
+		Duration: time.Duration(max(req.Duration, 0) * float64(time.Second)),
 	}
 	hls := utils.IsHLSStream(req.MediaURL, req.MediaType)
 	switch {
@@ -971,7 +972,8 @@ func airplayErr(op string, err error) error {
 		return fmt.Errorf("%s: %w: %w", op, playback.ErrPairingRequired, err)
 	case errors.Is(err, airplay.ErrNotAccepted), errors.Is(err, airplay.ErrPairingDeclined):
 		return fmt.Errorf("%s: %w: %w", op, playback.ErrNotAccepted, err)
-	case errors.Is(err, airplaycast.ErrUnsupportedReceiver), errors.Is(err, airplaycast.ErrVolumeUnsupported):
+	case errors.Is(err, airplaycast.ErrUnsupportedReceiver), errors.Is(err, airplaycast.ErrVolumeUnsupported),
+		errors.Is(err, airplay.ErrNeedsPTP):
 		return fmt.Errorf("%s: %w: %w", op, playback.ErrUnsupported, err)
 	case errors.Is(err, airplaycast.ErrNotSeekable):
 		return fmt.Errorf("%s: %w: %w", op, playback.ErrSeekUnsupported, err)
@@ -988,10 +990,13 @@ type Factory struct {
 	// AirPlayAcceptPrompt runs, from the dialing goroutine, while a receiver
 	// holds the connection behind its "would like to AirPlay" prompt.
 	AirPlayAcceptPrompt func(playback.Device)
+	// FFmpegPath decodes AirPlay speaker audio; empty is the platform default.
+	FFmpegPath string
 
 	// Test seams; nil uses the network.
-	airplayDial  airplaycast.Dialer
-	airplayProbe airplaycast.ProbeFunc
+	airplayDial      airplaycast.Dialer
+	airplayDialAudio airplaycast.AudioDialer
+	airplayProbe     airplaycast.ProbeFunc
 }
 
 func (f *Factory) Open(ctx context.Context, device playback.Device) (playback.Transport, error) {
@@ -1026,6 +1031,8 @@ func (f *Factory) openAirPlay(ctx context.Context, device playback.Device) (*Air
 		Addr: device.Endpoint, PairingID: device.PairingID, Name: device.Name,
 		Mode: airplayPairingMode(device), Store: f.AirPlayStore,
 		Dial: f.airplayDial, Probe: f.airplayProbe,
+		// Speakers stream the served media's audio, decoded here.
+		AudioOnly: device.AudioOnly, FFmpegPath: f.FFmpegPath, DialAudio: f.airplayDialAudio,
 	}
 	if f.LogOutput != nil {
 		cfg.Logger = logging.NewJSON(f.LogOutput)

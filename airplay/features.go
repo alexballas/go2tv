@@ -114,8 +114,11 @@ const (
 	FamilyV2Video
 	// FamilyLegacyVideo only speaks AirPlay 1 /play.
 	FamilyLegacyVideo
-	// FamilyAudioOnly is a speaker (HomePod, AirPort Express 2...).
-	FamilyAudioOnly
+	// FamilyV2Audio is an AirPlay 2 speaker (HomePod, AirPort Express 2,
+	// third-party speakers): it takes audio streams (what AudioSession does).
+	FamilyV2Audio
+	// FamilyLegacyAudio is a speaker that only speaks AirPlay 1 (RAOP).
+	FamilyLegacyAudio
 )
 
 func (f Family) String() string {
@@ -124,8 +127,10 @@ func (f Family) String() string {
 		return "airplay2-video"
 	case FamilyLegacyVideo:
 		return "legacy-video"
-	case FamilyAudioOnly:
-		return "audio-only"
+	case FamilyV2Audio:
+		return "airplay2-audio"
+	case FamilyLegacyAudio:
+		return "legacy-audio"
 	default:
 		return "none"
 	}
@@ -202,15 +207,16 @@ func (r ReceiverInfo) Family() Family {
 	f := r.Features
 	airplay2 := f.Has(FeatureUnifiedControl) || f.Has(FeatureCoreUtilsPairing)
 	video := f.Has(FeatureVideoV1) || f.Has(FeatureVideoV2)
+	speaker := audioOnlyModel(r.Model) || (f.Has(FeatureAudio) && !video)
 	switch {
-	case audioOnlyModel(r.Model):
-		return FamilyAudioOnly
+	case speaker && airplay2:
+		return FamilyV2Audio
+	case speaker:
+		return FamilyLegacyAudio
 	case airplay2 && video:
 		return FamilyV2Video
 	case f.Has(FeatureVideoV1):
 		return FamilyLegacyVideo
-	case f.Has(FeatureAudio) && !video:
-		return FamilyAudioOnly
 	default:
 		return FamilyNone
 	}
@@ -229,7 +235,11 @@ func (r ReceiverInfo) PairingMode() PairingMode {
 		return PairingPassword
 	case r.ACL == 1 || r.AccessControlType == 2:
 		return PairingUnsupported
-	case r.StatusFlags&(FlagPINRequired|FlagOneTimePairingRequired) != 0:
+	case r.StatusFlags&FlagPINRequired != 0:
+		return PairingPIN
+	case r.StatusFlags&FlagOneTimePairingRequired != 0 && !audioOnlyModel(r.Model):
+		// Apple speakers have no screen for a PIN: HomePods flag a one-time
+		// pairing yet take transient pairing (as pyatv streams to them).
 		return PairingPIN
 	case r.Features.Has(FeatureSystemPairing) || r.Features.Has(FeatureCoreUtilsPairing):
 		return PairingTransient
