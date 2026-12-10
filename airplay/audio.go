@@ -39,8 +39,10 @@ const (
 	audioReadAhead = 64
 	// audioTeardownTimeout bounds the TEARDOWN Close sends.
 	audioTeardownTimeout = time.Second
-	// audioTimingWait bounds the wait for a first NTP timing request after
-	// the stream started; NTP receivers send them right after session SETUP.
+	// audioTimingWait bounds the wait for the speaker's first timing
+	// message: an NTP request, which NTP receivers send right after session
+	// SETUP, or any PTP message (nqptp wakes our clock up, Sonos and Samsung
+	// measure delay).
 	audioTimingWait = 4 * time.Second
 )
 
@@ -50,8 +52,18 @@ var (
 	// when it fails before playback starts.
 	ErrAudioSource = errors.New("airplay: audio source failed")
 	// ErrNeedsPTP reports a speaker that only syncs with PTP: it refuses an
-	// NTP session, or never asks for NTP timing and plays nothing.
-	ErrNeedsPTP = errors.New("airplay: this speaker needs PTP timing, which go2tv does not support")
+	// NTP session, or never asks for NTP timing. Dial it again with
+	// Options.PTP. A PTP dial fails with it where PTP cannot run: on mobile,
+	// over IPv6, or without the PTP ports (ErrPTPPorts).
+	ErrNeedsPTP = errors.New("airplay: this speaker needs PTP timing")
+	// ErrNoPTPReply reports a PTP speaker that never sent a PTP message:
+	// a firewall drops UDP 319 and 320, or it does not follow our clock and
+	// stays silent.
+	ErrNoPTPReply = errors.New("airplay: the speaker never answered PTP timing (check that a firewall allows UDP 319 and 320)")
+	// ErrNoNTPRequest reports a speaker that accepted an NTP session but
+	// never asked for timing: it needs PTP, or a firewall drops its requests.
+	// It comes with ErrNeedsPTP.
+	ErrNoNTPRequest = errors.New("airplay: the speaker never asked for NTP timing (check that a firewall allows UDP from it)")
 	// ErrNoAudioPorts reports a stream SETUP reply without data or control port.
 	ErrNoAudioPorts = errors.New("airplay setup reply has no audio ports")
 )
@@ -67,8 +79,8 @@ type AudioOptions struct {
 }
 
 // AudioSession streams PCM to an AirPlay 2 speaker as realtime audio:
-// uncompressed ALAC packets (stream type 96, NTP timing) sealed with the
-// pairing secret. Speakers have no URL play queue. Closing it stops playback.
+// uncompressed ALAC packets (stream type 96, NTP or PTP timing) sealed with
+// the pairing secret. Speakers have no URL play queue. Closing it stops playback.
 type AudioSession struct {
 	s       *Session
 	aead    cipher.AEAD
@@ -127,19 +139,36 @@ type audioState struct {
 // DialAudio connects to the speaker at addr ("host" or "host:port"),
 // authenticates and sets up an audio stream. macOS receivers may hold the
 // setup until the user accepts the sender (see Options.OnAcceptPrompt).
-// Receivers that only time with PTP are not supported.
+// It times the speaker with NTP and waits for its first timing request; a
+// speaker that refuses NTP or never asks fails with ErrNeedsPTP, then
+// Options.PTP times it with PTP.
 func DialAudio(ctx context.Context, addr string, auth Auth, opts Options) (*AudioSession, error) {
 	if auth.Creds == nil && !auth.Transient {
 		return nil, fmt.Errorf("DialAudio: %w", ErrNoAuth)
+	}
+	if opts.PTP && !ptpSupported {
+		return nil, fmt.Errorf("DialAudio: %w, which go2tv does not support on this platform", ErrNeedsPTP)
 	}
 	nc, err := dialReceiver(ctx, addr)
 	if err != nil {
 		return nil, fmt.Errorf("DialAudio: %w", err)
 	}
 	a := newAudioSession(newSession(nc, opts))
-	shared, err := a.s.establish(ctx, auth)
+	var shared []byte
+	if opts.PTP {
+		err = a.s.usePTP()
+	}
+	if err == nil {
+		shared, err = a.s.establish(ctx, auth)
+	}
 	if err == nil {
 		err = a.setupStream(ctx, shared)
+	}
+	if err == nil && !opts.PTP {
+		if err = a.awaitNTP(ctx); err != nil {
+			// Tear the stream down: a PTP redial follows at once.
+			a.Close()
+		}
 	}
 	if err != nil {
 		a.s.Close()
@@ -147,12 +176,34 @@ func DialAudio(ctx context.Context, addr string, auth Auth, opts Options) (*Audi
 			// The socket watcher only starts with the stream.
 			a.ctrl.Close()
 		}
-		if errors.Is(err, ErrNotAccepted) {
+		if errors.Is(err, ErrNotAccepted) && !opts.PTP {
 			err = ntpRefusal(ctx, addr, err)
 		}
 		return nil, fmt.Errorf("DialAudio: %w", err)
 	}
 	return a, nil
+}
+
+// awaitNTP waits for the speaker's first NTP timing request, before any
+// audio is opened: a non-Apple speaker that sends none only syncs with PTP
+// (ErrNeedsPTP). Apple speakers always use NTP; WaitStarted reports one
+// that stays silent.
+func (a *AudioSession) awaitNTP(ctx context.Context) error {
+	if appleModel(a.s.Info().Model) {
+		return nil
+	}
+	t := time.NewTimer(a.timingWait)
+	defer t.Stop()
+	select {
+	case <-a.s.timing.heard:
+		return nil
+	case <-t.C:
+		return fmt.Errorf("awaitNTP: %w: %w", ErrNeedsPTP, ErrNoNTPRequest)
+	case <-ctx.Done():
+		return fmt.Errorf("awaitNTP: %w", ctx.Err())
+	case <-a.s.done:
+		return fmt.Errorf("awaitNTP: %w", ErrClosed)
+	}
 }
 
 // probeModel is the receiver lookup seam for ntpRefusal.
@@ -238,7 +289,11 @@ func (a *AudioSession) setupStream(ctx context.Context, shared []byte) error {
 	if a.data, err = net.DialUDP("udp", &net.UDPAddr{IP: local.IP, Zone: local.Zone}, dst); err != nil {
 		return fmt.Errorf("setupStream: %w", err)
 	}
-	a.s.log.Debug("airplay audio stream ready", "data_port", int(dataPort), "control_port", int(ctrlPort))
+	a.s.log.Debug("airplay audio stream ready", "data_port", int(dataPort), "control_port", int(ctrlPort), "ptp", a.s.ptp != nil)
+	if a.s.ptp != nil {
+		// shairport-sync starts watching our clock only now.
+		a.s.ptp.kick()
+	}
 	go a.serveControl(a.ctrl)
 	go func() {
 		<-a.s.done
@@ -314,10 +369,12 @@ func (a *AudioSession) Play(ctx context.Context, src io.ReadCloser, opts AudioOp
 	return nil
 }
 
-// WaitStarted waits for the item of Play to send its first packet. It fails
-// with ErrCouldNotPlay and ErrAudioSource when the source fails first, with
-// ErrStartTimeout after Options.StartTimeout, and with ErrNeedsPTP when the
-// speaker never asked for NTP timing (it would stay silent).
+// WaitStarted waits for the item of Play to send its first packet and for
+// the speaker's timing. It fails with ErrCouldNotPlay and ErrAudioSource
+// when the source fails first, with ErrStartTimeout after
+// Options.StartTimeout or when an NTP speaker never asked for timing, and
+// with ErrNoPTPReply when a PTP speaker never sent a PTP message (it would
+// stay silent).
 func (a *AudioSession) WaitStarted(ctx context.Context) error {
 	a.opMu.Lock()
 	it := a.item
@@ -346,11 +403,20 @@ func (a *AudioSession) WaitStarted(ctx context.Context) error {
 		}
 		return fmt.Errorf("WaitStarted: %w", ErrClosed)
 	}
+	var heard <-chan struct{}
+	if a.s.ptp != nil {
+		heard = a.s.ptp.heard
+	} else {
+		heard = a.s.timing.heard
+	}
 	select {
-	case <-a.s.timing.heard:
+	case <-heard:
 		return nil
 	case <-timing:
-		return fmt.Errorf("WaitStarted: %w", ErrNeedsPTP)
+		if a.s.ptp != nil {
+			return fmt.Errorf("WaitStarted: %w", ErrNoPTPReply)
+		}
+		return fmt.Errorf("WaitStarted: %w: %w: no NTP timing request", ErrCouldNotPlay, ErrStartTimeout)
 	case <-ctx.Done():
 		return fmt.Errorf("WaitStarted: %w", ctx.Err())
 	case <-a.s.done:
@@ -477,7 +543,13 @@ func (a *AudioSession) sendAudio(pcm []byte, marker bool) {
 
 // sendSync announces that rtp-ahead plays at at.
 func (a *AudioSession) sendSync(first bool, rtp uint32, at time.Time) {
-	if _, err := a.ctrl.WriteToUDP(syncPacket(first, rtp, uint32(a.ahead), at), a.ctrlDst); err != nil {
+	var p []byte
+	if c := a.s.ptp; c != nil {
+		p = syncPacketPTP(first, rtp, uint32(a.ahead), c.nanos(at), c.id())
+	} else {
+		p = syncPacket(first, rtp, uint32(a.ahead), at)
+	}
+	if _, err := a.ctrl.WriteToUDP(p, a.ctrlDst); err != nil {
 		a.s.log.Debug("airplay audio sync", "err", err)
 	}
 }

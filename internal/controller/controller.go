@@ -504,6 +504,10 @@ func fail(requestID string, revision uint64, err error) Result {
 		message = "accept the AirPlay request on the device, then try again"
 	case errors.Is(err, playback.ErrAirPlayCannotFetch):
 		message = "device could not load the media; check that a firewall is not blocking go2tv"
+	case errors.Is(err, playback.ErrAirPlayPTPPorts):
+		message = "speaker needs UDP ports 319 and 320, which go2tv could not open; quit apps that use them (shairport-sync, OwnTone) or see the README"
+	case errors.Is(err, playback.ErrAirPlayNoPTPReply):
+		message = "speaker did not answer PTP timing; check that a firewall allows UDP ports 319 and 320"
 	case code == CodeUnsupported && errors.Is(err, playback.ErrFFmpegRequired):
 		message = "FFmpeg is needed to play this media on this device"
 	case code == CodeUnsupported:
@@ -1600,7 +1604,8 @@ func (c *Controller) ioTimeout(target playback.Device) time.Duration {
 func playbackFailure(err error) string {
 	switch {
 	case errors.Is(err, ErrPairingRequired), errors.Is(err, ErrUnplayable), errors.Is(err, playback.ErrNotAccepted),
-		errors.Is(err, playback.ErrAirPlayCannotFetch):
+		errors.Is(err, playback.ErrAirPlayCannotFetch), errors.Is(err, playback.ErrAirPlayPTPPorts),
+		errors.Is(err, playback.ErrAirPlayNoPTPReply):
 		return fail("", 0, err).Message
 	case errors.Is(err, playback.ErrAirPlayFailed):
 		return "device reported a playback error"

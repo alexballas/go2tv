@@ -33,6 +33,8 @@ type mdnsBrowser struct {
 	label   string
 	service string
 	upsert  func(*mdns.ServiceEntry)
+	// fill completes an entry before upsert (optional).
+	fill func(*net.Interface, *mdns.ServiceEntry)
 	// finishRound runs after each completed query (expiry bookkeeping).
 	finishRound func()
 	// notify runs after each query attempt (RefreshDiscovery signal).
@@ -59,47 +61,75 @@ func (b *mdnsBrowser) params(entries chan<- *mdns.ServiceEntry, iface *net.Inter
 func (b *mdnsBrowser) warmup(ctx context.Context, timeout time.Duration) {
 	interfaces := getActiveNetworkInterfaces()
 
-	entriesCh := make(chan *mdns.ServiceEntry, mdnsEntryBuffer)
-	queryIface := func(iface *net.Interface) {
+	// One channel per interface: fill resolves on the interface that answered.
+	queryIface := func(iface *net.Interface) chan *mdns.ServiceEntry {
+		entriesCh := make(chan *mdns.ServiceEntry, mdnsEntryBuffer)
 		if ctx.Err() != nil {
-			return
+			return entriesCh
 		}
 		params := b.params(entriesCh, iface, timeout)
 		withMulticastGuard(func() {
 			_ = mdns.Query(params)
 		})
+		return entriesCh
 	}
 
 	if len(interfaces) > 0 {
+		results := make([]chan *mdns.ServiceEntry, len(interfaces))
 		var wg sync.WaitGroup
-		for _, iface := range interfaces {
+		for i := range interfaces {
 			wg.Go(func() {
-				queryIface(&iface)
+				results[i] = queryIface(&interfaces[i])
 			})
 		}
 		wg.Wait()
+		var answers []mdnsAnswer
+		for i, entriesCh := range results {
+			answers = collectAnswers(answers, entriesCh, &interfaces[i])
+		}
+		b.add(answers)
 	} else {
-		queryIface(nil)
+		b.add(collectAnswers(nil, queryIface(nil), nil))
 	}
 
-	b.drain(entriesCh)
 	b.finishRound()
 	b.notify()
 
 	discoveryDebugf("%s warmup interfaces=%d timeout=%s devices=%d", b.label, len(interfaces), timeout, b.count())
 }
 
-// drain upserts the entries of finished queries. The hashicorp client keeps
-// writing to an entry after sending it while the query runs, so entries are
-// read only once their query has returned.
-func (b *mdnsBrowser) drain(entries <-chan *mdns.ServiceEntry) {
+// mdnsAnswer is an entry and the interface that heard it.
+type mdnsAnswer struct {
+	iface *net.Interface
+	entry *mdns.ServiceEntry
+}
+
+// collectAnswers appends the entries of a finished query. The hashicorp
+// client keeps writing to an entry after sending it while the query runs, so
+// entries are read only once their query has returned.
+func collectAnswers(dst []mdnsAnswer, entries <-chan *mdns.ServiceEntry, iface *net.Interface) []mdnsAnswer {
 	for {
 		select {
 		case entry := <-entries:
-			b.upsert(entry)
+			dst = append(dst, mdnsAnswer{iface: iface, entry: entry})
 		default:
-			return
+			return dst
 		}
+	}
+}
+
+// add fills the answers in parallel, as a fill may wait on a query, then
+// upserts them.
+func (b *mdnsBrowser) add(answers []mdnsAnswer) {
+	if b.fill != nil {
+		var wg sync.WaitGroup
+		for _, a := range answers {
+			wg.Go(func() { b.fill(a.iface, a.entry) })
+		}
+		wg.Wait()
+	}
+	for _, a := range answers {
+		b.upsert(a.entry)
 	}
 }
 
@@ -131,7 +161,7 @@ func (b *mdnsBrowser) startWorker(parent context.Context, iface *net.Interface) 
 			withMulticastGuard(func() {
 				queryErr = mdns.Query(params)
 			})
-			b.drain(entriesCh)
+			b.add(collectAnswers(nil, entriesCh, iface))
 			// A failing interface must not age the cache: only completed
 			// queries count towards expiry.
 			if queryErr == nil {

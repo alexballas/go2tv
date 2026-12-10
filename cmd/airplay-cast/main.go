@@ -17,7 +17,8 @@
 // -audio streams the play argument (any file or URL FFmpeg reads) as
 // speaker audio (airplay.AudioSession) instead of queueing a URL. It works
 // on any AirPlay 2 receiver that takes audio streams, Macs included, and
-// takes -start, -volume, -live and the commands above except t.
+// takes -start, -volume, -live and the commands above except t. -ptp times
+// the speaker with PTP (UDP 319 and 320) instead of NTP.
 package main
 
 import (
@@ -48,6 +49,7 @@ type playConfig struct {
 	subtitle      int
 	acceptTimeout time.Duration
 	startTimeout  time.Duration
+	ptp           bool
 	log           *slog.Logger
 }
 
@@ -67,6 +69,7 @@ func main() {
 	startTimeout := flag.Duration("start-timeout", airplay.DefaultStartTimeout, "max wait for playback to start")
 	debug := flag.Bool("debug", false, "debug logging")
 	audio := flag.Bool("audio", false, "stream the play argument as speaker audio decoded by FFmpeg")
+	ptp := flag.Bool("ptp", false, "with -audio: time the speaker with PTP instead of NTP")
 	flag.Parse()
 
 	if *addr == "" || flag.NArg() == 0 {
@@ -94,7 +97,7 @@ func main() {
 			addr: *addr, name: *name, url: flag.Arg(1),
 			replace: *replace, replaceAfter: *replaceAfter,
 			volume: *volume, subtitle: *subtitle,
-			acceptTimeout: *acceptTimeout, startTimeout: *startTimeout, log: log,
+			acceptTimeout: *acceptTimeout, startTimeout: *startTimeout, ptp: *ptp, log: log,
 			po: airplay.PlayOptions{Start: *start, Live: *live},
 		}
 		if cfg.po.MediaType, err = parseMediaType(*mediaType); err != nil {
@@ -387,6 +390,7 @@ func playAudio(cfg playConfig) error {
 	began := time.Now()
 	var prompted atomic.Bool
 	sp.s, err = airplay.DialAudio(ctx, cfg.addr, cfg.auth, airplay.Options{
+		PTP:            cfg.ptp,
 		Name:           cfg.name,
 		Logger:         cfg.log,
 		AcceptTimeout:  cfg.acceptTimeout,

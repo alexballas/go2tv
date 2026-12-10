@@ -66,6 +66,7 @@ var airplayBrowser = &mdnsBrowser{
 	label:       "AirPlay",
 	service:     airplayService,
 	upsert:      upsertAirPlayFromMDNSEntry,
+	fill:        fillMDNSv4,
 	finishRound: finishAirPlayRound,
 	notify:      func() { feed.notifyAirPlayScan() },
 	count:       airplayCount,

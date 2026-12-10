@@ -265,17 +265,32 @@ audio only: Go2TV decodes the file, URL, torrent, radio station or stdin with
 FFmpeg (required) and streams it to the speaker. Video and images are refused.
 Pause, resume, seek and volume work; live streams cannot be seeked. Speakers
 start, resume and seek about 2 seconds late: that is the buffer Go2TV keeps on
-the speaker. Speakers that only sync time with PTP are not supported (Sonos Era,
-Samsung speakers, shairport-sync in AirPlay 2 mode): Go2TV uses NTP timing. They
-are still listed; a cast to one fails after a few seconds with "This speaker
-needs PTP timing".
+the speaker.
+
+Speakers that only sync time with PTP (Sonos Era, Samsung speakers,
+shairport-sync in AirPlay 2 mode) are timed with PTP: Go2TV tries NTP first,
+and when the speaker refuses it, or asks for no NTP timing within a few
+seconds, connects again with PTP; a speaker that then plays is remembered until
+Go2TV quits. Apple speakers always use NTP. For PTP, Go2TV acts as the PTP
+clock and needs UDP ports 319 and 320 (IPv4), which only one app on the
+computer can use, and the speaker's replies on them (a cast fails with "did not
+answer PTP timing" when a firewall drops them):
+
+- Quit apps that hold them, such as shairport-sync's nqptp or OwnTone.
+- Linux reserves ports below 1024 for root. Allow Go2TV with
+  `sudo setcap cap_net_bind_service=+ep /path/to/go2tv` (redo after each
+  update; not possible for the AppImage or Flatpak). The alternative,
+  `sudo sysctl net.ipv4.ip_unprivileged_port_start=319`, lets every local
+  program use ports 319 to 1023 (443 included), so prefer `setcap`. macOS and
+  Windows need neither.
+- The Android app does not support PTP speakers.
 
 | Supported | Not supported |
 | --- | --- |
-| Apple TV (tvOS) | AirPlay 2 speakers that only use PTP timing: Sonos Era, Samsung speakers, shairport-sync in AirPlay 2 mode |
-| Smart TVs with AirPlay 2 | Legacy AirPlay 1-only receivers and speakers (RAOP) |
+| Apple TV (tvOS) | Legacy AirPlay 1-only receivers and speakers (RAOP) |
+| Smart TVs with AirPlay 2 | PTP speakers on Android, or reached over IPv6 only |
 | Macs with AirPlay Receiver (macOS 12+), with or without a password | Receivers limited to the current user or home members |
-| AirPlay 2 speakers (NTP timing), audio only, with FFmpeg | Video and images on speakers |
+| AirPlay 2 speakers, audio only, with FFmpeg: NTP, or PTP (Sonos Era, Samsung, shairport-sync) with UDP 319/320 | Video and images on speakers |
 | Local files, URLs, torrents, stdin, radio | Cast Desktop (screen mirroring) and RTMP to AirPlay |
 
 Known AirPlay limitations:
@@ -452,6 +467,7 @@ If you're behind a firewall, allow inbound traffic from devices on your local ne
 - `3339-3438/udp` for DLNA/UPnP device discovery
 - `3500-4499/tcp` for the local HTTP media server used by DLNA, Chromecast and AirPlay playback
 - UDP from AirPlay receivers to random local ports: their clock sync requests, and for speakers their requests to resend lost audio
+- `319-320/udp` from PTP speakers (Sonos Era, Samsung, shairport-sync): their PTP clock messages
 - UDP *from* source port `5353` (mDNS replies for Chromecast and AirPlay discovery; they arrive on a random local port, so opening port 5353 itself does not help), e.g. `sudo ufw allow proto udp from 192.168.0.0/16 port 5353` or nftables `ip saddr 192.168.0.0/16 udp sport 5353 accept`. Windows and macOS firewalls usually let these replies through already
 
 ---

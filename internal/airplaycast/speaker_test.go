@@ -3,7 +3,9 @@ package airplaycast
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -197,7 +199,6 @@ func TestSpeakerFailedLoadStopsAudio(t *testing.T) {
 		waitErr error
 	}{
 		{name: "start timeout", waitErr: airplay.ErrStartTimeout},
-		{name: "PTP-only speaker", waitErr: airplay.ErrNeedsPTP},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -209,6 +210,98 @@ func TestSpeakerFailedLoadStopsAudio(t *testing.T) {
 			// The stream may still start: a failed Load must end it.
 			if !(*sessions)[0].closed() || c.IsConnected() {
 				t.Fatal("audio session left running after Load failed")
+			}
+		})
+	}
+}
+
+// A speaker that needs PTP is dialed again with PTP, once. Only one that
+// then played is remembered, so later sessions skip the NTP attempt; one
+// that fails or stays silent on PTP gets NTP again next time.
+func TestSpeakerFallsBackToPTP(t *testing.T) {
+	needsPTP := fmt.Errorf("DialAudio: %w: setupRequest: 400", airplay.ErrNeedsPTP)
+	silentNTP := fmt.Errorf("DialAudio: awaitNTP: %w: %w", airplay.ErrNeedsPTP, airplay.ErrNoNTPRequest)
+	tt := []struct {
+		name       string
+		remembered bool
+		ntpDialErr error
+		ptpDialErr error
+		ptpWaitErr error
+		wantErr    error
+		// wantNTPHint: the error says NTP timing never came (maybe a
+		// firewall), not only that PTP failed.
+		wantNTPHint bool
+		// wantDials is Options.PTP of each dial; wantLater of the next
+		// session's first dial.
+		wantDials []bool
+		wantLater bool
+	}{
+		{name: "refuses NTP session", ntpDialErr: needsPTP, wantDials: []bool{false, true}, wantLater: true},
+		// Linux without the port capability: NTP may work next time.
+		{name: "PTP ports taken", ntpDialErr: needsPTP, ptpDialErr: fmt.Errorf("usePTP: %w", airplay.ErrPTPPorts),
+			wantErr: airplay.ErrPTPPorts, wantDials: []bool{false, true}},
+		// Its NTP timing got lost (firewall): not a PTP speaker after all.
+		{name: "silent on PTP", ntpDialErr: needsPTP, ptpWaitErr: fmt.Errorf("WaitStarted: %w", airplay.ErrNoPTPReply),
+			wantErr: airplay.ErrNoPTPReply, wantDials: []bool{false, true}},
+		// Silent on NTP may be a firewall: PTP failures must say so.
+		{name: "silent on NTP, PTP ports taken", ntpDialErr: silentNTP, ptpDialErr: fmt.Errorf("usePTP: %w", airplay.ErrPTPPorts),
+			wantErr: airplay.ErrPTPPorts, wantNTPHint: true, wantDials: []bool{false, true}},
+		{name: "silent on NTP and PTP", ntpDialErr: silentNTP, ptpWaitErr: fmt.Errorf("WaitStarted: %w", airplay.ErrNoPTPReply),
+			wantErr: airplay.ErrNoPTPReply, wantNTPHint: true, wantDials: []bool{false, true}},
+		{name: "silent on NTP, plays on PTP", ntpDialErr: silentNTP, wantDials: []bool{false, true}, wantLater: true},
+		{name: "known PTP speaker", remembered: true, wantDials: []bool{true}, wantLater: true},
+		{name: "known PTP speaker goes silent", remembered: true, ptpWaitErr: airplay.ErrNoPTPReply,
+			wantErr: airplay.ErrNoPTPReply, wantDials: []bool{true}},
+		// Apple receivers refuse SETUP when the user declines: no PTP.
+		{name: "declined accept prompt", ntpDialErr: airplay.ErrNotAccepted, wantErr: airplay.ErrNotAccepted,
+			wantDials: []bool{false}},
+	}
+	for i, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			var dials []bool
+			var sessions []*fakeAudio
+			cfg := Config{
+				Addr: "http://" + testAddr, PairingID: fmt.Sprintf("PTP-%d", i), Mode: airplay.PairingTransient,
+				Probe: noProbe(t), AudioOnly: true,
+				DialAudio: func(_ context.Context, _ string, _ airplay.Auth, opts airplay.Options) (AudioSession, error) {
+					dials = append(dials, opts.PTP)
+					dialErr, waitErr := tc.ntpDialErr, error(nil)
+					if opts.PTP {
+						dialErr, waitErr = tc.ptpDialErr, tc.ptpWaitErr
+					}
+					if dialErr != nil {
+						return nil, dialErr
+					}
+					s := &fakeAudio{done: make(chan struct{}), waitErr: waitErr}
+					sessions = append(sessions, s)
+					return s, nil
+				},
+			}
+			c := New(cfg)
+			t.Cleanup(func() {
+				_ = c.ForceClose()
+				ptpSpeakers.Delete(c.speakerKey())
+			})
+			if tc.remembered {
+				ptpSpeakers.Store(c.speakerKey(), true)
+			}
+			var o opener
+			err := c.Load(t.Context(), LoadRequest{PCM: o.open, Start: 30 * time.Second, Duration: time.Minute})
+			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+				t.Fatalf("Load = %v, want %v", err, tc.wantErr)
+			}
+			if got := errors.Is(err, airplay.ErrNoNTPRequest); got != tc.wantNTPHint {
+				t.Fatalf("Load = %v, NTP hint %v, want %v", err, got, tc.wantNTPHint)
+			}
+			if !slices.Equal(dials, tc.wantDials) {
+				t.Fatalf("dials with PTP %v, want %v", dials, tc.wantDials)
+			}
+			dials = nil
+			later := New(cfg)
+			defer later.ForceClose()
+			_ = later.Connect(t.Context())
+			if len(dials) == 0 || dials[0] != tc.wantLater {
+				t.Fatalf("next session dials with PTP %v, want first %v", dials, tc.wantLater)
 			}
 		})
 	}

@@ -885,6 +885,9 @@ func TestAirPlayLoadVerdict(t *testing.T) {
 		{"refused item is no codec verdict", airplay.ErrRefused, false, airplay.ErrRefused},
 		// The Web UI must say the speaker is unsupported, not that the media is.
 		{"PTP-only speaker is unsupported", airplay.ErrNeedsPTP, false, playback.ErrUnsupported},
+		// Fixable on this computer: the Web UI must name the ports, not "unsupported".
+		{"PTP ports taken", fmt.Errorf("usePTP: %w", airplay.ErrPTPPorts), false, playback.ErrAirPlayPTPPorts},
+		{"PTP speaker silent", fmt.Errorf("WaitStarted: %w", airplay.ErrNoPTPReply), false, playback.ErrAirPlayNoPTPReply},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {

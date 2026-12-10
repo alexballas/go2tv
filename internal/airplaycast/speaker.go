@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
+	"sync"
 	"time"
 
 	"go2tv.app/go2tv/v2/airplay"
@@ -46,8 +48,70 @@ var errSpeakerURL = errors.New("airplaycast: speakers take audio streams, not UR
 // item so a seek reopens the audio at the target.
 type speaker struct {
 	audio AudioSession
-	open  PCMOpener
-	opts  airplay.AudioOptions
+	ptp   bool // timed with PTP
+	// ntpSilent is why a PTP retry ran when the speaker never asked for NTP
+	// timing: that can be a firewall, so PTP failures mention it.
+	ntpSilent error
+	open      PCMOpener
+	opts      airplay.AudioOptions
+}
+
+// ptpSpeakers remembers for the process the speakers that played over PTP
+// after refusing NTP, by speakerKey: their later sessions skip the NTP
+// attempt. One that goes silent on PTP is forgotten.
+var ptpSpeakers sync.Map
+
+func (c *Client) speakerKey() string {
+	if c.cfg.PairingID != "" {
+		return "id:" + strings.ToLower(c.cfg.PairingID)
+	}
+	return "addr:" + c.addr
+}
+
+// notePTP records how a PTP session's item started: played, the speaker
+// needs PTP; silent, it may not (NTP timing lost on the way).
+func (c *Client) notePTP(err error) {
+	switch {
+	case err == nil:
+		ptpSpeakers.Store(c.speakerKey(), true)
+	case errors.Is(err, airplay.ErrNoPTPReply):
+		ptpSpeakers.Delete(c.speakerKey())
+	}
+}
+
+// dialSpeaker opens an audio session timed with NTP, or with PTP when the
+// speaker needs it: it refuses NTP now, or played over PTP before. airplay
+// never reports an Apple speaker as needing PTP, so those stay on NTP.
+func (c *Client) dialSpeaker(ctx context.Context, auth airplay.Auth) (Session, error) {
+	dial := c.cfg.DialAudio
+	if dial == nil {
+		dial = dialAirPlayAudio
+	}
+	opts := c.options()
+	_, opts.PTP = ptpSpeakers.Load(c.speakerKey())
+	audio, err := dial(ctx, c.addr, auth, opts)
+	var ntpSilent error
+	if err != nil && !opts.PTP && errors.Is(err, airplay.ErrNeedsPTP) && ctx.Err() == nil {
+		c.log.Info("airplay: speaker needs PTP timing, using PTP", "addr", c.addr, "error", err)
+		if errors.Is(err, airplay.ErrNoNTPRequest) {
+			ntpSilent = err
+		}
+		opts.PTP = true
+		audio, err = dial(ctx, c.addr, auth, opts)
+	}
+	sp := &speaker{audio: audio, ptp: opts.PTP, ntpSilent: ntpSilent}
+	if err != nil {
+		return nil, sp.timingErr(err)
+	}
+	return sp, nil
+}
+
+// timingErr adds why NTP was skipped to a failure after a PTP retry.
+func (s *speaker) timingErr(err error) error {
+	if err == nil || s.ntpSilent == nil {
+		return err
+	}
+	return fmt.Errorf("%w (before PTP: %w)", err, s.ntpSilent)
 }
 
 var _ Session = (*speaker)(nil)
@@ -69,9 +133,11 @@ func (s *speaker) load(ctx context.Context, open PCMOpener, opts airplay.AudioOp
 
 func (s *speaker) Play(context.Context, string, airplay.PlayOptions) error { return errSpeakerURL }
 
-func (s *speaker) WaitStarted(ctx context.Context) error { return s.audio.WaitStarted(ctx) }
-func (s *speaker) Pause(ctx context.Context) error       { return s.audio.Pause(ctx) }
-func (s *speaker) Resume(ctx context.Context) error      { return s.audio.Resume(ctx) }
+func (s *speaker) WaitStarted(ctx context.Context) error {
+	return s.timingErr(s.audio.WaitStarted(ctx))
+}
+func (s *speaker) Pause(ctx context.Context) error  { return s.audio.Pause(ctx) }
+func (s *speaker) Resume(ctx context.Context) error { return s.audio.Resume(ctx) }
 
 // Seek reopens the audio at d (clamped to the media), keeping a pause.
 func (s *speaker) Seek(ctx context.Context, d time.Duration) error {
@@ -154,6 +220,9 @@ func (c *Client) loadSpeakerLocked(ctx context.Context, req LoadRequest) error {
 	if err == nil {
 		c.applyVolume(ctx, sp)
 		err = sp.WaitStarted(ctx)
+	}
+	if sp.ptp {
+		c.notePTP(err)
 	}
 	if err != nil {
 		// The item may still start later (a slow source, a speaker that

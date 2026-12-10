@@ -21,4 +21,9 @@ var (
 	ErrAirPlayCannotFetch = errors.New("airplay receiver could not fetch the media")
 	// ErrAirPlayFailed: receiver reported a playback error for the item.
 	ErrAirPlayFailed = errors.New("airplay receiver reported a playback error")
+	// ErrAirPlayPTPPorts: a PTP speaker needs UDP 319 and 320, which go2tv
+	// could not open.
+	ErrAirPlayPTPPorts = errors.New("airplay speaker needs UDP ports 319 and 320")
+	// ErrAirPlayNoPTPReply: a PTP speaker never answered, e.g. a firewall.
+	ErrAirPlayNoPTPReply = errors.New("airplay speaker did not answer PTP timing")
 )

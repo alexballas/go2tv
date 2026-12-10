@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -710,26 +711,72 @@ func TestAudioSyncStampsDueTime(t *testing.T) {
 	}
 }
 
-func TestAudioWaitStartedNeedsNTPTiming(t *testing.T) {
+// The dial checks NTP timing before any audio is opened (a piped source
+// cannot be opened again for a PTP retry); a speaker that never asks for it
+// needs PTP, unless it is Apple's.
+func TestAudioDialChecksNTPTiming(t *testing.T) {
 	tt := []struct {
 		name    string
+		model   string
 		ntp     bool
 		wantErr error
 	}{
-		{name: "NTP speaker", ntp: true},
-		// shairport-sync in AirPlay 2 mode, Sonos Era: silent, never ask for NTP.
-		{name: "PTP-only speaker", wantErr: ErrNeedsPTP},
+		{name: "NTP speaker", model: "Era 300", ntp: true},
+		// Accepts an NTP session but never times with it.
+		{name: "PTP-only speaker", model: "Era 300", wantErr: ErrNeedsPTP},
+		{name: "PTP-only speaker without info", wantErr: ErrNeedsPTP},
+		// Apple speakers always time with NTP: no PTP retry for them.
+		{name: "Apple speaker", model: "AudioAccessory5,1"},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _ := testAudioSession(t, tc.ntp)
+			a.s.info.Model = tc.model
 			a.timingWait = 200 * time.Millisecond
+			if err := a.awaitNTP(t.Context()); !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+				t.Fatalf("awaitNTP = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// WaitStarted fails when the speaker never sent timing: it would play
+// nothing. A silent PTP speaker is reported as such, never as needing PTP.
+func TestAudioWaitStartedNeedsTiming(t *testing.T) {
+	tt := []struct {
+		name     string
+		ptp      bool
+		answered bool
+		wantErr  error
+	}{
+		{name: "NTP speaker", answered: true},
+		{name: "silent NTP speaker", wantErr: ErrCouldNotPlay},
+		// nqptp, Sonos and Samsung send PTP messages to our clock.
+		{name: "PTP speaker", ptp: true, answered: true},
+		{name: "silent PTP speaker", ptp: true, wantErr: ErrNoPTPReply},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := testAudioSession(t, tc.answered && !tc.ptp)
+			a.timingWait = 200 * time.Millisecond
+			if tc.ptp {
+				peer := newFakePTPPeer(t)
+				r := testPTPRegistry(peer)
+				c, err := r.acquire(loopback)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.s.ptp = c
+				if tc.answered {
+					peer.request(r, testPTPRequest(t, ptpMsgDelayReq, strings.Repeat("00", 10)))
+				}
+			}
 			raw, _ := pcmSource(200)
-			ctx := context.Background()
-			if err := a.Play(ctx, io.NopCloser(bytes.NewReader(raw)), AudioOptions{}); err != nil {
+			if err := a.Play(t.Context(), io.NopCloser(bytes.NewReader(raw)), AudioOptions{}); err != nil {
 				t.Fatalf("Play: %v", err)
 			}
-			if err := a.WaitStarted(ctx); !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+			err := a.WaitStarted(t.Context())
+			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) || errors.Is(err, ErrNeedsPTP) {
 				t.Fatalf("WaitStarted = %v, want %v", err, tc.wantErr)
 			}
 		})

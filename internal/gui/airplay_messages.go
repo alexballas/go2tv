@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -46,8 +48,12 @@ func airplayErrorMessage(err error) string {
 		return lang.L("AirPlay speakers need FFmpeg to play audio. Install it or set its path in Settings.")
 	case errors.Is(err, airplaymedia.ErrSpeakerAudioOnly):
 		return lang.L("Video/Image file not supported by audio-only device")
+	case errors.Is(err, airplay.ErrPTPPorts):
+		return lang.L("This speaker needs PTP timing on UDP ports 319 and 320, which Go2TV could not open. Quit other AirPlay apps that use them, such as shairport-sync or OwnTone.") + airplayPTPPortsHint() + airplayNTPHint(err)
+	case errors.Is(err, airplay.ErrNoPTPReply):
+		return lang.L("The speaker did not answer PTP timing. Check that a firewall allows UDP ports 319 and 320.") + airplayNTPHint(err)
 	case errors.Is(err, airplay.ErrNeedsPTP):
-		return lang.L("This speaker needs PTP timing, which Go2TV does not support.")
+		return lang.L("This speaker needs PTP timing, which Go2TV cannot provide on this device or network.") + airplayNTPHint(err)
 	case errors.Is(err, airplay.ErrAudioSource):
 		return lang.L("This audio could not be decoded for the AirPlay speaker.")
 	case errors.Is(err, airplaymedia.ErrFFmpegRequired):
@@ -63,6 +69,28 @@ func airplayErrorMessage(err error) string {
 		return lang.L("Pair with the AirPlay receiver to cast to it.")
 	}
 	return err.Error()
+}
+
+// airplayPTPPortsHint is how Linux lets Go2TV bind ports below 1024, or "".
+// AppImage and Flatpak run a copy setcap cannot mark.
+func airplayPTPPortsHint() string {
+	if runtime.GOOS != "linux" || os.Getenv("APPIMAGE") != "" || os.Getenv("FLATPAK_ID") != "" {
+		return ""
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		exe = "go2tv"
+	}
+	return " " + fmt.Sprintf(lang.L("Or allow them with: sudo setcap cap_net_bind_service=+ep %s"), exe)
+}
+
+// airplayNTPHint notes a speaker that never asked for NTP timing before the
+// PTP retry: a firewall may have dropped it, or "".
+func airplayNTPHint(err error) string {
+	if !errors.Is(err, airplay.ErrNoNTPRequest) {
+		return ""
+	}
+	return " " + lang.L("It also never asked for NTP timing: if it does not need PTP, check that a firewall allows UDP from the speaker.")
 }
 
 // airplayPairingName is how the pairings list names a receiver.

@@ -382,15 +382,7 @@ func (c *Client) dialSession(ctx context.Context, auth airplay.Auth) (Session, e
 	if !c.cfg.AudioOnly {
 		return c.dial(ctx, c.addr, auth, c.options())
 	}
-	dial := c.cfg.DialAudio
-	if dial == nil {
-		dial = dialAirPlayAudio
-	}
-	audio, err := dial(ctx, c.addr, auth, c.options())
-	if err != nil {
-		return nil, err
-	}
-	return &speaker{audio: audio}, nil
+	return c.dialSpeaker(ctx, auth)
 }
 
 // dialError maps auth failures that a (re)pairing fixes to ErrPairingRequired.

@@ -51,6 +51,9 @@ func TestErrorContract(t *testing.T) {
 		{"accept prompt unanswered", playback.ErrNotAccepted, CodeInternal, "accept the AirPlay request on the device, then try again", true},
 		// An unreachable media server must point at the network, not the codec.
 		{"media server unreachable", playback.ErrAirPlayCannotFetch, CodeInternal, "device could not load the media; check that a firewall is not blocking go2tv", true},
+		// PTP speaker failures fixable on this computer: never "unsupported".
+		{"PTP ports taken", playback.ErrAirPlayPTPPorts, CodeInternal, "speaker needs UDP ports 319 and 320, which go2tv could not open; quit apps that use them (shairport-sync, OwnTone) or see the README", true},
+		{"PTP speaker silent", playback.ErrAirPlayNoPTPReply, CodeInternal, "speaker did not answer PTP timing; check that a firewall allows UDP ports 319 and 320", true},
 	}
 	for _, tt := range userFacing {
 		t.Run(tt.name, func(t *testing.T) {

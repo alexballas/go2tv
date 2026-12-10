@@ -58,8 +58,16 @@ func TestAirPlayErrorMessage(t *testing.T) {
 			want: "AirPlay speakers need FFmpeg to play audio. Install it or set its path in Settings."},
 		{name: "speaker decode failure", err: fmt.Errorf("Load: %w", fmt.Errorf("WaitStarted: %w: %w", airplay.ErrCouldNotPlay, airplay.ErrAudioSource)),
 			want: "This audio could not be decoded for the AirPlay speaker."},
-		{name: "PTP-only speaker", err: fmt.Errorf("Load: %w", fmt.Errorf("WaitStarted: %w", airplay.ErrNeedsPTP)),
-			want: "This speaker needs PTP timing, which Go2TV does not support."},
+		{name: "PTP unavailable", err: fmt.Errorf("Load: %w", fmt.Errorf("DialAudio: %w, on this platform", airplay.ErrNeedsPTP)),
+			want: "This speaker needs PTP timing, which Go2TV cannot provide on this device or network."},
+		// The ports message must win over the generic PTP one it wraps.
+		{name: "PTP ports taken", err: fmt.Errorf("Connect: %w", fmt.Errorf("usePTP: %w: bind: address already in use", airplay.ErrPTPPorts)),
+			want: "This speaker needs PTP timing on UDP ports 319 and 320, which Go2TV could not open. Quit other AirPlay apps that use them, such as shairport-sync or OwnTone." + airplayPTPPortsHint()},
+		{name: "PTP speaker silent", err: fmt.Errorf("Load: %w", fmt.Errorf("WaitStarted: %w", airplay.ErrNoPTPReply)),
+			want: "The speaker did not answer PTP timing. Check that a firewall allows UDP ports 319 and 320."},
+		// Silent on NTP too: a firewall may drop the speaker's NTP timing.
+		{name: "silent on NTP and PTP", err: fmt.Errorf("Load: WaitStarted: %w (before PTP: %w)", airplay.ErrNoPTPReply, fmt.Errorf("awaitNTP: %w: %w", airplay.ErrNeedsPTP, airplay.ErrNoNTPRequest)),
+			want: "The speaker did not answer PTP timing. Check that a firewall allows UDP ports 319 and 320. It also never asked for NTP timing: if it does not need PTP, check that a firewall allows UDP from the speaker."},
 		{name: "volume", err: fmt.Errorf("SetVolume: %w", airplaycast.ErrVolumeUnsupported),
 			want: "This receiver does not allow volume control over AirPlay."},
 		{name: "receiver closed", err: fmt.Errorf("GetStatus: %w", airplay.ErrReceiverClosed),

@@ -10,6 +10,7 @@ import (
 	"math"
 	"math/big"
 	"net"
+	"net/netip"
 	"net/url"
 	"path"
 	"strconv"
@@ -135,7 +136,11 @@ type Options struct {
 	RequestTimeout time.Duration
 	// StartTimeout bounds WaitStarted. Default DefaultStartTimeout.
 	StartTimeout time.Duration
-	Logger       *slog.Logger
+	// PTP makes DialAudio time the speaker with PTP instead of NTP, for
+	// speakers that fail with ErrNeedsPTP. go2tv then serves its clock on
+	// UDP 319 and 320 (see ErrPTPPorts). Dial ignores it.
+	PTP    bool
+	Logger *slog.Logger
 }
 
 // MediaType selects how Play queues a URL.
@@ -211,10 +216,13 @@ type Session struct {
 	ctl    *rtspConn
 	events net.Conn
 	timing *timingServer
-	log    *slog.Logger
-	opts   Options
+	// ptp is the clock of a PTP session; nil times with NTP (timing).
+	ptp  *ptpClock
+	log  *slog.Logger
+	opts Options
 
 	sessionUUID   string
+	timingPeerID  string
 	deviceID      string
 	dacpID        string
 	activeRemote  string
@@ -333,8 +341,8 @@ func (s *Session) setup(ctx context.Context, auth Auth) error {
 }
 
 // establish authenticates, encrypts the control channel and sets up the
-// session (NTP timing, event channel, feedback, RECORD) that streams are
-// added to. It returns the pairing secret.
+// session (timing, event channel, feedback, RECORD, PTP peers) that streams
+// are added to. It returns the pairing secret.
 func (s *Session) establish(ctx context.Context, auth Auth) ([]byte, error) {
 	shared, err := s.authenticate(ctx, auth)
 	if err != nil {
@@ -353,31 +361,16 @@ func (s *Session) establish(ctx context.Context, auth Auth) ([]byte, error) {
 		return nil, err
 	}
 
-	if s.timing, err = listenTiming(s.ctl.localAddr()); err != nil {
-		return nil, err
+	if s.ptp == nil {
+		if s.timing, err = listenTiming(s.ctl.localAddr()); err != nil {
+			return nil, err
+		}
 	}
 
 	var reply map[string]any
 	err = s.awaitAccept(func() error {
 		var err error
-		reply, err = s.setupRequest(ctx, map[string]any{
-			"deviceID":                 s.deviceID,
-			"sessionUUID":              s.sessionUUID,
-			"sessionCorrelationUUID":   strings.ToUpper(uuid.NewString()),
-			"timingPort":               s.timing.port(),
-			"timingProtocol":           "NTP",
-			"isMultiSelectAirPlay":     true,
-			"groupContainsGroupLeader": false,
-			"macAddress":               s.deviceID,
-			"model":                    "iPhone14,3",
-			"name":                     s.opts.Name,
-			"osBuildVersion":           "20F66",
-			"osName":                   "iPhone OS",
-			"osVersion":                "16.5",
-			"senderSupportsRelay":      false,
-			"sourceVersion":            "690.7.1",
-			"statsCollectionEnabled":   false,
-		})
+		reply, err = s.setupRequest(ctx, s.sessionSetup())
 		return err
 	})
 	if err != nil {
@@ -406,7 +399,79 @@ func (s *Session) establish(ctx context.Context, auth Auth) ([]byte, error) {
 	if _, err := s.checked(ctx, "RECORD", s.rtspURI(), protoRTSP, nil, nil); err != nil {
 		return nil, err
 	}
+	if s.ptp != nil {
+		s.setPeers(ctx)
+	}
 	return shared, nil
+}
+
+// sessionSetup is the session SETUP body: NTP timing on our timing port,
+// or PTP with us as the only timing peer.
+func (s *Session) sessionSetup() map[string]any {
+	body := map[string]any{
+		"deviceID":                 s.deviceID,
+		"sessionUUID":              s.sessionUUID,
+		"sessionCorrelationUUID":   strings.ToUpper(uuid.NewString()),
+		"isMultiSelectAirPlay":     true,
+		"groupContainsGroupLeader": false,
+		"macAddress":               s.deviceID,
+		"model":                    "iPhone14,3",
+		"name":                     s.opts.Name,
+		"osBuildVersion":           "20F66",
+		"osName":                   "iPhone OS",
+		"osVersion":                "16.5",
+		"senderSupportsRelay":      false,
+		"sourceVersion":            "690.7.1",
+		"statsCollectionEnabled":   false,
+	}
+	if s.ptp == nil {
+		body["timingPort"] = s.timing.port()
+		body["timingProtocol"] = "NTP"
+		return body
+	}
+	peer := func() map[string]any {
+		return map[string]any{
+			"ID":         s.timingPeerID,
+			"DeviceType": 0,
+			// Receivers read it as a signed integer.
+			"ClockID":                           int64(s.ptp.id()),
+			"SupportsClockPortMatchingOverride": false,
+			"Addresses":                         []any{s.ctl.localIP().String()},
+		}
+	}
+	body["timingProtocol"] = "PTP"
+	body["groupUUID"] = strings.ToUpper(uuid.NewString())
+	body["timingPeerInfo"] = peer()
+	body["timingPeerList"] = []any{peer()}
+	return body
+}
+
+// usePTP makes the session a PTP one, timed by the process PTP clock.
+func (s *Session) usePTP() error {
+	local, remote := s.ctl.localAddr(), s.ctl.remoteAddr()
+	if local == nil || remote == nil || local.IP.To4() == nil || remote.IP.To4() == nil {
+		return fmt.Errorf("usePTP: %w", errPTPIPv6)
+	}
+	peer, _ := netip.AddrFromSlice(remote.IP.To4())
+	c, err := ptpClocks.acquire(peer)
+	if err != nil {
+		return fmt.Errorf("usePTP: %w", err)
+	}
+	s.ptp = c
+	s.timingPeerID = strings.ToUpper(uuid.NewString())
+	return nil
+}
+
+// setPeers names the timing group, the receiver and us, as Apple senders do
+// for non-Apple PTP receivers. Receivers that ignore it are fine.
+func (s *Session) setPeers(ctx context.Context) {
+	body, err := plist.Marshal([]any{s.ctl.remoteAddr().IP.String(), s.ctl.localIP().String()}, plist.BinaryFormat)
+	if err == nil {
+		_, err = s.checked(ctx, "SETPEERS", s.rtspURI(), protoRTSP, []header{{"Content-Type", contentBplist}}, body)
+	}
+	if err != nil {
+		s.log.Debug("airplay setpeers", "err", err)
+	}
 }
 
 // authenticate returns the secret the channel keys derive from.
@@ -1041,6 +1106,9 @@ func (s *Session) Close() error {
 		s.ctl.Close()
 		if s.timing != nil {
 			s.timing.Close()
+		}
+		if s.ptp != nil {
+			s.ptp.Close()
 		}
 	})
 	return nil
