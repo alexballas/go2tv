@@ -259,6 +259,27 @@ func TestAirPlayCacheBounds(t *testing.T) {
 	}
 }
 
+// A receiver that comes back with a new ID at its address is listed once,
+// not again until the old entry expires; receivers sharing an IP on other
+// ports stay apart.
+func TestAirPlayNewIDAtSameAddress(t *testing.T) {
+	isolateAirPlayCache(t)
+	pi := net.IPv4(192, 168, 1, 40)
+	announceAirPlay("Pi Speaker", pi, 7000, withTXTField(iMacTXT, "psi", "before-reboot"))
+	announceAirPlay("Kitchen", pi, 7001, withTXTField(iMacTXT, "psi", "second-instance"))
+	announceAirPlay("Pi Speaker", pi, 7000, withTXTField(iMacTXT, "psi", "after-reboot"))
+
+	var got []string
+	for _, d := range getAirPlayDevicesSnapshot() {
+		got = append(got, d.ID+" "+d.Name)
+	}
+	slices.Sort(got)
+	want := []string{"after-reboot Pi Speaker", "second-instance Kitchen"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("listed %q, want %q", got, want)
+	}
+}
+
 func TestAirPlaySnapshotDisambiguatesNames(t *testing.T) {
 	isolateAirPlayCache(t)
 	announceAirPlay("Apple TV", net.IPv4(192, 168, 1, 20), 7000, withTXTField(iMacTXT, "psi", "tv-1"))

@@ -215,6 +215,15 @@ func upsertAirPlayFromMDNSEntry(entry *mdns.ServiceEntry) {
 			return
 		}
 	}
+	// One receiver listens at an address: another ID there is stale (a
+	// receiver that changed its ID, say after a reset or reboot, or a new
+	// device on the old one's IP).
+	for other, device := range airplayDevices {
+		if other != id && device.addr == address {
+			delete(airplayDevices, other)
+			discoveryDebugf("AirPlay discovery replaced id=%q addr=%q by id=%q", other, address, id)
+		}
+	}
 	airplayDevices[id] = airplayDevice{name: name, addr: address, info: info, lastRound: apRound}
 	apMu.Unlock()
 	feed.publish()
