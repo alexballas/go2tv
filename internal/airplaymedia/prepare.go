@@ -1,0 +1,851 @@
+// Package airplaymedia turns a media request into something an AirPlay
+// receiver plays: the source as-is, a remuxed/transcoded HLS job, a
+// generated file (still video, AAC audio) or a remote URL. GUI, CLI and
+// server mode share it so the decision cannot drift between them.
+package airplaymedia
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"go2tv.app/go2tv/v2/airplay"
+	"go2tv.app/go2tv/v2/httphandlers"
+	"go2tv.app/go2tv/v2/internal/mediamodel"
+	"go2tv.app/go2tv/v2/internal/mediasource"
+	"go2tv.app/go2tv/v2/utils"
+)
+
+// Form is what Prepare produced.
+type Form int
+
+const (
+	// FormDirectFile serves the source as-is with Range.
+	FormDirectFile Form = iota
+	// FormDirectURL hands the receiver a remote URL; nothing is served.
+	FormDirectURL
+	// FormHLS serves a growing fMP4 EVENT HLS job (remux/transcode).
+	FormHLS
+	// FormLiveHLS serves a live AAC HLS relay of a radio station.
+	FormLiveHLS
+	// FormFile serves a generated file (still video, AAC audio) with Range.
+	FormFile
+)
+
+func (f Form) String() string {
+	switch f {
+	case FormDirectFile:
+		return "direct-file"
+	case FormDirectURL:
+		return "direct-url"
+	case FormHLS:
+		return "hls"
+	case FormLiveHLS:
+		return "live-hls"
+	case FormFile:
+		return "file"
+	default:
+		return "unknown"
+	}
+}
+
+const (
+	hlsMIME = "application/vnd.apple.mpegurl"
+	// stillMinDuration keeps a still on screen when auto-skip is off.
+	stillMinDuration = 30 * time.Second
+	// stillTail outlasts the auto-skip timer so the receiver never ends first.
+	stillTail = 5 * time.Second
+)
+
+// Request describes one item to cast.
+type Request struct {
+	// Media is a local path, a torrent logical path (mediasource) or an
+	// http(s) URL. With Open or Stdin it only names the media (extension).
+	Media string
+	// Open returns a fresh reader per call (Android content://).
+	Open func() (io.ReadSeekCloser, error)
+	// Stdin is an unseekable stream (CLI "-"). It is always transcoded to
+	// HLS and Prepare owns it: it is closed on failure and by Cleanup.
+	Stdin io.ReadCloser
+	// MediaType is the MIME type when known (URL Content-Type).
+	MediaType string
+	// Kind is a mediamodel.MediaKind ("video", "audio", "image"); empty infers.
+	Kind string
+	// External marks Media as a remote URL (http(s) URLs are detected too).
+	External bool
+	// Live marks an endless stream (radio): no seek, no duration.
+	Live bool
+	// SubtitlePath is an external srt/vtt/ass file; it wins over EmbeddedSubtitle.
+	SubtitlePath string
+	// EmbeddedSubtitle is the zero-based embedded subtitle track, -1 for none.
+	EmbeddedSubtitle int
+	// BurnSubtitles renders the subtitle into the video (transcode).
+	BurnSubtitles  bool
+	ForceTranscode bool
+	SubtitleSize   utils.SubtitleSize
+	// AudioTrack is the one-based audio track override, 0 = default.
+	AudioTrack  int
+	SeekSeconds int
+	// FFmpegPath is empty for the platform default.
+	FFmpegPath string
+	// WorkDir holds generated output in a per-item subdir; empty =
+	// DefaultWorkRoot().
+	WorkDir string
+	// TorrentSource burns the torrent's first embedded text track when no
+	// other subtitle is chosen and BurnSubtitles is set
+	// (castsubtitles.TorrentSource).
+	TorrentSource mediasource.Source
+	// ImageDuration is the auto-skip interval of images, 0 when off.
+	ImageDuration time.Duration
+	// OnTitle receives ICY titles of relayed (live HLS) stations.
+	OnTitle func(string)
+	// LogOutput receives FFmpeg and pipeline logs.
+	LogOutput io.Writer
+}
+
+// Job is the running HLS producer of FormHLS and FormLiveHLS
+// (*utils.HLSJob).
+type Job interface {
+	Dir() string
+	Master() string
+	Ready(ctx context.Context) error
+	Done() <-chan struct{}
+	Err() error
+	Complete() bool
+	Subtitles() bool
+	Origin() float64
+	Close() error
+}
+
+// Transcoded reports media re-encoded while it plays
+// (airplaycast.LoadRequest.Transcoded).
+func (p *Prepared) Transcoded() bool {
+	return (p.Form == FormHLS || p.Form == FormLiveHLS) && p.Decision.Mode == utils.AirPlayTranscode
+}
+
+// Prepared is media ready to Register and queue.
+type Prepared struct {
+	Decision utils.AirPlayDecision
+	Form     Form
+	// Path is the served file of FormDirectFile (path or torrent logical
+	// path; empty for Open readers) and FormFile.
+	Path string
+	// URL is the remote URL of FormDirectURL; Register returns served URLs.
+	URL string
+	// Job is the HLS producer of FormHLS and FormLiveHLS.
+	Job Job
+	// MediaType is the MIME type of what is queued.
+	MediaType string
+	PlayType  airplay.MediaType
+	// Start is the receiver start position: SeekSeconds for direct play,
+	// the seek past Offset for an HLS copy starting at an earlier keyframe.
+	Start time.Duration
+	// Offset is the source time in seconds at receiver position 0: HLS
+	// restarts begin at the keyframe FFmpeg lands on, not at SeekSeconds.
+	Offset float64
+	// Duration is the source duration in seconds (ffprobe), 0 if unknown.
+	// The receiver reports 0 while an EVENT playlist grows.
+	Duration float64
+	Seekable bool
+	Image    bool
+	Live     bool
+	// SubtitleTrack is the HLS subtitle rendition to select
+	// (airplay.Session.SelectSubtitle), -1 for none.
+	SubtitleTrack int
+	// TranscodeFallback: a refused start (airplay.ErrCouldNotPlay) may retry
+	// with Request.ForceTranscode.
+	TranscodeFallback bool
+	// Reason is a short user-facing explanation of the decision.
+	Reason string
+
+	open     func() (io.ReadSeekCloser, error)
+	ext      string
+	stdin    io.ReadCloser
+	workRoot string
+
+	mu  sync.Mutex
+	dir string
+	// lock marks dir live for stale sweeps of other processes.
+	lock    *os.File
+	temps   []string
+	srv     *httphandlers.HTTPserver
+	route   string
+	hls     bool
+	cleaned bool
+	once    sync.Once
+}
+
+// Test seams.
+var (
+	findFFmpeg = func(ctx context.Context, preferred string) (string, bool) {
+		ffmpeg, err := utils.ResolveFFmpegPath(preferred)
+		if err != nil || utils.CheckFFmpegContext(ctx, ffmpeg) != nil {
+			return "", false
+		}
+		return ffmpeg, true
+	}
+	probe       = utils.GetMediaStreamsContext
+	probeReader = utils.GetMediaStreamsReaderContext
+	startHLS    = func(ctx context.Context, input any, opts *utils.TranscodeOptions, d utils.AirPlayDecision, dir string) (Job, error) {
+		j, err := utils.StartAirPlayHLS(ctx, input, opts, d, dir)
+		if err != nil {
+			return nil, err
+		}
+		return j, nil
+	}
+	startLiveHLS = func(ctx context.Context, ffmpeg string, src utils.RemoteAudio, dir string) (Job, error) {
+		j, err := utils.StartAirPlayLiveAudioHLS(ctx, ffmpeg, src, dir)
+		if err != nil {
+			return nil, err
+		}
+		return j, nil
+	}
+	renderStill      = utils.RenderStillVideo
+	transcodeAudio   = utils.TranscodeAudioFile
+	extractSub       = utils.ExtractSubContext
+	extractSubReader = utils.ExtractSubReaderContext
+	burnSubtitle     = utils.EmbeddedSubtitleForBurnContext
+)
+
+type builder struct {
+	ctx    context.Context
+	req    Request
+	p      *Prepared
+	ffmpeg string
+	have   bool
+	remote bool
+	kind   string
+	opts   *utils.TranscodeOptions
+	// stdinTaken: a started job owns Stdin.
+	stdinTaken bool
+}
+
+// Prepare probes, decides and produces req. ctx bounds startup only: an HLS
+// job keeps running until Cleanup. On error everything is cleaned up.
+func Prepare(ctx context.Context, req Request) (*Prepared, error) {
+	if req.Media == "" && req.Open == nil && req.Stdin == nil {
+		return nil, fmt.Errorf("Prepare: %w", ErrNoMedia)
+	}
+	p := &Prepared{SubtitleTrack: -1, open: req.Open, workRoot: req.WorkDir}
+	b := &builder{ctx: ctx, req: req, p: p}
+	b.remote = req.Open == nil && req.Stdin == nil && (req.External || isHTTPURL(req.Media))
+	b.ffmpeg, b.have = findFFmpeg(ctx, req.FFmpegPath)
+	b.kind = mediaKind(req, b.remote)
+	b.opts = &utils.TranscodeOptions{
+		FFmpegPath:   b.ffmpeg,
+		SubtitleSize: req.SubtitleSize,
+		LogOutput:    req.LogOutput,
+	}
+	err := ctx.Err()
+	if err == nil {
+		err = b.run()
+	}
+	if err != nil {
+		if req.Stdin != nil && !b.stdinTaken {
+			_ = req.Stdin.Close()
+		}
+		p.Cleanup()
+		return nil, fmt.Errorf("Prepare: %w", err)
+	}
+	return p, nil
+}
+
+func (b *builder) run() error {
+	switch {
+	case b.req.Stdin != nil:
+		return b.stdin()
+	case b.remote:
+		done, err := b.external()
+		if done || err != nil {
+			return err
+		}
+	}
+	return b.local()
+}
+
+// external applies ExternalURLPolicy; done=false continues with probing.
+func (b *builder) external() (bool, error) {
+	req := b.req
+	pol := ExternalURLPolicy(req.Media, req.MediaType, req.Live, b.have)
+	switch {
+	case b.kind == string(mediamodel.MediaKindImage):
+		return false, nil
+	case pol.Form == FormLiveHLS:
+		return true, b.liveHLS(pol)
+	case pol.Probe, req.ForceTranscode && pol.Transcodable:
+		return false, nil
+	case wantsTracks(req) && pol.Transcodable:
+		// Only HLS shows subtitles or another audio track: probe and remux.
+		return false, nil
+	}
+	b.directURL(pol)
+	if wantsSubtitles(req) {
+		b.p.Reason += " (" + subtitleDropNote(pol, b.have) + ")"
+	}
+	return true, nil
+}
+
+// wantsSubtitles reports a user-chosen subtitle.
+func wantsSubtitles(req Request) bool {
+	return req.SubtitlePath != "" || req.EmbeddedSubtitle >= 0
+}
+
+// wantsTracks reports choices direct play would drop.
+func wantsTracks(req Request) bool {
+	return wantsSubtitles(req) || req.AudioTrack > 0
+}
+
+func subtitleDropNote(pol URLPolicy, haveFFmpeg bool) string {
+	if !haveFFmpeg && !pol.Live && pol.PlayType != airplay.MediaTypeStreaming {
+		return "subtitles need FFmpeg"
+	}
+	return "subtitles unsupported for this stream"
+}
+
+func (b *builder) directURL(pol URLPolicy) {
+	p := b.p
+	p.Decision = utils.AirPlayDecision{Mode: utils.AirPlayDirect, Reason: pol.Reason}
+	p.Form = FormDirectURL
+	p.URL = b.req.Media
+	p.MediaType = b.req.MediaType
+	p.PlayType = pol.PlayType
+	p.Live = pol.Live
+	p.Seekable = pol.Seekable
+	p.TranscodeFallback = pol.Transcodable && !b.req.ForceTranscode
+	p.Reason = pol.Reason
+	if pol.Seekable {
+		p.Start = seconds(b.req.SeekSeconds)
+	}
+}
+
+func (b *builder) liveHLS(pol URLPolicy) error {
+	p := b.p
+	dir, err := p.workDir()
+	if err != nil {
+		return err
+	}
+	job, err := startLiveHLS(b.ctx, b.ffmpeg, utils.RemoteAudio{URL: b.req.Media, OnTitle: b.req.OnTitle}, filepath.Join(dir, "hls"))
+	if err != nil {
+		return err
+	}
+	p.Job = job
+	if err := job.Ready(b.ctx); err != nil {
+		return err
+	}
+	p.Decision = utils.AirPlayDecision{Mode: utils.AirPlayTranscode, AudioCodec: "aac", Reason: pol.Reason}
+	p.Form = FormLiveHLS
+	p.MediaType = hlsMIME
+	p.PlayType = airplay.MediaTypeStreaming
+	p.Live = true
+	p.Reason = pol.Reason
+	return nil
+}
+
+// stdin transcodes an unseekable stream; it cannot be probed or seeked.
+func (b *builder) stdin() error {
+	if !b.have {
+		return ErrFFmpegRequired
+	}
+	in := utils.AirPlayDecisionInput{Ext: path.Ext(b.req.Media), Kind: string(mediamodel.MediaKindVideo), ForceTranscode: true}
+	if b.req.SubtitlePath != "" {
+		b.opts.SubsPath = b.req.SubtitlePath
+		in.Subtitle, in.Burn = utils.AirPlaySubtitleText, b.req.BurnSubtitles
+	}
+	d := utils.AirPlayDecide(in)
+	b.p.Live = true
+	return b.startHLS(d, b.req.Stdin)
+}
+
+// local runs the decision table on a local, torrent, reader or probed
+// remote source.
+func (b *builder) local() error {
+	req, p := b.req, b.p
+	p.ext = strings.ToLower(path.Ext(req.Media))
+	if b.remote {
+		p.ext = urlExt(req.Media)
+	}
+	streams, err := b.probe()
+	if err != nil {
+		return err
+	}
+	if b.remote && streams == nil && b.kind != string(mediamodel.MediaKindImage) {
+		// FFmpeg cannot read it either: let the receiver try.
+		b.directURL(ExternalURLPolicy(req.Media, req.MediaType, req.Live, false))
+		if wantsSubtitles(req) {
+			p.Reason += " (subtitles unavailable)"
+		}
+		return nil
+	}
+
+	in := utils.AirPlayDecisionInput{
+		Streams:        streams,
+		Ext:            p.ext,
+		Kind:           b.kind,
+		AudioTrack:     audioOverride(streams, req.AudioTrack),
+		ForceTranscode: req.ForceTranscode,
+	}
+	note, err := b.subtitles(streams, &in)
+	if err != nil {
+		return err
+	}
+	d := utils.AirPlayDecide(in)
+	if d.NeedsFFmpeg() && !b.have {
+		if d.Mode == utils.AirPlayStill {
+			return ErrImageNeedsFFmpeg
+		}
+		return ErrFFmpegRequired
+	}
+	p.Decision = d
+	p.Reason = d.Reason
+	if note != "" {
+		p.Reason += " (" + note + ")"
+	}
+	if streams != nil {
+		p.Duration = streams.Duration
+	}
+	p.TranscodeFallback = b.have && !req.ForceTranscode &&
+		(d.Mode == utils.AirPlayDirect || d.Mode == utils.AirPlayRemux)
+
+	switch d.Mode {
+	case utils.AirPlayDirect:
+		b.direct()
+		return nil
+	case utils.AirPlayRemux, utils.AirPlayTranscode:
+		b.opts.SeekSeconds = max(req.SeekSeconds, 0)
+		b.opts.AudioTrack = in.AudioTrack
+		input, err := b.input()
+		if err != nil {
+			return err
+		}
+		return b.startHLS(d, input)
+	case utils.AirPlayAudioFile:
+		return b.generate("audio.m4a", "audio/mp4", func(input any, out string) error {
+			return transcodeAudio(b.ctx, b.ffmpeg, input, d.AudioTrack, out)
+		})
+	case utils.AirPlayStill:
+		dur := max(req.ImageDuration+stillTail, stillMinDuration)
+		if err := b.generate("still.mp4", "video/mp4", func(input any, out string) error {
+			return renderStill(b.ctx, b.ffmpeg, input, dur, out)
+		}); err != nil {
+			return err
+		}
+		p.Image = true
+		p.Seekable = false
+		p.Start = 0
+		p.Duration = dur.Seconds()
+		p.TranscodeFallback = false
+		return nil
+	default:
+		return fmt.Errorf("unexpected AirPlay mode %s", d.Mode)
+	}
+}
+
+// probe returns nil streams when FFmpeg is missing or the probe failed.
+func (b *builder) probe() (*utils.MediaStreams, error) {
+	if !b.have {
+		return nil, nil
+	}
+	var streams *utils.MediaStreams
+	var err error
+	switch {
+	case b.req.Open != nil:
+		var r io.ReadSeekCloser
+		if r, err = b.req.Open(); err != nil {
+			return nil, fmt.Errorf("open media: %w", err)
+		}
+		streams, err = probeReader(b.ctx, b.ffmpeg, r)
+		_ = r.Close()
+	default:
+		streams, err = probe(b.ctx, b.ffmpeg, b.req.Media)
+	}
+	if ctxErr := b.ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if err != nil {
+		b.opts.Log().WarnContext(b.ctx, "airplay media probe failed", "function", "Prepare", "error", err)
+		return nil, nil
+	}
+	return streams, nil
+}
+
+// subtitles fills the subtitle need of in. note explains a dropped subtitle.
+func (b *builder) subtitles(s *utils.MediaStreams, in *utils.AirPlayDecisionInput) (note string, err error) {
+	req := b.req
+	switch {
+	case req.SubtitlePath == "" && req.EmbeddedSubtitle < 0 && req.TorrentSource == nil:
+		return "", nil
+	case !b.have:
+		if req.SubtitlePath != "" || req.EmbeddedSubtitle >= 0 {
+			return "subtitles need FFmpeg", nil
+		}
+		return "", nil
+	}
+	in.Burn = req.BurnSubtitles
+	switch {
+	case req.SubtitlePath != "":
+		b.opts.SubsPath = req.SubtitlePath
+		in.Subtitle = utils.AirPlaySubtitleText
+	case req.EmbeddedSubtitle >= 0:
+		return b.embeddedSubtitle(s, in)
+	case req.BurnSubtitles && hasTextSubtitle(s):
+		// Automatic torrent captions burn only: extracting would download
+		// it all, and burning unasked would turn a remux into a transcode.
+		b.opts.TorrentSource = req.TorrentSource
+		in.Subtitle, in.Burn = utils.AirPlaySubtitleText, true
+	}
+	return "", nil
+}
+
+func (b *builder) embeddedSubtitle(s *utils.MediaStreams, in *utils.AirPlayDecisionInput) (string, error) {
+	req := b.req
+	n := req.EmbeddedSubtitle
+	if s != nil && n >= len(s.Subtitles) {
+		return "subtitle track not found", nil
+	}
+	bitmap := s != nil && s.Subtitles[n].Bitmap
+	if req.Open != nil {
+		if bitmap {
+			return "image-based subtitles unsupported here", nil
+		}
+		return b.extractReaderSubtitle(n, in)
+	}
+	_, torrent := mediasource.Lookup(req.Media)
+	if torrent || bitmap || req.BurnSubtitles {
+		// Burning renders from the container: no extraction, typesetting kept.
+		ok, err := b.burnEmbedded(n, in)
+		switch {
+		case err != nil || ok:
+			return "", err
+		case torrent || bitmap:
+			return "subtitle track unavailable", nil
+		}
+	}
+	subs, err := extractSub(b.ctx, b.ffmpeg, n, req.Media)
+	switch {
+	case b.ctx.Err() != nil:
+		if subs != "" {
+			_ = os.Remove(subs)
+		}
+		return "", b.ctx.Err()
+	case errors.Is(err, utils.ErrBitmapSubtitles):
+		ok, err := b.burnEmbedded(n, in)
+		if err != nil || ok {
+			return "", err
+		}
+		return "subtitle track unavailable", nil
+	case err != nil:
+		b.opts.Log().WarnContext(b.ctx, "airplay subtitle extraction failed", "function", "Prepare", "track", n, "error", err)
+		return "subtitles unavailable", nil
+	}
+	b.p.addTemp(subs)
+	b.opts.SubsPath = subs
+	in.Subtitle = utils.AirPlaySubtitleText
+	return "", nil
+}
+
+// burnEmbedded selects track n for burn-in; ok=false when it cannot be.
+func (b *builder) burnEmbedded(n int, in *utils.AirPlayDecisionInput) (bool, error) {
+	es, err := burnSubtitle(b.ctx, b.ffmpeg, mediasource.Input(b.req.Media), n)
+	if ctxErr := b.ctx.Err(); ctxErr != nil {
+		return false, ctxErr
+	}
+	if err != nil || es == nil {
+		b.opts.Log().WarnContext(b.ctx, "airplay subtitle burn-in unavailable", "function", "Prepare", "track", n, "error", err)
+		return false, nil
+	}
+	b.opts.EmbeddedSubtitle = es
+	in.Subtitle, in.Burn = utils.AirPlaySubtitleText, true
+	if es.Bitmap {
+		in.Subtitle = utils.AirPlaySubtitleBitmap
+	}
+	return true, nil
+}
+
+func (b *builder) extractReaderSubtitle(n int, in *utils.AirPlayDecisionInput) (string, error) {
+	dir, err := b.p.workDir()
+	if err != nil {
+		return "", err
+	}
+	r, err := b.req.Open()
+	if err != nil {
+		return "", fmt.Errorf("open media: %w", err)
+	}
+	defer r.Close()
+	subs := filepath.Join(dir, "embedded.srt")
+	f, err := os.Create(subs)
+	if err != nil {
+		return "", fmt.Errorf("create subtitle file: %w", err)
+	}
+	err = extractSubReader(b.ctx, b.ffmpeg, n, r, f)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	switch {
+	case b.ctx.Err() != nil:
+		return "", b.ctx.Err()
+	case err != nil:
+		b.opts.Log().WarnContext(b.ctx, "airplay subtitle extraction failed", "function", "Prepare", "track", n, "error", err)
+		return "subtitles unavailable", nil
+	}
+	b.opts.SubsPath = subs
+	in.Subtitle = utils.AirPlaySubtitleText
+	return "", nil
+}
+
+func (b *builder) direct() {
+	req, p := b.req, b.p
+	p.PlayType = airplay.MediaTypeFile
+	p.Start = seconds(req.SeekSeconds)
+	p.Seekable = true
+	if b.remote {
+		p.Form = FormDirectURL
+		p.URL = req.Media
+		p.MediaType = req.MediaType
+		return
+	}
+	p.Form = FormDirectFile
+	if req.Open == nil {
+		p.Path = req.Media
+	}
+	p.MediaType = directMIME(p.ext, req.MediaType)
+}
+
+// input is the producer input: a fresh reader for Open, else Media.
+func (b *builder) input() (any, error) {
+	if b.req.Open == nil {
+		return b.req.Media, nil
+	}
+	r, err := b.req.Open()
+	if err != nil {
+		return nil, fmt.Errorf("open media: %w", err)
+	}
+	return r, nil
+}
+
+// startHLS runs d into the work dir and waits for the first segment. A
+// started job owns an io.Closer input.
+func (b *builder) startHLS(d utils.AirPlayDecision, input any) error {
+	p := b.p
+	closeInput := func() {
+		if c, ok := input.(io.Closer); ok {
+			_ = c.Close()
+		}
+	}
+	dir, err := p.workDir()
+	if err != nil {
+		closeInput()
+		return err
+	}
+	job, err := startHLS(b.ctx, input, b.opts, d, filepath.Join(dir, "hls"))
+	if err != nil {
+		closeInput()
+		return err
+	}
+	b.stdinTaken = true
+	p.Job = job
+	if err := job.Ready(b.ctx); err != nil {
+		return err
+	}
+	p.Decision = d
+	p.Reason = nonEmpty(p.Reason, d.Reason)
+	p.Form = FormHLS
+	p.MediaType = hlsMIME
+	p.PlayType = airplay.MediaTypeFile
+	p.Offset = job.Origin()
+	if skip := float64(b.opts.SeekSeconds) - p.Offset; skip > 0 && !p.Live {
+		// A copy starts at the keyframe before the seek: start the receiver
+		// at the target inside the first segment instead of replaying a GOP.
+		p.Start = time.Duration(skip * float64(time.Second))
+	}
+	p.Seekable = !p.Live
+	if job.Subtitles() {
+		p.SubtitleTrack = 0
+	}
+	return nil
+}
+
+// generate writes a finite output (still video, AAC audio) and serves it.
+func (b *builder) generate(name, mimeType string, produce func(input any, out string) error) error {
+	p := b.p
+	dir, err := p.workDir()
+	if err != nil {
+		return err
+	}
+	input, err := b.input()
+	if err != nil {
+		return err
+	}
+	if c, ok := input.(io.Closer); ok {
+		defer c.Close()
+	}
+	out := filepath.Join(dir, name)
+	if err := produce(input, out); err != nil {
+		return err
+	}
+	p.Form = FormFile
+	p.Path = out
+	p.open = nil
+	p.ext = filepath.Ext(name)
+	p.MediaType = mimeType
+	p.PlayType = airplay.MediaTypeFile
+	p.Start = seconds(b.req.SeekSeconds)
+	p.Seekable = true
+	return nil
+}
+
+// workDir creates the per-item output dir on first use.
+func (p *Prepared) workDir() (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.dir != "" {
+		return p.dir, nil
+	}
+	root := p.workRoot
+	if root == "" {
+		root = DefaultWorkRoot()
+	}
+	dir, lock, err := newWorkDir(root)
+	if err != nil {
+		return "", fmt.Errorf("work dir: %w", err)
+	}
+	p.dir, p.lock = dir, lock
+	return dir, nil
+}
+
+func (p *Prepared) addTemp(path string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.temps = append(p.temps, path)
+}
+
+// Cleanup unregisters the media, stops the HLS job and removes generated
+// files. Idempotent and safe for concurrent use.
+func (p *Prepared) Cleanup() {
+	p.once.Do(func() {
+		p.mu.Lock()
+		p.cleaned = true
+		srv, route, hls := p.srv, p.route, p.hls
+		p.srv, p.route = nil, ""
+		temps, dir, lock := p.temps, p.dir, p.lock
+		p.mu.Unlock()
+		// Routes first: in-flight reads must release files before removal.
+		unregister(srv, route, hls)
+		if p.Job != nil {
+			_ = p.Job.Close()
+		}
+		for _, t := range temps {
+			_ = os.Remove(t)
+		}
+		if lock != nil {
+			// Before removal: Windows cannot remove an open file.
+			_ = lock.Close()
+		}
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
+	})
+}
+
+func mediaKind(req Request, remote bool) string {
+	if req.Kind != "" {
+		return req.Kind
+	}
+	mediaType := strings.ToLower(req.MediaType)
+	switch {
+	case strings.HasPrefix(mediaType, "image/"):
+		return string(mediamodel.MediaKindImage)
+	case strings.HasPrefix(mediaType, "audio/"):
+		return string(mediamodel.MediaKindAudio)
+	case strings.HasPrefix(mediaType, "video/"):
+		return string(mediamodel.MediaKindVideo)
+	}
+	ext := path.Ext(req.Media)
+	if remote {
+		ext = urlExt(req.Media)
+	}
+	return string(mediamodel.KindForPath("x" + ext))
+}
+
+// audioOverride drops an override naming the stream that plays anyway, so
+// choosing the default track keeps direct play.
+func audioOverride(s *utils.MediaStreams, track int) int {
+	if track <= 0 {
+		return 0
+	}
+	if s == nil {
+		return track
+	}
+	if track > len(s.Audio) {
+		return 0
+	}
+	def := 1
+	for i, a := range s.Audio {
+		if a.Default {
+			def = i + 1
+			break
+		}
+	}
+	if track == def {
+		return 0
+	}
+	return track
+}
+
+func hasTextSubtitle(s *utils.MediaStreams) bool {
+	if s == nil {
+		return false
+	}
+	for _, sub := range s.Subtitles {
+		if !sub.Bitmap {
+			return true
+		}
+	}
+	return false
+}
+
+// directMIME is the Content-Type of a directly served file. AVPlayer picks
+// its parser from it, so the extension wins over sniffed types.
+func directMIME(ext, fallback string) string {
+	switch strings.ToLower(ext) {
+	case ".mp4":
+		return "video/mp4"
+	case ".m4v":
+		return "video/x-m4v"
+	case ".mov":
+		return "video/quicktime"
+	case ".m4a", ".m4b":
+		return "audio/mp4"
+	case ".mp3":
+		return "audio/mpeg"
+	case ".aac":
+		return "audio/aac"
+	case ".flac":
+		return "audio/flac"
+	case ".wav":
+		return "audio/wav"
+	case ".aif", ".aiff":
+		return "audio/aiff"
+	case ".caf":
+		return "audio/x-caf"
+	default:
+		return fallback
+	}
+}
+
+func seconds(s int) time.Duration {
+	return time.Duration(max(s, 0)) * time.Second
+}
+
+func nonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}

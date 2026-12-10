@@ -301,9 +301,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		defer s.refreshPlaybackReadiness()
 		defer list.Refresh()
 
-		// Discovery reorders rows and reselects the same device; keep its state.
-		if data[id].addr == s.selectedDevice.addr && data[id].deviceType == s.selectedDeviceType &&
-			(s.selectedDeviceType == devices.DeviceTypeChromecast || s.controlURL != "" || s.connectingDevice != "") {
+		if s.keepsDeviceSelection(data[id]) {
 			return
 		}
 		s.selectedDevice = data[id]
@@ -318,6 +316,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 			s.chromecastClient.Close(false)
 			s.chromecastClient = nil
 		}
+		s.closeIdleAirPlayClient(currentState)
 
 		switch data[id].deviceType {
 		case devices.DeviceTypeDLNA:
@@ -349,13 +348,14 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 					s.refreshPlaybackReadiness()
 				})
 			}()
-		case devices.DeviceTypeChromecast:
-			// Clear DLNA-specific state when selecting Chromecast
+		case devices.DeviceTypeChromecast, devices.DeviceTypeAirPlay:
+			// Clear DLNA-specific state; these connect when casting starts.
 			s.connectingDevice = ""
 			s.controlURL = ""
 			s.eventlURL = ""
 			s.renderingControlURL = ""
 			s.connectionManagerURL = ""
+			checkAirPlayCompatibility(s, airplayCompatMediaKey(s))
 		}
 	}
 
@@ -447,6 +447,38 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 	return content
 }
 
+// keepsDeviceSelection reports a reselection of the selected device, which
+// discovery causes when it reorders rows: it must keep the device's state
+// (a pending AirPlay connect included). Tapping a DLNA row whose lookup
+// failed retries it. Called on the UI thread.
+func (s *FyneScreen) keepsDeviceSelection(device devType) bool {
+	if device.addr != s.selectedDevice.addr || device.deviceType != s.selectedDeviceType {
+		return false
+	}
+	return device.deviceType != devices.DeviceTypeDLNA || s.controlURL != "" || s.connectingDevice != ""
+}
+
+// closeIdleAirPlayClient closes the AirPlay connection kept between casts
+// when no cast uses it, so the receiver is not held while another device is
+// chosen. A cast playing or starting on its receiver keeps it.
+func (s *FyneScreen) closeIdleAirPlayClient(state string) {
+	if !s.shouldCloseAirPlayClientOnSelectionChange(state) {
+		return
+	}
+	active := s.getActiveDevice()
+	s.airplayMu.Lock()
+	client := s.airplayClient
+	if client == nil || airplayClientOwnsDevice(client, active) {
+		s.airplayMu.Unlock()
+		return
+	}
+	s.airplayClient = nil
+	s.airplayVolumeUnsupported = false
+	s.airplayMu.Unlock()
+	// Close waits for running calls; keep it off the UI thread.
+	go func() { _ = client.Close() }()
+}
+
 func refreshDevList(s *FyneScreen, data *[]devType, discoveryStatus, noDevicesHint *widget.Label, rescan <-chan struct{}) {
 	refreshDevices := time.NewTicker(5 * time.Second)
 	defer refreshDevices.Stop()
@@ -463,12 +495,14 @@ func refreshDevList(s *FyneScreen, data *[]devType, discoveryStatus, noDevicesHi
 
 		var oldDevices []devType
 		var selectedAddr string
-		var selectedDeviceAddr string
+		var selectedDeviceAddr, selectedType, activeAddr string
 		fyne.DoAndWait(func() {
 			oldDevices = append([]devType(nil), (*data)...)
 			selectedDeviceAddr = s.selectedDevice.addr
+			selectedType = s.selectedDeviceType
+			activeAddr = s.getActiveDevice().addr
 			selectedAddr = s.controlURL
-			if s.selectedDeviceType == devices.DeviceTypeChromecast {
+			if s.selectedDeviceType != devices.DeviceTypeDLNA {
 				selectedAddr = selectedDeviceAddr
 			}
 		})
@@ -491,13 +525,8 @@ func refreshDevList(s *FyneScreen, data *[]devType, discoveryStatus, noDevicesHi
 			}
 		}
 
-		clearSelection := false
-		if selectedAddr != "" && !includes {
-			u, _ := url.Parse(selectedAddr)
-			if !utils.HostPortIsAlive(u.Host) {
-				clearSelection = true
-			}
-		}
+		clearSelection := selectedAddr != "" && !includes &&
+			selectedDeviceGone(selectedAddr, selectedType, activeAddr)
 
 		fyne.DoAndWait(func() {
 			datanew = slices.DeleteFunc(datanew, devType.hiddenByDiscoveryPolicy)

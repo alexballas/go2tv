@@ -1,0 +1,448 @@
+package utils
+
+import (
+	"slices"
+	"strings"
+)
+
+// AirPlayMode is how a local media item reaches an AirPlay receiver.
+type AirPlayMode int
+
+const (
+	// AirPlayDirect serves the source as-is with Range.
+	AirPlayDirect AirPlayMode = iota
+	// AirPlayRemux copies video into fMP4 HLS; audio may be re-encoded.
+	AirPlayRemux
+	// AirPlayTranscode re-encodes video into fMP4 HLS.
+	AirPlayTranscode
+	// AirPlayAudioFile encodes audio to an AAC .m4a served with Range.
+	AirPlayAudioFile
+	// AirPlayStill renders an image to a short H.264 MP4.
+	AirPlayStill
+)
+
+func (m AirPlayMode) String() string {
+	switch m {
+	case AirPlayDirect:
+		return "direct"
+	case AirPlayRemux:
+		return "remux"
+	case AirPlayTranscode:
+		return "transcode"
+	case AirPlayAudioFile:
+		return "audiofile"
+	case AirPlayStill:
+		return "still"
+	default:
+		return "unknown"
+	}
+}
+
+// AirPlaySubtitleNeed is the subtitle the user wants shown.
+type AirPlaySubtitleNeed int
+
+const (
+	AirPlaySubtitleNone AirPlaySubtitleNeed = iota
+	// AirPlaySubtitleText is an external srt/vtt/ass or embedded text track.
+	AirPlaySubtitleText
+	// AirPlaySubtitleBitmap is PGS/DVD/DVB; it can only be burned in.
+	AirPlaySubtitleBitmap
+)
+
+// AirPlayDecisionInput describes a local media item. Streams is nil when the
+// probe failed or ffprobe is missing.
+type AirPlayDecisionInput struct {
+	Streams *MediaStreams
+	// Ext is the file extension, with or without the dot.
+	Ext string
+	// Kind is a mediamodel.MediaKind ("video", "audio", "image"); empty infers.
+	Kind string
+	// AudioTrack is the one-based non-default track override, 0 = default.
+	AudioTrack     int
+	Subtitle       AirPlaySubtitleNeed
+	Burn           bool
+	ForceTranscode bool
+}
+
+// AirPlayDecision tells the producer what to build.
+type AirPlayDecision struct {
+	Mode AirPlayMode
+	// VideoCopy keeps the source video bitstream.
+	VideoCopy bool
+	// VideoTag is the output fourcc (-tag:v): avc1, hvc1 or dvh1.
+	VideoTag  string
+	AudioCopy bool
+	// AudioCodec is the output audio codec; empty without audio.
+	AudioCodec string
+	// AudioChannels is the output channel count; 0 keeps the source layout.
+	AudioChannels int
+	// AudioTrack is the one-based track to map (FFmpeg 0:a:N-1), 0 = FFmpeg's
+	// choice. HLS decisions name the checked track even when it is the
+	// default, so FFmpeg cannot pick another (e.g. DTS 5.1) stream.
+	AudioTrack int
+	// Burn renders the subtitle into the video (Mode is AirPlayTranscode).
+	Burn bool
+	// Deinterlace: the transcoded source is interlaced.
+	Deinterlace bool
+	// WebVTT adds an HLS WebVTT rendition; select it with SelectSubtitle(0).
+	WebVTT bool
+	// Reason is a short user-facing explanation.
+	Reason string
+}
+
+// NeedsFFmpeg reports whether the decision needs FFmpeg to produce output.
+func (d AirPlayDecision) NeedsFFmpeg() bool { return d.Mode != AirPlayDirect }
+
+const (
+	airPlayMaxWidth    = 4096
+	airPlayMaxHeight   = 2160
+	airPlayMaxFPS      = 60.5
+	airPlayMaxH264Lvl  = 51
+	airPlayMaxChannels = 8
+	// E-AC-3 640k carries at most 5.1.
+	airPlayEAC3Channels = 6
+)
+
+// Extensions AirPlay receivers play as-is when probing is impossible.
+var airPlayBlindDirectExts = []string{"mp4", "m4v", "mov", "m4a", "mp3", "wav", "flac", "aac"}
+
+// AirPlayDecide picks how to cast a local media item (design decision table
+// rows 0 and 4-15; remote URLs are decided by the caller).
+func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
+	ext := strings.ToLower(strings.TrimPrefix(in.Ext, "."))
+	s := in.Streams
+	kind := in.Kind
+	if kind == "" {
+		kind = inferAirPlayKind(ext, s)
+	}
+
+	if kind == "image" {
+		return AirPlayDecision{Mode: AirPlayStill, VideoTag: "avc1", Reason: "Image: rendering a still video"}
+	}
+	hasAudio := s != nil && len(s.Audio) > 0
+	if (kind == "audio" && (s == nil || hasAudio)) || (s != nil && s.Video == nil && hasAudio) {
+		return decideAirPlayAudio(in, ext)
+	}
+
+	audio, audioNum := airPlayAudioStream(s, in.AudioTrack)
+	if s == nil {
+		audioNum = max(in.AudioTrack, 0)
+	}
+	burn := in.Subtitle == AirPlaySubtitleBitmap || (in.Burn && in.Subtitle != AirPlaySubtitleNone)
+	webVTT := in.Subtitle == AirPlaySubtitleText && !burn
+
+	// Row 0: user toggle or subtitles that only burn-in can show.
+	if in.ForceTranscode || burn {
+		reason := "Transcoding requested"
+		switch {
+		case in.Subtitle == AirPlaySubtitleBitmap:
+			reason = "Image-based subtitles: transcoding to burn them in"
+		case burn:
+			reason = "Burning in subtitles: transcoding"
+		}
+		return airPlayTranscode(s, audio, audioNum, in.ForceTranscode, burn, webVTT, reason)
+	}
+
+	// Row 15: probe failed or ffprobe missing.
+	if s == nil || s.Video == nil {
+		if slices.Contains(airPlayBlindDirectExts, ext) {
+			return AirPlayDecision{Mode: AirPlayDirect, Reason: "Media not probed: playing directly"}
+		}
+		return airPlayTranscode(s, audio, audioNum, true, false, webVTT, "Unknown media format: transcoding")
+	}
+
+	v := s.Video
+	tag, videoOK, why := airPlayVideoTarget(v)
+	if !videoOK {
+		return airPlayTranscode(s, audio, audioNum, false, false, webVTT, why+": transcoding")
+	}
+
+	mp4 := airPlayMP4Container(ext, s.FormatNames)
+	directTag := v.Tag == tag || (tag == "hvc1" && v.Tag == "dvh1")
+	directAudio := in.AudioTrack <= 0 && (audio == nil || airPlayDirectAudio(audio, ext == "mov"))
+	if mp4 && directTag && directAudio && in.Subtitle == AirPlaySubtitleNone {
+		d := AirPlayDecision{Mode: AirPlayDirect, VideoCopy: true, VideoTag: v.Tag, Reason: "Compatible: playing directly"}
+		if audio != nil {
+			d.AudioCopy, d.AudioCodec, d.AudioChannels = true, audio.Codec, audio.Channels
+		}
+		return d
+	}
+
+	// Rows 8-13: video copies into fMP4 HLS.
+	d := AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, VideoTag: tag, WebVTT: webVTT}
+	setAirPlayAudio(&d, s, audio, audioNum, false)
+	switch {
+	case webVTT:
+		d.Reason = "Subtitles: remuxing to HLS with WebVTT"
+	case !mp4:
+		d.Reason = airPlayContainerLabel(ext, s.FormatNames) + " container: remuxing to HLS"
+	case !directTag:
+		d.Reason = codecLabel(v.Codec) + " " + airPlayTagLabel(v.Tag) + " tag: remuxing as " + tag
+	case in.AudioTrack > 0:
+		d.Reason = "Selected audio track: remuxing to HLS"
+	default:
+		d.Reason = audioCodecName(audio.Codec) + " audio: converting to " + audioCodecName(d.AudioCodec)
+	}
+	return d
+}
+
+func inferAirPlayKind(ext string, s *MediaStreams) string {
+	switch {
+	case slices.Contains([]string{"jpg", "jpeg", "png", "gif", "webp", "bmp"}, ext):
+		return "image"
+	case s != nil && s.Video == nil && len(s.Audio) > 0:
+		return "audio"
+	case s == nil && slices.Contains([]string{"mp3", "m4a", "aac", "wav", "flac", "aiff", "aif", "caf", "ogg", "opus", "wma", "ape", "dsf", "mka"}, ext):
+		return "audio"
+	default:
+		return "video"
+	}
+}
+
+// decideAirPlayAudio covers audio files (rows 5-6).
+func decideAirPlayAudio(in AirPlayDecisionInput, ext string) AirPlayDecision {
+	toAAC := AirPlayDecision{Mode: AirPlayAudioFile, AudioCodec: "aac", AudioTrack: in.AudioTrack}
+	if in.Streams == nil {
+		if slices.Contains([]string{"mp3", "m4a", "aac", "wav", "flac", "aiff", "aif", "caf"}, ext) {
+			return AirPlayDecision{Mode: AirPlayDirect, Reason: "Media not probed: playing directly"}
+		}
+		toAAC.Reason = "Unknown audio format: converting to AAC"
+		return toAAC
+	}
+	audio, _ := airPlayAudioStream(in.Streams, in.AudioTrack)
+	switch {
+	case in.ForceTranscode:
+		toAAC.Reason = "Transcoding requested: converting to AAC"
+		return toAAC
+	case in.AudioTrack > 0:
+		toAAC.Reason = "Selected audio track: converting to AAC"
+		return toAAC
+	}
+	if audio.Channels <= airPlayMaxChannels && airPlayAudioFileCodecOK(ext, audio.Codec) {
+		return AirPlayDecision{
+			Mode:          AirPlayDirect,
+			AudioCopy:     true,
+			AudioCodec:    audio.Codec,
+			AudioChannels: audio.Channels,
+			Reason:        "Compatible: playing directly",
+		}
+	}
+	toAAC.Reason = audioCodecName(audio.Codec) + " audio: converting to AAC"
+	return toAAC
+}
+
+// airPlayAudioFileCodecOK lists the audio files the receiver opens natively.
+func airPlayAudioFileCodecOK(ext, codec string) bool {
+	pcm := strings.HasPrefix(codec, "pcm_")
+	switch ext {
+	case "mp3":
+		return codec == "mp3"
+	case "m4a", "m4b", "mp4":
+		return codec == "aac" || codec == "alac"
+	case "aac":
+		return codec == "aac"
+	case "flac":
+		return codec == "flac"
+	case "wav", "aiff", "aif":
+		return pcm
+	case "caf":
+		return pcm || codec == "aac" || codec == "alac"
+	default:
+		return false
+	}
+}
+
+// airPlayVideoTarget returns the output tag for a copyable stream, or
+// ok=false and a label of what forces a re-encode.
+func airPlayVideoTarget(v *VideoStream) (tag string, ok bool, why string) {
+	switch {
+	case v.DVProfile == 7 || v.DVProfile == 4:
+		return "", false, "Dolby Vision dual layer"
+	// Long/short side, so portrait phone 4K stays copyable.
+	case max(v.Width, v.Height) > airPlayMaxWidth || min(v.Width, v.Height) > airPlayMaxHeight:
+		return "", false, "Resolution above 4K"
+	case v.FPS > airPlayMaxFPS:
+		return "", false, "Frame rate above 60 fps"
+	case airPlayInterlaced(v.FieldOrder):
+		return "", false, "Interlaced video"
+	}
+
+	profile := strings.ToLower(v.Profile)
+	switch v.Codec {
+	case "h264":
+		switch {
+		case !slices.Contains([]string{"", "baseline", "constrained baseline", "main", "high"}, profile),
+			v.BitDepth > 8,
+			!slices.Contains([]string{"", "yuv420p", "yuvj420p"}, v.PixFmt):
+			return "", false, "H.264 " + h264ProfileLabel(v)
+		case v.Level > airPlayMaxH264Lvl:
+			return "", false, "H.264 level above 5.1"
+		}
+		return "avc1", true, ""
+	case "hevc":
+		if !slices.Contains([]string{"", "main", "main 10"}, profile) || v.BitDepth > 10 ||
+			!slices.Contains([]string{"", "yuv420p", "yuv420p10le"}, v.PixFmt) {
+			return "", false, "HEVC " + nonEmpty(v.Profile, v.PixFmt)
+		}
+		if v.DVProfile == 5 {
+			// No HDR10 base layer: the dvh1 tag is what makes it play.
+			return "dvh1", true, ""
+		}
+		return "hvc1", true, ""
+	default:
+		return "", false, codecLabel(v.Codec) + " video"
+	}
+}
+
+func airPlayInterlaced(fieldOrder string) bool {
+	switch fieldOrder {
+	case "", "progressive", "unknown":
+		return false
+	default:
+		return true
+	}
+}
+
+func h264ProfileLabel(v *VideoStream) string {
+	switch {
+	case v.BitDepth > 8 || strings.Contains(v.PixFmt, "10"):
+		return "10-bit"
+	case strings.HasPrefix(v.PixFmt, "yuv422"):
+		return "4:2:2"
+	case strings.HasPrefix(v.PixFmt, "yuv444"):
+		return "4:4:4"
+	}
+	return nonEmpty(v.Profile, v.PixFmt)
+}
+
+func nonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return "format"
+}
+
+// airPlayMP4Container reports an MP4/MOV the receiver can open directly: the
+// extension gives the HTTP MIME type, the probe guards misnamed files.
+func airPlayMP4Container(ext string, formats []string) bool {
+	if !slices.Contains([]string{"mp4", "m4v", "mov"}, ext) {
+		return false
+	}
+	return len(formats) == 0 || slices.Contains(formats, "mov") || slices.Contains(formats, "mp4")
+}
+
+// airPlayDirectAudio is audio AVPlayer decodes inside MP4/MOV.
+func airPlayDirectAudio(a *AudioStream, mov bool) bool {
+	if a.Channels > airPlayMaxChannels {
+		return false
+	}
+	switch a.Codec {
+	case "aac", "mp3", "ac3", "eac3", "alac", "flac":
+		return true
+	default:
+		return mov && strings.HasPrefix(a.Codec, "pcm_")
+	}
+}
+
+// airPlayHLSAudio is audio that may be copied into fMP4 HLS segments.
+func airPlayHLSAudio(a *AudioStream) bool {
+	if a.Channels > airPlayMaxChannels {
+		return false
+	}
+	switch a.Codec {
+	case "aac", "ac3", "eac3", "alac", "flac":
+		return true
+	default:
+		return false
+	}
+}
+
+// airPlayAudioStream returns the stream that will play and its one-based
+// number: the override, else the default-flagged, else the first stream.
+func airPlayAudioStream(s *MediaStreams, track int) (*AudioStream, int) {
+	if s == nil || len(s.Audio) == 0 {
+		return nil, 0
+	}
+	if track > 0 && track <= len(s.Audio) {
+		return &s.Audio[track-1], track
+	}
+	for i := range s.Audio {
+		if s.Audio[i].Default {
+			return &s.Audio[i], i + 1
+		}
+	}
+	return &s.Audio[0], 1
+}
+
+func airPlayTranscode(s *MediaStreams, audio *AudioStream, audioNum int, encodeAudio, burn, webVTT bool, reason string) AirPlayDecision {
+	d := AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", Burn: burn, WebVTT: webVTT, Reason: reason}
+	d.Deinterlace = s != nil && s.Video != nil && airPlayInterlaced(s.Video.FieldOrder)
+	setAirPlayAudio(&d, s, audio, audioNum, encodeAudio)
+	return d
+}
+
+// setAirPlayAudio copies HLS-safe audio, else picks AAC stereo or, for
+// surround sources, E-AC-3 5.1. Unknown streams (no probe) get AAC.
+func setAirPlayAudio(d *AirPlayDecision, s *MediaStreams, audio *AudioStream, audioNum int, encode bool) {
+	switch {
+	case s != nil && audio == nil:
+		return
+	case audio != nil && !encode && airPlayHLSAudio(audio):
+		d.AudioCopy, d.AudioCodec, d.AudioChannels = true, audio.Codec, audio.Channels
+	case audio != nil && audio.Channels > 2:
+		d.AudioCodec, d.AudioChannels = "eac3", min(audio.Channels, airPlayEAC3Channels)
+	default:
+		d.AudioCodec, d.AudioChannels = "aac", 2
+	}
+	d.AudioTrack = audioNum
+}
+
+func airPlayContainerLabel(ext string, formats []string) string {
+	switch {
+	case slices.Contains(formats, "matroska"):
+		if ext == "webm" {
+			return "WebM"
+		}
+		return "MKV"
+	case slices.Contains(formats, "mpegts"):
+		return "MPEG-TS"
+	case ext != "":
+		return strings.ToUpper(ext)
+	case len(formats) > 0:
+		return strings.ToUpper(formats[0])
+	default:
+		return "Unknown"
+	}
+}
+
+func airPlayTagLabel(tag string) string {
+	if tag == "" {
+		return "untagged"
+	}
+	return tag
+}
+
+func codecLabel(codec string) string {
+	switch codec {
+	case "h264":
+		return "H.264"
+	case "hevc":
+		return "HEVC"
+	case "mpeg4":
+		return "MPEG-4 Part 2"
+	case "mpeg2video":
+		return "MPEG-2"
+	case "mpeg1video":
+		return "MPEG-1"
+	case "vc1":
+		return "VC-1"
+	case "wmv1", "wmv2", "wmv3":
+		return "WMV"
+	case "":
+		return "Unknown"
+	default:
+		return strings.ToUpper(codec)
+	}
+}

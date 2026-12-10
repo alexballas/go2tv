@@ -1,0 +1,903 @@
+package airplaycast
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"go2tv.app/go2tv/v2/airplay"
+	"go2tv.app/go2tv/v2/internal/airplaycreds"
+)
+
+const testAddr = "192.168.1.20:7000"
+
+// fakeSession stands in for *airplay.Session.
+type fakeSession struct {
+	mu        sync.Mutex
+	st        airplay.Status
+	playErr   error
+	waitErr   error
+	waitBlock bool
+	volErr    error
+	plays     []airplay.PlayOptions
+	urls      []string
+	subs      []int
+	started   bool // WaitStarted returned nil
+	earlySub  bool // SelectSubtitle arrived before the item started
+	volumes   []float64
+	resumes   int
+	pauses    int
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func newFakeSession() *fakeSession {
+	return &fakeSession{
+		done: make(chan struct{}),
+		st:   airplay.Status{State: "playing", Rate: 1, Started: true},
+	}
+}
+
+func (f *fakeSession) Play(_ context.Context, rawURL string, po airplay.PlayOptions) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.urls = append(f.urls, rawURL)
+	f.plays = append(f.plays, po)
+	return f.playErr
+}
+
+func (f *fakeSession) WaitStarted(ctx context.Context) error {
+	f.mu.Lock()
+	block, err := f.waitBlock, f.waitErr
+	f.started = !block && err == nil
+	f.mu.Unlock()
+	if !block {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-f.done:
+		return airplay.ErrClosed
+	}
+}
+
+func (f *fakeSession) Pause(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pauses++
+	return nil
+}
+
+func (f *fakeSession) Resume(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resumes++
+	return nil
+}
+
+func (f *fakeSession) Seek(context.Context, time.Duration) error { return nil }
+
+func (f *fakeSession) SetVolume(_ context.Context, pct float64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.volumes = append(f.volumes, pct)
+	return f.volErr
+}
+
+func (f *fakeSession) Volume(context.Context) (float64, error) {
+	return 0, airplay.ErrVolumeUnsupported
+}
+
+func (f *fakeSession) SelectSubtitle(_ context.Context, id int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.subs = append(f.subs, id)
+	f.earlySub = f.earlySub || !f.started
+	return nil
+}
+
+func (f *fakeSession) PlaybackInfo(context.Context) (airplay.Status, error) {
+	select {
+	case <-f.done:
+		return f.Status(), airplay.ErrClosed
+	default:
+	}
+	return f.Status(), nil
+}
+
+func (f *fakeSession) Status() airplay.Status {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.st
+}
+
+func (f *fakeSession) setStatus(st airplay.Status) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.st = st
+}
+
+func (f *fakeSession) Info() airplay.ReceiverInfo { return airplay.ReceiverInfo{} }
+func (f *fakeSession) Done() <-chan struct{}      { return f.done }
+func (f *fakeSession) Err() error                 { return nil }
+
+func (f *fakeSession) Close() error {
+	f.closeOnce.Do(func() { close(f.done) })
+	return nil
+}
+
+func (f *fakeSession) closed() bool {
+	select {
+	case <-f.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// fakeDialer hands out sessions made by next, which gets the dial index.
+type fakeDialer struct {
+	mu       sync.Mutex
+	auths    []airplay.Auth
+	sessions []*fakeSession
+	next     func(n int) (*fakeSession, error)
+}
+
+func (d *fakeDialer) dial(_ context.Context, addr string, auth airplay.Auth, _ airplay.Options) (Session, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if addr != testAddr {
+		return nil, fmt.Errorf("dial %q: %w", addr, net.ErrClosed)
+	}
+	n := len(d.auths)
+	d.auths = append(d.auths, auth)
+	next := d.next
+	if next == nil {
+		next = func(int) (*fakeSession, error) { return newFakeSession(), nil }
+	}
+	s, err := next(n)
+	if err != nil {
+		return nil, err
+	}
+	d.sessions = append(d.sessions, s)
+	return s, nil
+}
+
+func (d *fakeDialer) count() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.auths)
+}
+
+func (d *fakeDialer) session(i int) *fakeSession {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.sessions[i]
+}
+
+type mapPrefs map[string]string
+
+func (m mapPrefs) String(k string) string { return m[k] }
+func (m mapPrefs) SetString(k, v string)  { m[k] = v }
+func newStore() *airplaycreds.PrefsStore  { return airplaycreds.NewPrefsStore(mapPrefs{}, "") }
+
+// noProbe fails the test on a probe: it would reach the network.
+func noProbe(t *testing.T) ProbeFunc {
+	return func(context.Context, string) (airplay.ReceiverInfo, error) {
+		t.Errorf("unexpected probe")
+		return airplay.ReceiverInfo{}, airplay.ErrInfoRestricted
+	}
+}
+func restrictedProbe(context.Context, string) (airplay.ReceiverInfo, error) {
+	return airplay.ReceiverInfo{}, fmt.Errorf("Probe: %w", airplay.ErrInfoRestricted)
+}
+
+// testSeed is recognisable in logs.
+var testSeed = bytes.Repeat([]byte{0xAB}, ed25519.SeedSize)
+
+func testCreds(receiverID string) airplay.Credentials {
+	return airplay.Credentials{
+		ReceiverKey: bytes.Repeat([]byte{0x11}, ed25519.PublicKeySize),
+		Seed:        testSeed,
+		ReceiverID:  []byte(receiverID),
+		ClientID:    []byte("CLIENT"),
+	}
+}
+
+func testRecord(receiverID, deviceID, addr string) airplaycreds.Record {
+	return airplaycreds.Record{
+		ReceiverID: receiverID, DeviceID: deviceID, Addr: addr,
+		Credentials: testCreds(cmpOr(receiverID, deviceID)).String(),
+	}
+}
+
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// loadedClient is a client with one playing item on a fake session.
+func loadedClient(t *testing.T, d *fakeDialer) *Client {
+	t.Helper()
+	c := New(Config{Addr: "http://" + testAddr, PairingID: "PSI", Mode: airplay.PairingTransient, Dial: d.dial, Probe: noProbe(t)})
+	t.Cleanup(func() { _ = c.ForceClose() })
+	if err := c.Load(context.Background(), LoadRequest{URL: "http://h/a.mp4", SubtitleTrack: -1}); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	return c
+}
+
+func TestConnectResolvesAuth(t *testing.T) {
+	busy := fmt.Errorf("/pair-setup: code 0x6: %w: %w", airplay.ErrPairingBusy, airplay.ErrPairingRejected)
+	tt := []struct {
+		name       string
+		cfg        Config
+		stored     []airplaycreds.Record
+		probe      ProbeFunc
+		dialErr    error
+		wantAuth   string // "creds", "transient" or "" (no successful dial)
+		wantErr    error
+		wantDials  int
+		wantForgot bool
+	}{
+		{
+			name:     "stored credentials by pairing id",
+			cfg:      Config{PairingID: "PSI", Mode: airplay.PairingTransient},
+			stored:   []airplaycreds.Record{testRecord("PSI", "", "10.0.0.9:7000")},
+			wantAuth: "creds", wantDials: 1,
+		},
+		{
+			name:     "announced deviceid finds record keyed by psi",
+			cfg:      Config{PairingID: "AA:BB:CC:DD:EE:FF", Mode: airplay.PairingPIN},
+			stored:   []airplaycreds.Record{testRecord("PSI", "AA:BB:CC:DD:EE:FF", "")},
+			wantAuth: "creds", wantDials: 1,
+		},
+		{
+			name: "probe finds psi when discovery gave none",
+			cfg:  Config{},
+			probe: func(context.Context, string) (airplay.ReceiverInfo, error) {
+				return airplay.ReceiverInfo{PairingID: "PSI", DeviceID: "AA:BB"}, nil
+			},
+			stored:   []airplaycreds.Record{testRecord("PSI", "", "")},
+			wantAuth: "creds", wantDials: 1,
+		},
+		{
+			name:    "record of another receiver on a reused address is not used",
+			cfg:     Config{PairingID: "PSI", Mode: airplay.PairingPIN},
+			stored:  []airplaycreds.Record{testRecord("OTHER", "", testAddr)},
+			wantErr: ErrPairingRequired,
+		},
+		{
+			name:    "revoked credentials are forgotten",
+			cfg:     Config{PairingID: "PSI", Mode: airplay.PairingPIN},
+			stored:  []airplaycreds.Record{testRecord("PSI", "", "")},
+			dialErr: fmt.Errorf("Dial: /pair-verify: code 0x2: %w: %w", airplay.ErrCredentialsRevoked, airplay.ErrPairingRejected),
+			wantErr: ErrPairingRequired, wantDials: 1, wantForgot: true,
+		},
+		{
+			name:    "receiver identity mismatch is forgotten",
+			cfg:     Config{PairingID: "PSI", Mode: airplay.PairingPIN},
+			stored:  []airplaycreds.Record{testRecord("PSI", "", "")},
+			dialErr: fmt.Errorf("Dial: %w", airplay.ErrReceiverIdentity),
+			wantErr: ErrPairingRequired, wantDials: 1, wantForgot: true,
+		},
+		{
+			name:    "address-only match is kept on identity mismatch",
+			cfg:     Config{},
+			probe:   restrictedProbe,
+			stored:  []airplaycreds.Record{testRecord("OTHER", "", testAddr)},
+			dialErr: fmt.Errorf("Dial: %w", airplay.ErrReceiverIdentity),
+			wantErr: ErrPairingRequired, wantDials: 1,
+		},
+		{
+			name:     "transient receiver without record",
+			cfg:      Config{PairingID: "PSI", Mode: airplay.PairingTransient},
+			wantAuth: "transient", wantDials: 1,
+		},
+		{
+			name: "unknown mode resolved by probe",
+			cfg:  Config{PairingID: "PSI"},
+			probe: func(context.Context, string) (airplay.ReceiverInfo, error) {
+				var f airplay.Features
+				f[0] = 1 << airplay.FeatureSystemPairing
+				return airplay.ReceiverInfo{PairingID: "PSI", Features: f}, nil
+			},
+			wantAuth: "transient", wantDials: 1,
+		},
+		{
+			name:    "transient refused falls back to PIN pairing",
+			cfg:     Config{PairingID: "PSI", Mode: airplay.PairingTransient},
+			dialErr: fmt.Errorf("Dial: /pair-setup: code 0x2: %w: %w", airplay.ErrWrongPIN, airplay.ErrPairingRejected),
+			wantErr: ErrPairingRequired, wantDials: 1,
+		},
+		{
+			name:    "transient denied falls back to PIN pairing",
+			cfg:     Config{PairingID: "PSI", Mode: airplay.PairingTransient},
+			dialErr: fmt.Errorf("Dial: %w", airplay.ErrDenied),
+			wantErr: ErrPairingRequired, wantDials: 1,
+		},
+		{
+			name:    "busy receiver is not a pairing problem",
+			cfg:     Config{PairingID: "PSI", Mode: airplay.PairingTransient},
+			dialErr: busy,
+			wantErr: airplay.ErrPairingBusy, wantDials: 1,
+		},
+		{
+			name:    "accept prompt declined is reported as such",
+			cfg:     Config{PairingID: "PSI", Mode: airplay.PairingTransient},
+			dialErr: fmt.Errorf("Dial: %w", airplay.ErrNotAccepted),
+			wantErr: airplay.ErrNotAccepted, wantDials: 1,
+		},
+		{
+			name:    "PIN receiver without record needs pairing",
+			cfg:     Config{PairingID: "PSI", Mode: airplay.PairingPIN},
+			wantErr: ErrPairingRequired,
+		},
+		{
+			name:    "hidden /info means PIN pairing",
+			cfg:     Config{PairingID: "PSI"},
+			probe:   restrictedProbe,
+			wantErr: ErrPairingRequired,
+		},
+		{
+			name:    "password receiver without record asks for the password",
+			cfg:     Config{PairingID: "PSI", Mode: airplay.PairingPassword},
+			wantErr: airplay.ErrPasswordRequired,
+		},
+		{
+			name:     "stored password signs in transiently",
+			cfg:      Config{PairingID: "PSI", Mode: airplay.PairingPassword},
+			stored:   []airplaycreds.Record{{ReceiverID: "PSI", Password: "secret"}},
+			wantAuth: "password", wantDials: 1,
+		},
+		{
+			name:    "changed password is forgotten and asked again",
+			cfg:     Config{PairingID: "PSI", Mode: airplay.PairingPassword},
+			stored:  []airplaycreds.Record{{ReceiverID: "PSI", Password: "old"}},
+			dialErr: fmt.Errorf("Dial: /pair-setup: code 0x2: %w: %w", airplay.ErrWrongPIN, airplay.ErrPairingRejected),
+			wantErr: ErrPairingRequired, wantDials: 1, wantForgot: true,
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newStore()
+			for _, r := range tc.stored {
+				if err := store.Save(r); err != nil {
+					t.Fatalf("Save: %v", err)
+				}
+			}
+			d := &fakeDialer{next: func(int) (*fakeSession, error) {
+				if tc.dialErr != nil {
+					return nil, tc.dialErr
+				}
+				return newFakeSession(), nil
+			}}
+			cfg := tc.cfg
+			cfg.Addr, cfg.Store, cfg.Dial = "http://"+testAddr, store, d.dial
+			cfg.Probe = tc.probe
+			if cfg.Probe == nil {
+				cfg.Probe = func(context.Context, string) (airplay.ReceiverInfo, error) {
+					t.Fatalf("unexpected probe")
+					return airplay.ReceiverInfo{}, nil
+				}
+			}
+			c := New(cfg)
+			defer c.ForceClose()
+
+			err := c.Connect(context.Background())
+			if tc.wantErr == nil && err != nil {
+				t.Fatalf("Connect: %v", err)
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Connect err = %v, want %v", err, tc.wantErr)
+			}
+			if got := d.count(); got != tc.wantDials {
+				t.Fatalf("dials = %d, want %d", got, tc.wantDials)
+			}
+			if tc.wantAuth != "" {
+				a := d.auths[0]
+				got := "transient"
+				switch {
+				case a.Creds != nil:
+					got = "creds"
+				case a.Password != "":
+					got = "password"
+				}
+				if got != tc.wantAuth || !c.IsConnected() {
+					t.Fatalf("auth = %s connected=%v, want %s connected", got, c.IsConnected(), tc.wantAuth)
+				}
+			}
+			recs, err := store.List()
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if forgot := len(recs) < len(tc.stored); forgot != tc.wantForgot {
+				t.Fatalf("forgot = %v, want %v (left %d of %d)", forgot, tc.wantForgot, len(recs), len(tc.stored))
+			}
+		})
+	}
+}
+
+func TestGetStatusMapping(t *testing.T) {
+	tt := []struct {
+		name      string
+		st        airplay.Status
+		paused    bool // Pause sent through the client first
+		want      string
+		reason    string
+		seekable  float64
+		wantLive  bool
+		wantCurr  float64
+		wantDurat float64
+	}{
+		{name: "loading", st: airplay.Status{State: "loading"}, want: StateBuffering},
+		{name: "no state yet", st: airplay.Status{}, want: StateBuffering},
+		{
+			name: "playing", st: airplay.Status{State: "playing", Rate: 1, Started: true, Position: 5 * time.Second,
+				Duration: 60 * time.Second, Seekable: airplay.TimeRange{End: 50 * time.Second}},
+			want: StatePlaying, seekable: 50, wantCurr: 5, wantDurat: 60,
+		},
+		{name: "paused", st: airplay.Status{State: "paused", Started: true}, want: StatePaused},
+		{name: "rate 0 after our pause", st: airplay.Status{State: "playing", Started: true}, paused: true, want: StatePaused},
+		{
+			// macOS playing events may carry no rate; that is not a pause.
+			name: "playing without rate", st: airplay.Status{State: "playing", Started: true, Duration: 30 * time.Second},
+			want: StatePlaying, seekable: 30, wantDurat: 30,
+		},
+		{name: "played to end", st: airplay.Status{State: "stopped", Reason: "ended", Started: true}, want: StateIdle, reason: IdleFinished},
+		{name: "removed", st: airplay.Status{State: "stopped", Reason: "removed", Started: true}, want: StateIdle, reason: IdleCancelled},
+		{name: "failed", st: airplay.Status{State: "playing", Failed: true, Reason: "error"}, want: StateIdle, reason: IdleError},
+		{
+			name: "live radio", st: airplay.Status{State: "playing", Rate: 1, Started: true, Live: true, Position: 7 * time.Second},
+			want: StatePlaying, wantLive: true, wantCurr: 7,
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &fakeDialer{}
+			c := loadedClient(t, d)
+			if tc.paused {
+				if err := c.Pause(context.Background()); err != nil {
+					t.Fatalf("Pause: %v", err)
+				}
+			}
+			d.session(0).setStatus(tc.st)
+			got, err := c.GetStatus(context.Background())
+			if err != nil {
+				t.Fatalf("GetStatus: %v", err)
+			}
+			if got.PlayerState != tc.want || got.IdleReason != tc.reason {
+				t.Fatalf("state = %s/%s, want %s/%s", got.PlayerState, got.IdleReason, tc.want, tc.reason)
+			}
+			if got.SeekableEnd != tc.seekable || got.Live != tc.wantLive || got.Current != tc.wantCurr || got.Duration != tc.wantDurat {
+				t.Fatalf("status = %+v", got)
+			}
+			if got.ItemID != 1 {
+				t.Fatalf("ItemID = %d, want 1", got.ItemID)
+			}
+		})
+	}
+}
+
+func TestGetStatusFailsOnceSessionEnds(t *testing.T) {
+	d := &fakeDialer{}
+	c := loadedClient(t, d)
+	d.session(0).Close() // receiver gone
+	if _, err := c.GetStatus(context.Background()); err == nil {
+		t.Fatalf("GetStatus after session end: want error")
+	}
+	if c.IsConnected() {
+		t.Fatalf("IsConnected after session end")
+	}
+}
+
+func TestLoadReplacesItemWithFreshSession(t *testing.T) {
+	d := &fakeDialer{}
+	c := loadedClient(t, d)
+	first := d.session(0)
+	if err := c.Load(context.Background(), LoadRequest{URL: "http://h/b.mp4", SubtitleTrack: -1}); err != nil {
+		t.Fatalf("second Load: %v", err)
+	}
+	if d.count() != 2 || !first.closed() {
+		t.Fatalf("dials = %d, first closed = %v; want a fresh session replacing the first", d.count(), first.closed())
+	}
+	if d.auths[1] != d.auths[0] {
+		t.Fatalf("redial auth = %+v, want %+v", d.auths[1], d.auths[0])
+	}
+	if got := d.session(1).urls; !slices.Equal(got, []string{"http://h/b.mp4"}) {
+		t.Fatalf("second session played %v", got)
+	}
+	if c.ItemID() != 2 {
+		t.Fatalf("ItemID = %d, want 2", c.ItemID())
+	}
+}
+
+func TestLoadReportsBufferingWithNewItemWhileStarting(t *testing.T) {
+	d := &fakeDialer{next: func(n int) (*fakeSession, error) {
+		s := newFakeSession()
+		s.waitBlock = n == 1
+		return s, nil
+	}}
+	c := loadedClient(t, d)
+	loadErr := make(chan error, 1)
+	go func() {
+		loadErr <- c.Load(context.Background(), LoadRequest{URL: "http://h/b.mp4", SubtitleTrack: -1})
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		st, err := c.GetStatus(context.Background())
+		if err == nil && st.ItemID == 2 {
+			if st.PlayerState != StateBuffering {
+				t.Fatalf("state while starting = %s, want BUFFERING", st.PlayerState)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no status for the new item while it starts: %+v %v", st, err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	_ = c.ForceClose()
+	if err := <-loadErr; err == nil {
+		t.Fatalf("Load after ForceClose: want error")
+	}
+}
+
+func TestLoadRetriesRefusedHLSAsFileOnce(t *testing.T) {
+	notPlayable := fmt.Errorf("WaitStarted: %w: %w", airplay.ErrCouldNotPlay, airplay.ErrStartTimeout)
+	tt := []struct {
+		name      string
+		req       LoadRequest
+		waitErrs  []error // per dial
+		wantErr   error
+		wantTypes []airplay.MediaType
+	}{
+		{
+			name:      "auto m3u8 refused then plays as file",
+			req:       LoadRequest{URL: "http://h/master.m3u8"},
+			waitErrs:  []error{notPlayable, nil},
+			wantTypes: []airplay.MediaType{airplay.MediaTypeAuto, airplay.MediaTypeFile},
+		},
+		{
+			name:      "streaming refused twice gives up after one retry",
+			req:       LoadRequest{URL: "http://h/x", MediaType: airplay.MediaTypeStreaming},
+			waitErrs:  []error{notPlayable, notPlayable, nil},
+			wantErr:   airplay.ErrCouldNotPlay,
+			wantTypes: []airplay.MediaType{airplay.MediaTypeStreaming, airplay.MediaTypeFile},
+		},
+		{
+			name:      "mp4 is not retried",
+			req:       LoadRequest{URL: "http://h/a.mp4"},
+			waitErrs:  []error{notPlayable},
+			wantErr:   airplay.ErrCouldNotPlay,
+			wantTypes: []airplay.MediaType{airplay.MediaTypeAuto},
+		},
+		{
+			name:      "unreachable URL is not retried",
+			req:       LoadRequest{URL: "http://h/master.m3u8"},
+			waitErrs:  []error{fmt.Errorf("WaitStarted: %w", airplay.ErrCannotFetch)},
+			wantErr:   airplay.ErrCannotFetch,
+			wantTypes: []airplay.MediaType{airplay.MediaTypeAuto},
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &fakeDialer{next: func(n int) (*fakeSession, error) {
+				s := newFakeSession()
+				if n < len(tc.waitErrs) {
+					s.waitErr = tc.waitErrs[n]
+				}
+				return s, nil
+			}}
+			c := New(Config{Addr: testAddr, PairingID: "PSI", Mode: airplay.PairingTransient, Dial: d.dial, Probe: noProbe(t)})
+			defer c.ForceClose()
+			tc.req.SubtitleTrack = -1
+			err := c.Load(context.Background(), tc.req)
+			if tc.wantErr == nil && err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Load err = %v, want %v", err, tc.wantErr)
+			}
+			var types []airplay.MediaType
+			for i := range d.count() {
+				s := d.session(i)
+				for _, p := range s.plays {
+					types = append(types, p.MediaType)
+				}
+				if i < d.count()-1 && !s.closed() {
+					t.Fatalf("session %d left open", i)
+				}
+			}
+			if !slices.Equal(types, tc.wantTypes) {
+				t.Fatalf("queued as %v, want %v", types, tc.wantTypes)
+			}
+			if tc.wantErr != nil && c.IsConnected() {
+				t.Fatalf("failed item left its session open")
+			}
+		})
+	}
+}
+
+func TestLoadSelectsSubtitleAndPassesOptions(t *testing.T) {
+	d := &fakeDialer{}
+	c := New(Config{Addr: testAddr, PairingID: "PSI", Mode: airplay.PairingTransient, Dial: d.dial, Probe: noProbe(t)})
+	defer c.ForceClose()
+	req := LoadRequest{URL: "http://h/radio", Live: true, Start: time.Minute, SubtitleTrack: 0}
+	if err := c.Load(context.Background(), req); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	s := d.session(0)
+	if !slices.Equal(s.subs, []int{0}) {
+		t.Fatalf("subtitle selections = %v, want [0]", s.subs)
+	}
+	// macOS ignores a selection sent before the item started.
+	if s.earlySub {
+		t.Fatalf("subtitle selected before the item started")
+	}
+	want := airplay.PlayOptions{Start: time.Minute, Live: true}
+	if s.plays[0] != want {
+		t.Fatalf("PlayOptions = %+v, want %+v", s.plays[0], want)
+	}
+}
+
+// A transcode the receiver waits on must not be judged unplayable after the
+// default start timeout.
+func TestLoadGivesTranscodesLongerToStart(t *testing.T) {
+	tt := []struct {
+		name       string
+		transcoded bool
+		want       time.Duration
+	}{
+		{"remux keeps the session timeout", false, 0},
+		{"transcode waits longer", true, TranscodeStartTimeout},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &fakeDialer{}
+			c := New(Config{Addr: testAddr, PairingID: "PSI", Mode: airplay.PairingTransient, Dial: d.dial, Probe: noProbe(t)})
+			defer c.ForceClose()
+			if err := c.Load(context.Background(), LoadRequest{URL: "http://h/master.m3u8", MediaType: airplay.MediaTypeFile, SubtitleTrack: -1, Transcoded: tc.transcoded}); err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := d.session(0).plays[0].StartTimeout; got != tc.want {
+				t.Fatalf("StartTimeout = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadSkipsSubtitleWhenItemNeverStarts(t *testing.T) {
+	d := &fakeDialer{next: func(int) (*fakeSession, error) {
+		s := newFakeSession()
+		s.waitErr = fmt.Errorf("WaitStarted: %w", airplay.ErrCouldNotPlay)
+		return s, nil
+	}}
+	c := New(Config{Addr: testAddr, PairingID: "PSI", Mode: airplay.PairingTransient, Dial: d.dial, Probe: noProbe(t)})
+	defer c.ForceClose()
+	err := c.Load(context.Background(), LoadRequest{URL: "http://h/a.mp4", SubtitleTrack: 0})
+	if !errors.Is(err, airplay.ErrCouldNotPlay) {
+		t.Fatalf("Load err = %v, want ErrCouldNotPlay", err)
+	}
+	if subs := d.session(0).subs; len(subs) != 0 {
+		t.Fatalf("subtitle selected for an item that never started: %v", subs)
+	}
+}
+
+func TestLoadUnblocksOnForceCloseAndCancel(t *testing.T) {
+	tt := []struct {
+		name    string
+		stop    func(c *Client, cancel context.CancelFunc)
+		wantErr error
+	}{
+		{name: "ForceClose", stop: func(c *Client, _ context.CancelFunc) { _ = c.ForceClose() }, wantErr: net.ErrClosed},
+		{name: "ctx cancel", stop: func(_ *Client, cancel context.CancelFunc) { cancel() }, wantErr: context.Canceled},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &fakeDialer{next: func(int) (*fakeSession, error) {
+				s := newFakeSession()
+				s.waitBlock = true
+				return s, nil
+			}}
+			c := New(Config{Addr: testAddr, PairingID: "PSI", Mode: airplay.PairingTransient, Dial: d.dial, Probe: noProbe(t)})
+			defer c.ForceClose()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			errc := make(chan error, 1)
+			go func() { errc <- c.Load(ctx, LoadRequest{URL: "http://h/a.mkv", SubtitleTrack: -1}) }()
+			for d.count() == 0 {
+				time.Sleep(time.Millisecond)
+			}
+			time.Sleep(10 * time.Millisecond) // let Load reach WaitStarted
+			start := time.Now()
+			tc.stop(c, cancel)
+			select {
+			case err := <-errc:
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("Load err = %v, want %v", err, tc.wantErr)
+				}
+				if took := time.Since(start); took > 100*time.Millisecond {
+					t.Fatalf("Load returned after %s", took)
+				}
+			case <-time.After(time.Second):
+				t.Fatalf("Load still blocked")
+			}
+			if !d.session(0).closed() || c.IsConnected() {
+				t.Fatalf("session left open")
+			}
+		})
+	}
+}
+
+func TestPlayResumesOnlyWhenPaused(t *testing.T) {
+	d := &fakeDialer{}
+	c := loadedClient(t, d)
+	s := d.session(0)
+	ctx := context.Background()
+	if err := c.Play(ctx); err != nil {
+		t.Fatalf("Play: %v", err)
+	}
+	if s.resumes != 0 {
+		t.Fatalf("Play on a playing item sent %d resumes", s.resumes)
+	}
+	if err := c.Pause(ctx); err != nil {
+		t.Fatalf("Pause: %v", err)
+	}
+	// The receiver has not reported the pause yet.
+	if err := c.Play(ctx); err != nil {
+		t.Fatalf("Play: %v", err)
+	}
+	if s.resumes != 1 {
+		t.Fatalf("Play after Pause sent %d resumes, want 1", s.resumes)
+	}
+}
+
+func TestStopKeepsClientUsable(t *testing.T) {
+	d := &fakeDialer{}
+	c := loadedClient(t, d)
+	if err := c.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if c.IsConnected() || !d.session(0).closed() {
+		t.Fatalf("Stop left the session open")
+	}
+	if _, err := c.GetStatus(context.Background()); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("GetStatus after Stop err = %v, want ErrNotConnected", err)
+	}
+	if err := c.Load(context.Background(), LoadRequest{URL: "http://h/b.mp4", SubtitleTrack: -1}); err != nil {
+		t.Fatalf("Load after Stop: %v", err)
+	}
+	if !c.IsConnected() || d.count() != 2 {
+		t.Fatalf("Load after Stop did not reconnect")
+	}
+}
+
+func TestVolume(t *testing.T) {
+	ctx := context.Background()
+	t.Run("unsupported is cached", func(t *testing.T) {
+		d := &fakeDialer{next: func(int) (*fakeSession, error) {
+			s := newFakeSession()
+			s.volErr = fmt.Errorf("SetVolume: %w", airplay.ErrVolumeUnsupported)
+			return s, nil
+		}}
+		c := loadedClient(t, d)
+		for range 3 {
+			if err := c.SetVolume(ctx, 40); !errors.Is(err, ErrVolumeUnsupported) {
+				t.Fatalf("SetVolume err = %v, want ErrVolumeUnsupported", err)
+			}
+		}
+		if err := c.SetMuted(ctx, true); !errors.Is(err, ErrVolumeUnsupported) {
+			t.Fatalf("SetMuted err = %v, want ErrVolumeUnsupported", err)
+		}
+		if n := len(d.session(0).volumes); n != 1 {
+			t.Fatalf("receiver asked %d times, want 1", n)
+		}
+	})
+	t.Run("mute and unmute restore the level", func(t *testing.T) {
+		d := &fakeDialer{}
+		c := loadedClient(t, d)
+		if err := c.SetVolume(ctx, 40); err != nil {
+			t.Fatalf("SetVolume: %v", err)
+		}
+		if err := c.SetMuted(ctx, true); err != nil {
+			t.Fatalf("mute: %v", err)
+		}
+		st, err := c.GetStatus(ctx)
+		if err != nil || !st.Muted || st.Volume != 40 {
+			t.Fatalf("status after mute = %+v, %v", st, err)
+		}
+		if err := c.SetMuted(ctx, false); err != nil {
+			t.Fatalf("unmute: %v", err)
+		}
+		if got := d.session(0).volumes; !slices.Equal(got, []float64{40, 0, 40}) {
+			t.Fatalf("levels sent = %v, want [40 0 40]", got)
+		}
+	})
+	t.Run("level re-applied to the next item", func(t *testing.T) {
+		d := &fakeDialer{}
+		c := loadedClient(t, d)
+		if err := c.SetVolume(ctx, 30); err != nil {
+			t.Fatalf("SetVolume: %v", err)
+		}
+		if err := c.SetMuted(ctx, true); err != nil {
+			t.Fatalf("mute: %v", err)
+		}
+		if err := c.Load(ctx, LoadRequest{URL: "http://h/b.mp4", SubtitleTrack: -1}); err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if got := d.session(1).volumes; !slices.Equal(got, []float64{0}) {
+			t.Fatalf("new item levels = %v, want muted [0]", got)
+		}
+		if err := c.SetMuted(ctx, false); err != nil {
+			t.Fatalf("unmute: %v", err)
+		}
+		if got := d.session(1).volumes; !slices.Equal(got, []float64{0, 30}) {
+			t.Fatalf("unmute levels = %v, want [0 30]", got)
+		}
+	})
+}
+
+func TestNormalizeAddr(t *testing.T) {
+	tt := []struct{ in, want string }{
+		{"http://192.168.1.20:7000", "192.168.1.20:7000"},
+		{"airplay://192.168.1.20:7000/", "192.168.1.20:7000"},
+		{"192.168.1.20", "192.168.1.20:7000"},
+		{"http://[fe80::1%25en0]:7000", "[fe80::1%en0]:7000"},
+		{"fe80::1", "[fe80::1]:7000"},
+		{"", ""},
+	}
+	for _, tc := range tt {
+		t.Run(tc.in, func(t *testing.T) {
+			if got := normalizeAddr(tc.in); got != tc.want {
+				t.Fatalf("normalizeAddr(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCredentialsStayOutOfLogs(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	store := newStore()
+	if err := store.Save(testRecord("PSI", "", "")); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	d := &fakeDialer{next: func(n int) (*fakeSession, error) {
+		if n == 0 {
+			return nil, fmt.Errorf("Dial: %w", airplay.ErrCredentialsRevoked)
+		}
+		return newFakeSession(), nil
+	}}
+	c := New(Config{Addr: testAddr, PairingID: "PSI", Mode: airplay.PairingPIN, Store: store, Dial: d.dial, Logger: log})
+	defer c.ForceClose()
+	if err := c.Connect(context.Background()); !errors.Is(err, ErrPairingRequired) {
+		t.Fatalf("Connect err = %v", err)
+	}
+	_, err := Pair(context.Background(), PairConfig{
+		Addr: testAddr, Store: store, Logger: log, Probe: restrictedProbe,
+		PIN:   func(context.Context) (string, error) { return "1234", nil },
+		start: (&fakePairing{creds: testCreds("PSI")}).start,
+	})
+	if err != nil {
+		t.Fatalf("Pair: %v", err)
+	}
+	if buf.Len() == 0 {
+		t.Fatalf("nothing logged; the check would be vacuous")
+	}
+	if bytes.Contains(bytes.ToLower(buf.Bytes()), []byte(hex.EncodeToString(testSeed))) {
+		t.Fatalf("credentials seed in logs:\n%s", buf.String())
+	}
+}

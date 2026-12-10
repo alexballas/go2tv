@@ -2,6 +2,7 @@ package devices
 
 import (
 	"context"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -188,6 +189,7 @@ func TestRefreshDiscoveryCoalescesAndCompletes(t *testing.T) {
 	f.mu.Unlock()
 	f.notifyDLNAScan()
 	f.notifyChromecastScan()
+	f.notifyAirPlayScan()
 
 	for range 2 {
 		select {
@@ -212,4 +214,49 @@ func TestRefreshDiscoveryHonorsCallerContext(t *testing.T) {
 	// Unblock the in-flight wait so its goroutine exits.
 	f.notifyDLNAScan()
 	f.notifyChromecastScan()
+	f.notifyAirPlayScan()
+}
+
+// A rescan must not report done before AirPlay receivers had their scan.
+func TestRefreshDiscoveryWaitsForAirPlayScan(t *testing.T) {
+	t.Parallel()
+	f := newDiscoveryFeed(func() []Device { return nil })
+	done := make(chan error, 1)
+	go func() { done <- f.refresh(context.Background()) }()
+
+	time.Sleep(50 * time.Millisecond)
+	f.notifyDLNAScan()
+	f.notifyChromecastScan()
+	select {
+	case err := <-done:
+		t.Fatalf("refresh returned %v before the AirPlay scan", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	f.notifyAirPlayScan()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("refresh error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("refresh did not complete after the AirPlay scan")
+	}
+}
+
+func TestDiscoveryFeedWiringAirPlayUpsertAndExpiry(t *testing.T) {
+	const planted = "Feed Wiring AirPlay"
+	isolateAirPlayCache(t)
+
+	ch, cancel := SubscribeDiscovery(4)
+	defer cancel()
+	receiveSnapshot(t, ch)
+
+	announceAirPlay(strings.ReplaceAll(planted, " ", `\ `), net.IPv4(192, 0, 2, 40), 7000, iMacTXT)
+	awaitSnapshotWithName(t, ch, planted, true)
+
+	for range airplayExpiryRounds + 1 {
+		finishAirPlayRound()
+	}
+	awaitSnapshotWithName(t, ch, planted, false)
 }

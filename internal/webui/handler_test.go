@@ -1082,3 +1082,36 @@ func readBody(t *testing.T, response *http.Response) string {
 	}
 	return string(data)
 }
+
+type fixedSnapshot controller.Snapshot
+
+func (s fixedSnapshot) Snapshot(context.Context) (controller.Snapshot, error) {
+	return controller.Snapshot(s), nil
+}
+
+// AirPlay starts wait for the macOS accept prompt and the start verdict; a
+// 15s command context would cancel them.
+func TestCommandWaitCoversAirPlayStart(t *testing.T) {
+	devices := []playback.Device{{ID: "ap", Protocol: "AirPlay"}, {ID: "tv", Protocol: "DLNA"}}
+	tt := []struct {
+		name     string
+		kind     string
+		selected string
+		active   string
+		want     time.Duration
+	}{
+		{name: "AirPlay play", kind: "player.play", selected: "ap", want: airplayCommandWait},
+		{name: "AirPlay library play", kind: "library.play", selected: "ap", want: airplayCommandWait},
+		{name: "AirPlay seek restart", kind: "player.seek", selected: "tv", active: "ap", want: airplayCommandWait},
+		{name: "DLNA play", kind: "player.play", selected: "tv", want: commandWait},
+		{name: "AirPlay volume", kind: "player.volume", selected: "ap", want: commandWait},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &hub{controller: fixedSnapshot{Devices: devices, SelectedDeviceID: tc.selected, ActiveDeviceID: tc.active}}
+			if got := h.commandWait(tc.kind); got != tc.want {
+				t.Fatalf("wait = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

@@ -3,6 +3,21 @@ import { torrentControls } from "./torrent.js";
 
 const protocolVersion = 1;
 const maxConflictRetries = 2;
+// Friendlier text for failures whose code says more than the message.
+const codeMessages = {
+  pairing_required: "Pair with this AirPlay device first.",
+  no_session: "Start playback on this device first.",
+  unplayable: "The device could not play this media.",
+};
+const pairingActiveStates = ["waiting_accept", "enter_pin", "verifying"];
+// Commands that may start AirPlay playback and wait on the receiver.
+const airplayStartTypes = new Set([
+  "player.play",
+  "library.play",
+  "library.select_media",
+  "queue.select",
+  "radio.play",
+]);
 const radioErrors = {
   "station offline or unreachable":
     "That station is offline or unreachable. Try another one.",
@@ -115,6 +130,17 @@ export function startClient(env) {
     assetsHash = "",
     instanceID = "",
     transcodeAvailable = false,
+    airplayEnabled = false,
+    // Shared AirPlay pairing state from the server.
+    pairing = { status: "idle" },
+    // pairDialog: this page shows the pairing dialog. pairTarget names the
+    // device before the server state arrives. pairRetry is a play to repeat
+    // once after pairing succeeds.
+    pairDialog = false,
+    pairTarget = "",
+    pairRetry = null,
+    pairInputError = "",
+    volumeUnsupportedDevice = "",
     reloaded = sessionStorage.getItem("go2tv-protocol-reload") === "1";
   const pending = new Map();
   const queuePendingTypes = new Set([
@@ -203,6 +229,16 @@ export function startClient(env) {
   };
   const playbackState = () =>
     String(state.playback_state || "STOPPED").toUpperCase();
+  const deviceByID = (id) =>
+    (state.devices || []).find((device) => device.id === id);
+  // The device commands act on: the playing one, else the selection.
+  const currentDeviceID = () =>
+    (state.has_session && state.active_device_id) ||
+    state.selected_device_id ||
+    "";
+  const needsPairing = (device) =>
+    airplayEnabled && (device?.capabilities || []).includes("pairing_required");
+  const pairingActive = () => pairingActiveStates.includes(pairing.status);
   const hasPending = (type, itemID = "") =>
     [...pending.values()].some(
       (request) =>
@@ -385,6 +421,7 @@ export function startClient(env) {
       !connected || hasPending("playback.policy");
     torrents.render();
     radio.render();
+    if (!request?.type || request.type.startsWith("airplay.")) renderPairing();
     pendingNode.textContent = pending.size ? `${pending.size} working` : "";
     const type = request?.type;
     if (!type) {
@@ -434,6 +471,106 @@ export function startClient(env) {
     }
     byID("refresh").disabled =
       !connected || shuttingDown || hasPending("devices.refresh");
+    const pair = byID("pair-device");
+    pair.hidden = !needsPairing(selectedDevice);
+    pair.disabled =
+      !connected ||
+      shuttingDown ||
+      pairingActive() ||
+      hasPending("airplay.pair_start");
+    if (selectedDevice) pair.title = `Pair with ${selectedDevice.label}`;
+  }
+  function startPairing(deviceID, retry = null) {
+    pairDialog = true;
+    pairInputError = "";
+    if (pairingActive()) {
+      // One pairing at a time: show the running one.
+      renderPairing();
+      return;
+    }
+    pairTarget = deviceID;
+    pairRetry = retry;
+    pairing = { status: "idle", device_id: deviceID };
+    if (!send("airplay.pair_start", { device_id: deviceID }))
+      pairDialog = false;
+    renderPairing();
+  }
+  function closePairing() {
+    if (pairingActive()) send("airplay.pair_cancel");
+    pairDialog = false;
+    pairRetry = null;
+    pairInputError = "";
+    byID("pair-pin").value = "";
+    renderPairing();
+  }
+  // setPairInput makes the field a 4-digit PIN or a free-form password.
+  function setPairInput(pin, password) {
+    const kind = password ? "password" : "pin";
+    if (pin.dataset.kind === kind) return;
+    pin.dataset.kind = kind;
+    pin.value = "";
+    text("pair-pin-label", password ? "Password" : "PIN");
+    pin.setAttribute("type", password ? "password" : "text");
+    pin.setAttribute(
+      "autocomplete",
+      password ? "current-password" : "one-time-code",
+    );
+    if (password) {
+      for (const name of ["inputmode", "pattern", "maxlength"])
+        pin.removeAttribute(name);
+      return;
+    }
+    pin.setAttribute("inputmode", "numeric");
+    pin.setAttribute("pattern", "[0-9]{4}");
+    pin.setAttribute("maxlength", "4");
+  }
+  function renderPairing() {
+    const modal = byID("pair-modal"),
+      pin = byID("pair-pin"),
+      submit = byID("pair-submit"),
+      problem = byID("pair-error"),
+      status = pairing.status || "idle",
+      failed = status === "failed",
+      password = Boolean(pairing.password),
+      name =
+        pairing.device_name ||
+        deviceByID(pairing.device_id || pairTarget)?.label ||
+        "the device";
+    text("pair-title", `Pair with ${name}`);
+    text(
+      "pair-message",
+      {
+        idle: `Contacting ${name}…`,
+        waiting_accept:
+          pairing.error && !password
+            ? `Getting a new PIN from ${name}…`
+            : `Accept the request on ${name}.`,
+        enter_pin: password
+          ? `Enter the AirPlay password of ${name}.`
+          : `Enter the 4-digit PIN shown on ${name}.`,
+        verifying: password ? "Checking the password…" : "Checking the PIN…",
+        failed: "Pairing failed.",
+        paired: `Paired with ${name}.`,
+      }[status] || "",
+    );
+    const message = pairInputError || pairing.error || "";
+    problem.textContent = message;
+    problem.hidden = !message;
+    setPairInput(pin, password);
+    byID("pair-pin-field").hidden = status !== "enter_pin";
+    pin.disabled = status !== "enter_pin" || !connected;
+    submit.hidden = status !== "enter_pin" && !failed;
+    submit.textContent = failed ? "Try again" : "Pair";
+    submit.disabled =
+      !connected ||
+      hasPending("airplay.pair_pin") ||
+      hasPending("airplay.pair_start");
+    byID("pair-cancel").textContent = failed ? "Close" : "Cancel";
+    if (pairDialog && !modal.open) modal.showModal();
+    else if (!pairDialog && modal.open) modal.close();
+    if (pairDialog && status === "enter_pin" && modal.dataset.status !== status)
+      pin.focus();
+    modal.dataset.status = status;
   }
   function appendDeviceContent(node, device) {
     const name = document.createElement("span"),
@@ -446,6 +583,8 @@ export function startClient(env) {
     badges.append(deviceBadge(protocol, protocol.toLowerCase()));
     if ((device.capabilities || []).includes("audio_only"))
       badges.append(deviceBadge("Audio only", "audio-only"));
+    if (needsPairing(device))
+      badges.append(deviceBadge("Needs pairing", "pairing"));
     node.append(name, badges);
   }
   function deviceBadge(label, kind) {
@@ -804,9 +943,22 @@ export function startClient(env) {
         : state.active_media_name || state.selected_media_name;
     text("now-playing-title", title || "Nothing playing");
     renderLive();
+    // A device that refused volume keeps its controls off until it changes.
+    if (
+      volumeUnsupportedDevice &&
+      volumeUnsupportedDevice !== currentDeviceID()
+    )
+      volumeUnsupportedDevice = "";
+    // Idle AirPlay has no control channel: the server refuses volume until
+    // playback starts, unlike DLNA and Chromecast.
     const volumePending = hasPending("player.volume"),
+      volumeSupported = !volumeUnsupportedDevice,
       canControlVolume =
-        connected && (state.has_session || !!state.selected_device_id),
+        connected &&
+        volumeSupported &&
+        (state.has_session ||
+          (!!state.selected_device_id &&
+            deviceByID(state.selected_device_id)?.protocol !== "AirPlay")),
       mute = byID("mute"),
       muteLabel = state.muted ? "Unmute" : "Mute";
     byID("volume-down").disabled = !canControlVolume || volumePending;
@@ -1079,6 +1231,27 @@ export function startClient(env) {
         state.policy = p.policy || state.policy;
         renderPolicy();
         break;
+      case "state.airplay_pairing": {
+        const previous = pairing.status;
+        pairing = { status: "idle", ...p };
+        if (pairingActive()) pairDialog = true;
+        if (pairing.status === "idle") pairDialog = false;
+        if (pairing.status === "paired" && previous !== "paired") {
+          const retry =
+            pairRetry?.device_id === pairing.device_id ? pairRetry : null;
+          if (pairDialog)
+            showToast(`Paired with ${pairing.device_name || "the device"}.`);
+          pairDialog = false;
+          pairRetry = null;
+          if (retry) {
+            const id = send(retry.type, retry.payload);
+            if (id) pending.get(id).pairRetried = true;
+          }
+        }
+        renderPairing();
+        renderDevices();
+        break;
+      }
       case "pending":
         if (!pending.has(message.id)) pending.set(message.id, null);
         renderPending(pending.get(message.id));
@@ -1117,10 +1290,45 @@ export function startClient(env) {
           break;
         }
         if (focusRetry) queueFocus = null;
+        const target = deviceByID(state.selected_device_id);
+        if (
+          p.code === "pairing_required" &&
+          request &&
+          !request.pairRetried &&
+          airplayEnabled &&
+          target?.protocol === "AirPlay"
+        ) {
+          // Pair, then repeat the play once.
+          startPairing(target.id, {
+            type: request.type,
+            payload: request.payload,
+            device_id: target.id,
+          });
+          renderPending(request);
+          break;
+        }
+        if (
+          p.code === "unsupported" &&
+          ["player.volume", "player.mute"].includes(request?.type)
+        ) {
+          volumeUnsupportedDevice = currentDeviceID();
+          showToast("This device does not support volume control.", "error");
+          renderPending(request);
+          renderPlayback();
+          break;
+        }
+        if (request?.type === "airplay.pair_start" && !pairingActive()) {
+          pairDialog = false;
+          pairRetry = null;
+        }
         showToast(
           p.code === "conflict"
             ? "The app kept changing. Please try that action again."
-            : radioErrors[p.message] || p.message || p.code || "Request failed",
+            : codeMessages[p.code] ||
+                radioErrors[p.message] ||
+                p.message ||
+                p.code ||
+                "Request failed",
           "error",
         );
         renderPending(request);
@@ -1204,6 +1412,9 @@ export function startClient(env) {
         return;
       }
       transcodeAvailable = !!bootstrap.features?.transcode;
+      airplayEnabled = !!bootstrap.features?.airplay;
+      pairing = bootstrap.airplay_pairing || { status: "idle" };
+      if (pairingActive()) pairDialog = true;
       showDiscoveryNotice(bootstrap);
       torrents.configure(
         bootstrap.features,
@@ -1280,6 +1491,29 @@ export function startClient(env) {
     delete clean.expected_revision;
     pending.set(id, { type, payload: clean, attempt });
     renderPending(pending.get(id));
+    // Starts go to the selected device, as on the server; only resuming a
+    // pause stays on the active one.
+    const resume =
+        type === "player.play" &&
+        state.has_session &&
+        playbackState() === "PAUSED" &&
+        (!clean.item_id ||
+          (state.queue || []).some(
+            (item) => item.id === clean.item_id && item.active,
+          )),
+      device = deviceByID(
+        resume
+          ? state.active_device_id
+          : state.selected_device_id || currentDeviceID(),
+      );
+    if (airplayStartTypes.has(type) && device?.protocol === "AirPlay")
+      // macOS holds the start until its user accepts go2tv.
+      setTimeout(() => {
+        if (pending.has(id))
+          showToast(
+            `Waiting for ${device.label}. Accept the AirPlay request on it if asked.`,
+          );
+      }, 4000);
     ws.send(
       JSON.stringify({
         protocol_version: protocolVersion,
@@ -1518,6 +1752,9 @@ export function startClient(env) {
     assetsHash = bootstrap.assets_hash || "";
     instanceID = bootstrap.instance_id || "";
     transcodeAvailable = !!bootstrap.features?.transcode;
+    airplayEnabled = !!bootstrap.features?.airplay;
+    pairing = bootstrap.airplay_pairing || { status: "idle" };
+    if (pairingActive()) pairDialog = true;
     showDiscoveryNotice(bootstrap);
     torrents.configure(
       bootstrap.features,
@@ -1556,6 +1793,46 @@ export function startClient(env) {
     if (request) request.truncated = playable.length - batch.length;
   });
   byID("refresh").addEventListener("click", () => send("devices.refresh"));
+  byID("pair-device").addEventListener("click", () => {
+    if (state.selected_device_id) startPairing(state.selected_device_id);
+  });
+  byID("pair-form").addEventListener("submit", (event) => {
+    event.preventDefault?.();
+    if (pairing.status === "failed") {
+      const deviceID = pairing.device_id || pairTarget;
+      if (deviceID) startPairing(deviceID, pairRetry);
+      return;
+    }
+    if (pairing.status !== "enter_pin") return;
+    const pin = byID("pair-pin");
+    if (pairing.password) {
+      // Passwords are sent as typed: spaces may be part of them.
+      const value = String(pin.value || "");
+      if (!value) {
+        pairInputError = "Enter the password.";
+        renderPairing();
+        return;
+      }
+      pairInputError = "";
+      pin.value = "";
+      send("airplay.pair_pin", { pin: value });
+      return;
+    }
+    const value = String(pin.value || "").trim();
+    if (!/^[0-9]{4}$/.test(value)) {
+      pairInputError = "Enter the 4 digits shown on the device.";
+      renderPairing();
+      return;
+    }
+    pairInputError = "";
+    pin.value = "";
+    send("airplay.pair_pin", { pin: value });
+  });
+  byID("pair-cancel").addEventListener("click", closePairing);
+  byID("pair-modal").addEventListener("cancel", (event) => {
+    event.preventDefault?.();
+    closePairing();
+  });
   byID("queue-clear").addEventListener("click", () => send("queue.clear"));
   let backToTopVisible;
   const updateBackToTop = () => {

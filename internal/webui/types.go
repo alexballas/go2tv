@@ -1,8 +1,12 @@
 package webui
 
 import (
+	"context"
 	"encoding/json"
 
+	"go2tv.app/go2tv/v2/airplay"
+	"go2tv.app/go2tv/v2/internal/airplaycast"
+	"go2tv.app/go2tv/v2/internal/airplaycreds"
 	"go2tv.app/go2tv/v2/internal/controller"
 	"go2tv.app/go2tv/v2/internal/library"
 )
@@ -28,6 +32,14 @@ type Config struct {
 	// RadioStorePath persists radio favorites and recent stations. Empty
 	// keeps them in memory for the lifetime of the handler.
 	RadioStorePath string
+	// AirPlayStore holds AirPlay pairings shared with the GUI and CLI. Nil
+	// turns Web UI pairing off.
+	AirPlayStore airplaycreds.Store
+	// AirPlayPair runs one pairing; airplaycast.Pair by default (test seam).
+	AirPlayPair func(context.Context, airplaycast.PairConfig) (airplaycreds.Record, error)
+	// AirPlayReceiver returns what a receiver announces;
+	// devices.AirPlayReceiver by default (test seam).
+	AirPlayReceiver func(addrOrID string) (airplay.ReceiverInfo, bool)
 }
 
 type envelope struct {
@@ -62,6 +74,7 @@ type bootstrapDTO struct {
 	Features        map[string]bool `json:"features"`
 	Torrent         torrentDTO      `json:"torrent"`
 	Radio           radioLibraryDTO `json:"radio"`
+	AirPlayPairing  airplayPairDTO  `json:"airplay_pairing"`
 }
 
 type deviceDTO struct {

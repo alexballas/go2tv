@@ -26,6 +26,21 @@ func (s *FyneScreen) chromecastCompatibilityPending() bool {
 		probe.path == s.mediafile && probe.ffmpeg == s.ffmpegPath
 }
 
+// cancelAirPlayCompatibility stops an AirPlay probe nobody waits for any
+// more (another device type is selected).
+func cancelAirPlayCompatibility(s *FyneScreen) {
+	rt := airplayRT(s)
+	rt.mu.Lock()
+	probe := rt.compatProbe
+	rt.compatProbe = nil
+	rt.mu.Unlock()
+	if probe != nil {
+		probe.cancel()
+	}
+}
+
+// checkChromecastCompatibility checks the selected media for the selected
+// cast protocol; AirPlay has its own probe and decision.
 func (s *FyneScreen) checkChromecastCompatibility() {
 	fyne.Do(func() {
 		path, ffmpeg := s.mediafile, s.ffmpegPath
@@ -38,6 +53,11 @@ func (s *FyneScreen) checkChromecastCompatibility() {
 			s.chromecastProbePending.Store(false)
 			setPlayPauseView("", s)
 		}
+		if s.selectedDeviceType == devices.DeviceTypeAirPlay {
+			checkAirPlayCompatibility(s, airplayCompatMediaKey(s))
+			return
+		}
+		cancelAirPlayCompatibility(s)
 		// Remember successful checks so a user's manual override stays intact.
 		if s.selectedDeviceType != devices.DeviceTypeChromecast || path == "" ||
 			s.chromecastCheckedFile == path ||

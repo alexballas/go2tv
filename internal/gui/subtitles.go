@@ -21,7 +21,7 @@ import (
 func extractChromecastSubtitles(screen *FyneScreen) error {
 	err := prepareDesktopSubtitles(screen, screen.mediafile, screen.Transcode && screen.castBurnSubtitles, true)
 	if errors.Is(err, utils.ErrBitmapSubtitles) {
-		return fmt.Errorf("%w. %s", utils.ErrBitmapSubtitles, lang.L("Enable Transcode and Burn Chromecast Subtitles in Settings → Playback, or select an external text subtitle file."))
+		return fmt.Errorf("%w. %s", utils.ErrBitmapSubtitles, lang.L("Enable Transcode and Burn Subtitles (Chromecast/AirPlay) in Settings → Playback, or select an external text subtitle file."))
 	}
 	return err
 }
@@ -80,6 +80,31 @@ func prepareDesktopSubtitles(screen *FyneScreen, mediaPath string, burn, automat
 		screen.embeddedSubtitle = original
 	})
 	return nil
+}
+
+// prepareAirPlaySubtitles picks the subtitle of an AirPlay cast. A selected
+// embedded track goes to airplaymedia by its one-based index (it extracts
+// it into the WebVTT rendition, or burns it); otherwise text tracks are
+// picked automatically as for Chromecast and passed, like a subtitle file,
+// by path. Call it off the UI thread.
+func prepareAirPlaySubtitles(screen *FyneScreen, mediaPath string) (subsPath string, embedded int, err error) {
+	track := -1
+	if !torrentMediaSelected(screen) {
+		fyne.DoAndWait(func() {
+			if selected := screen.SelectInternalSubs.Selected; selected != "" {
+				track = slices.Index(screen.SelectInternalSubs.Options, selected)
+			}
+		})
+	}
+	if track >= 0 {
+		screen.embeddedSubtitle = nil
+		return "", track + 1, nil
+	}
+	err = prepareDesktopSubtitles(screen, mediaPath, false, true)
+	if err != nil {
+		return "", 0, err
+	}
+	return screen.subsfile, 0, nil
 }
 
 func prepareEmbeddedSubtitles(ctx context.Context, ffmpegPath, mediaPath string, tracks []int, burn, automatic bool) (string, *utils.EmbeddedSubtitle, error) {

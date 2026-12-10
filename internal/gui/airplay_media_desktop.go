@@ -1,0 +1,91 @@
+//go:build !(android || ios)
+
+package gui
+
+import (
+	"context"
+
+	"go2tv.app/go2tv/v2/httphandlers"
+	"go2tv.app/go2tv/v2/internal/airplaymedia"
+)
+
+// airplayMediaRequest is the Prepare request of in. Generated output goes to
+// a per-item dir under os.TempDir (Prepare's default).
+func airplayMediaRequest(screen *FyneScreen, in airplayPlayInput) airplaymedia.Request {
+	return airplayBaseRequest(screen, in)
+}
+
+// airplayInstallServer publishes srv as the media server and returns the
+// one it replaces.
+func airplayInstallServer(screen *FyneScreen, srv *httphandlers.HTTPserver) *httphandlers.HTTPserver {
+	ctx, cancel := context.WithCancel(context.Background())
+	screen.dlnaQueueMu.Lock()
+	prev, prevCancel := screen.httpserver, screen.cancelServerStop
+	screen.httpserver = srv
+	screen.serverStopCTX, screen.cancelServerStop = ctx, cancel
+	screen.dlnaQueueMu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+	return prev
+}
+
+// airplayClearServer unpublishes srv if it is still the media server.
+func airplayClearServer(screen *FyneScreen, srv *httphandlers.HTTPserver) {
+	screen.dlnaQueueMu.Lock()
+	if screen.httpserver != srv {
+		screen.dlnaQueueMu.Unlock()
+		return
+	}
+	cancel := screen.cancelServerStop
+	screen.httpserver = nil
+	screen.serverStopCTX, screen.cancelServerStop = nil, nil
+	screen.dlnaQueueMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func airplayServerInstalled(screen *FyneScreen, srv *httphandlers.HTTPserver) bool {
+	return screen.currentHTTPServer() == srv
+}
+
+// airplayTeardownBarrier publishes the teardown barrier the next cast waits
+// on (waitDLNATeardown); close done when the teardown finished.
+func airplayTeardownBarrier(screen *FyneScreen) (prev <-chan struct{}, done chan struct{}) {
+	done = make(chan struct{})
+	screen.dlnaQueueMu.Lock()
+	prev = screen.dlnaTeardownDone
+	screen.dlnaTeardownDone = done
+	screen.dlnaQueueMu.Unlock()
+	return prev, done
+}
+
+// airplayContinuesAfterFinish reports that Fini starts another item.
+func airplayContinuesAfterFinish(screen *FyneScreen) bool {
+	return screen.Medialoop || (screen.NextMediaCheck != nil && screen.NextMediaCheck.Checked)
+}
+
+// airplayItemStarted arms (or cancels) the image auto-skip timer: an image
+// never finishes on its own.
+func airplayItemStarted(screen *FyneScreen, in airplayPlayInput) {
+	mediaType := in.MediaType
+	if in.Image && mediaType == "" {
+		mediaType = "image/"
+	}
+	screen.configureImageAutoSkipTimer(mediaType, in.MediaPath)
+}
+
+// airplayCompatMediaKey is the selected media the compatibility check is for.
+func airplayCompatMediaKey(screen *FyneScreen) string {
+	return screen.mediafile
+}
+
+// airplayShowUnmuted resets the mute button after a level change, which
+// unmutes the receiver.
+func airplayShowUnmuted(screen *FyneScreen) {
+	if screen.MuteUnmute == nil || !screen.isMuted() {
+		return
+	}
+	setMuteUnmuteView(false, screen)
+}

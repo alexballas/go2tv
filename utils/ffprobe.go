@@ -231,7 +231,12 @@ func GetMediaCodecInfoContext(ctx context.Context, ffmpeg string, f string) (*Me
 	if err != nil {
 		return nil, err
 	}
+	return parseMediaCodecInfo(output)
+}
 
+// parseMediaCodecInfo keeps the Chromecast view: the last video and audio
+// streams win, cover art included.
+func parseMediaCodecInfo(output []byte) (*MediaCodecInfo, error) {
 	var info ffprobeInfo
 	if err := json.Unmarshal(output, &info); err != nil {
 		return nil, err
@@ -391,4 +396,309 @@ func formatDuration(t time.Duration) string {
 	t /= 60
 	h := t
 	return fmt.Sprintf("%02d:%02d:%02d.%03d", h, m, s, ms)
+}
+
+// ErrNoMediaStreams reports a probe without audio, video or subtitle streams.
+var ErrNoMediaStreams = errors.New("no media streams")
+
+// MediaStreams is the per-stream ffprobe view used by the AirPlay decision.
+type MediaStreams struct {
+	// FormatNames is ffprobe's format_name split on commas, e.g. "mov", "mp4".
+	FormatNames []string
+	// Duration in seconds; 0 when unknown.
+	Duration  float64
+	Video     *VideoStream
+	Audio     []AudioStream
+	Subtitles []SubtitleStream
+}
+
+// VideoStream describes the main video stream; cover art is never one.
+type VideoStream struct {
+	Codec string
+	// Tag is the MP4/MOV fourcc (avc1, hvc1, hev1, dvh1...); empty when the
+	// container has none.
+	Tag           string
+	Profile       string
+	PixFmt        string
+	FieldOrder    string
+	ColorTransfer string
+	Level         int
+	BitDepth      int
+	Width         int
+	Height        int
+	// DVProfile is the Dolby Vision profile, 0 without a DOVI record.
+	DVProfile int
+	FPS       float64
+}
+
+// AudioStream is one source audio stream. Index is the absolute stream index.
+type AudioStream struct {
+	Index      int
+	Channels   int
+	SampleRate int
+	Codec      string
+	Default    bool
+}
+
+// SubtitleStream is one embedded subtitle stream.
+type SubtitleStream struct {
+	Index  int
+	Codec  string
+	Bitmap bool
+}
+
+type ffprobeStreams struct {
+	Format struct {
+		Duration   string `json:"duration"`
+		FormatName string `json:"format_name"`
+	} `json:"format"`
+	Streams []struct {
+		Index            int    `json:"index"`
+		CodecType        string `json:"codec_type"`
+		CodecName        string `json:"codec_name"`
+		CodecTag         string `json:"codec_tag_string"`
+		Profile          string `json:"profile"`
+		PixFmt           string `json:"pix_fmt"`
+		FieldOrder       string `json:"field_order"`
+		ColorTransfer    string `json:"color_transfer"`
+		Level            int    `json:"level"`
+		BitsPerRawSample string `json:"bits_per_raw_sample"`
+		Width            int    `json:"width"`
+		Height           int    `json:"height"`
+		AvgFrameRate     string `json:"avg_frame_rate"`
+		RFrameRate       string `json:"r_frame_rate"`
+		Channels         int    `json:"channels"`
+		SampleRate       string `json:"sample_rate"`
+		Disposition      struct {
+			Default     int `json:"default"`
+			AttachedPic int `json:"attached_pic"`
+		} `json:"disposition"`
+		SideDataList []struct {
+			SideDataType string `json:"side_data_type"`
+			DVProfile    int    `json:"dv_profile"`
+		} `json:"side_data_list"`
+	} `json:"streams"`
+}
+
+// GetMediaStreamsContext probes every stream of a local path, progressive
+// (torrent) source or http(s) URL.
+func GetMediaStreamsContext(ctx context.Context, ffmpegPath, input string) (*MediaStreams, error) {
+	if ctx == nil {
+		return nil, errors.New("GetMediaStreamsContext: context required")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Check FFmpeg first: resolving a torrent source may start downloading.
+	if err := CheckFFmpegContext(ctx, ffmpegPath); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("GetMediaStreamsContext: %w: %w", ErrFFmpegUnavailable, err)
+	}
+	in := input
+	if !isHTTPInput(input) {
+		var err error
+		if in, err = mediaInput(input); err != nil {
+			return nil, fmt.Errorf("GetMediaStreamsContext: %w", err)
+		}
+	}
+	streams, err := probeMediaStreams(ctx, ffmpegPath, in, nil)
+	if err != nil {
+		return nil, fmt.Errorf("GetMediaStreamsContext: %w", err)
+	}
+	return streams, nil
+}
+
+// GetMediaStreamsReaderContext probes a reader without a filesystem path,
+// e.g. Android content:// descriptors. The reader offset is restored; an
+// io.Closer reader is closed if ctx ends mid-probe.
+func GetMediaStreamsReaderContext(ctx context.Context, ffmpegPath string, r io.ReadSeeker) (streams *MediaStreams, err error) {
+	if ctx == nil {
+		return nil, errors.New("GetMediaStreamsReaderContext: context required")
+	}
+	if r == nil {
+		return nil, ErrInvalidInput
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, mediaProbeTimeout)
+	defer cancel()
+	if closer, ok := r.(io.Closer); ok {
+		stopClosing := context.AfterFunc(ctx, func() { _ = closer.Close() })
+		defer stopClosing()
+	}
+
+	input := io.Reader(r)
+	inputURL := "pipe:0"
+	if url := progressiveReaderURL(r); url != "" {
+		input, inputURL = nil, url
+	} else if file, ok := underlyingOSFile(r); ok {
+		input = file
+		inputURL = ffmpegInputForFileContext(ctx, ffmpegPath, file)
+	}
+	if seeker, ok := input.(io.Seeker); ok {
+		offset, seekErr := seeker.Seek(0, io.SeekCurrent)
+		if seekErr == nil {
+			if _, seekErr = seeker.Seek(0, io.SeekStart); seekErr != nil {
+				return nil, fmt.Errorf("GetMediaStreamsReaderContext: rewind: %w", seekErr)
+			}
+			defer func() {
+				if _, restoreErr := seeker.Seek(offset, io.SeekStart); err == nil && restoreErr != nil {
+					err = fmt.Errorf("GetMediaStreamsReaderContext: restore: %w", restoreErr)
+				}
+			}()
+		}
+	}
+	streams, err = probeMediaStreams(ctx, ffmpegPath, inputURL, input)
+	if err != nil {
+		return nil, fmt.Errorf("GetMediaStreamsReaderContext: %w", err)
+	}
+	return streams, nil
+}
+
+func isHTTPInput(input string) bool {
+	lower := strings.ToLower(input)
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
+func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Reader) (*MediaStreams, error) {
+	ffprobePath, err := ResolveFFprobePath(ffmpegPath)
+	if err != nil {
+		return nil, fmt.Errorf("probeMediaStreams: %w: %w", ErrFFmpegUnavailable, err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, mediaProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx,
+		ffprobePath,
+		"-loglevel", "error",
+		"-show_streams",
+		"-show_format",
+		"-of", "json",
+		in,
+	)
+	setSysProcAttr(cmd)
+	cmd.WaitDelay = time.Second
+	cmd.Stdin = stdin
+	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("probeMediaStreams: %w", err)
+	}
+	return parseMediaStreams(output)
+}
+
+// parseMediaStreams decodes ffprobe -show_streams -show_format JSON.
+func parseMediaStreams(output []byte) (*MediaStreams, error) {
+	var info ffprobeStreams
+	if err := json.Unmarshal(output, &info); err != nil {
+		return nil, fmt.Errorf("parseMediaStreams: %w", err)
+	}
+	result := &MediaStreams{}
+	if info.Format.FormatName != "" {
+		result.FormatNames = strings.Split(info.Format.FormatName, ",")
+	}
+	if d, err := strconv.ParseFloat(info.Format.Duration, 64); err == nil && d > 0 {
+		result.Duration = d
+	}
+	for _, s := range info.Streams {
+		switch s.CodecType {
+		case "video":
+			if result.Video != nil || s.Disposition.AttachedPic == 1 {
+				continue
+			}
+			v := &VideoStream{
+				Codec:         s.CodecName,
+				Tag:           fourCC(s.CodecTag),
+				Profile:       s.Profile,
+				PixFmt:        s.PixFmt,
+				FieldOrder:    s.FieldOrder,
+				ColorTransfer: s.ColorTransfer,
+				Level:         s.Level,
+				Width:         s.Width,
+				Height:        s.Height,
+				BitDepth:      videoBitDepth(s.BitsPerRawSample, s.PixFmt),
+				FPS:           frameRate(s.AvgFrameRate),
+			}
+			if v.FPS == 0 {
+				v.FPS = frameRate(s.RFrameRate)
+			}
+			for _, sd := range s.SideDataList {
+				if sd.SideDataType == "DOVI configuration record" {
+					v.DVProfile = sd.DVProfile
+				}
+			}
+			result.Video = v
+		case "audio":
+			rate, _ := strconv.Atoi(s.SampleRate)
+			result.Audio = append(result.Audio, AudioStream{
+				Index:      s.Index,
+				Channels:   s.Channels,
+				SampleRate: rate,
+				Codec:      s.CodecName,
+				Default:    s.Disposition.Default == 1,
+			})
+		case "subtitle":
+			result.Subtitles = append(result.Subtitles, SubtitleStream{
+				Index:  s.Index,
+				Codec:  s.CodecName,
+				Bitmap: bitmapSubtitleCodec(s.CodecName),
+			})
+		}
+	}
+	if result.Video == nil && len(result.Audio) == 0 && len(result.Subtitles) == 0 {
+		return nil, fmt.Errorf("parseMediaStreams: %w", ErrNoMediaStreams)
+	}
+	return result, nil
+}
+
+// fourCC drops placeholder tags such as "[0][0][0][0]" (Matroska, TS).
+func fourCC(tag string) string {
+	if tag == "" || strings.Contains(tag, "[") {
+		return ""
+	}
+	return strings.ToLower(tag)
+}
+
+// videoBitDepth prefers bits_per_raw_sample, then the pix_fmt suffix
+// (yuv420p10le -> 10); HEVC often lacks the former.
+func videoBitDepth(raw, pixFmt string) int {
+	if bits, err := strconv.Atoi(raw); err == nil && bits > 0 {
+		return bits
+	}
+	if pixFmt == "" {
+		return 0
+	}
+	name := strings.TrimSuffix(strings.TrimSuffix(pixFmt, "le"), "be")
+	start := len(name)
+	for start > 0 && name[start-1] >= '0' && name[start-1] <= '9' {
+		start--
+	}
+	// Deep formats end in p<bits> (yuv420p10, p010); others are 8-bit.
+	if start < len(name) && start > 0 && name[start-1] == 'p' {
+		if bits, err := strconv.Atoi(name[start:]); err == nil && bits > 8 {
+			return bits
+		}
+	}
+	return 8
+}
+
+// frameRate parses ffprobe rationals such as "24000/1001"; 0 when unknown.
+func frameRate(rational string) float64 {
+	num, den, ok := strings.Cut(rational, "/")
+	if !ok {
+		return 0
+	}
+	n, err := strconv.ParseFloat(num, 64)
+	if err != nil {
+		return 0
+	}
+	d, err := strconv.ParseFloat(den, 64)
+	if err != nil || d == 0 {
+		return 0
+	}
+	return n / d
 }

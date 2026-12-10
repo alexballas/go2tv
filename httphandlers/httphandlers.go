@@ -37,6 +37,7 @@ type HTTPserver struct {
 	videoDone   <-chan struct{}
 	handlers    map[string]handler
 	dirHandlers map[string]string // Handlers for serving entire directories (e.g. HLS)
+	airplayHLS  map[string]*airplayRoute
 	transcodes  map[string]*transcodeState
 	mu          sync.Mutex
 }
@@ -52,6 +53,7 @@ type handler struct {
 	mediaType string
 	static    bool
 	state     *transcodeState
+	airplay   *airplayRoute // AirPlay: plain Range serving, no DLNA/transcode
 }
 
 // Screen interface is used to push message back to the user
@@ -306,6 +308,12 @@ func (s *HTTPserver) ServeMediaHandler() http.HandlerFunc {
 		s.mu.Lock()
 		out, exists := s.handlers[r.URL.Path]
 		if !exists {
+			out.airplay, exists = s.lookupAirPlayHLS(r.URL.Path)
+		}
+		if out.airplay != nil {
+			out.airplay.inflight.Add(1)
+		}
+		if !exists {
 			// Check for directory handlers
 			for prefix, dirPath := range s.dirHandlers {
 				if after, ok := strings.CutPrefix(r.URL.Path, prefix); ok {
@@ -356,6 +364,11 @@ func (s *HTTPserver) ServeMediaHandler() http.HandlerFunc {
 			return
 		}
 
+		if out.airplay != nil {
+			serveAirPlay(w, r, out.airplay, out.media)
+			return
+		}
+
 		if out.static {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
@@ -377,15 +390,25 @@ func (s *HTTPserver) ServeMediaHandler() http.HandlerFunc {
 		}
 
 		// Explicitly set Content-Type for HLS files.
+		// .mov/.m4v/.vtt/.m4a too: OS mime tables differ (Android has none).
 		if !out.static {
-			if strings.HasSuffix(requestPathLower, ".srt") {
+			switch filepath.Ext(requestPathLower) {
+			case ".srt":
 				w.Header().Set("Content-Type", "text/srt; charset=utf-8")
-			} else if strings.HasSuffix(requestPathLower, ".m3u8") {
+			case ".m3u8":
 				w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-			} else if strings.HasSuffix(requestPathLower, ".ts") {
+			case ".ts":
 				w.Header().Set("Content-Type", "video/mp2t")
-			} else if strings.HasSuffix(requestPathLower, ".mp4") || strings.HasSuffix(requestPathLower, ".m4s") {
+			case ".mp4", ".m4s":
 				w.Header().Set("Content-Type", "video/mp4")
+			case ".mov":
+				w.Header().Set("Content-Type", "video/quicktime")
+			case ".m4v":
+				w.Header().Set("Content-Type", "video/x-m4v")
+			case ".vtt":
+				w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
+			case ".m4a":
+				w.Header().Set("Content-Type", "audio/mp4")
 			}
 		}
 

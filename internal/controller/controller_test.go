@@ -3,7 +3,9 @@ package controller
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -202,6 +204,8 @@ type fakeServer struct {
 	routes int
 	last   playback.ServerRequest
 	queued playback.ServerRequest
+	// form is the media form Start reports, as an AirPlay server does.
+	form playback.MediaRoute
 }
 
 func (s *fakeServer) Start(_ context.Context, request playback.ServerRequest) (playback.MediaRoute, error) {
@@ -209,9 +213,10 @@ func (s *fakeServer) Start(_ context.Context, request playback.ServerRequest) (p
 	s.routes++
 	s.last = request
 	id := "route-" + strconv.Itoa(s.routes)
+	form := s.form
 	s.mu.Unlock()
 	s.log.add("server:start:" + request.Target.ID)
-	return playback.MediaRoute{URL: "http://127.0.0.1/media", ID: id}, nil
+	return playback.MediaRoute{URL: "http://127.0.0.1/media", ID: id, MediaType: form.MediaType, Duration: form.Duration, Seekable: form.Seekable}, nil
 }
 func (s *fakeServer) Stop(context.Context) error { s.log.add("server:stop"); return nil }
 func (s *fakeServer) Add(context.Context, playback.RouteRequest) (playback.MediaRoute, error) {
@@ -274,7 +279,7 @@ func TestPolicyAtomicAndExpectedRevision(t *testing.T) {
 	c, _, _ := newTestController(playback.Device{ID: "one", Protocol: "DLNA"})
 	defer c.Close()
 	snapshot := awaitDevices(t, c, 1)
-	result := c.SetPolicy(context.Background(), PolicyRequest{Mutation: Mutation{RequestID: "bad", ExpectedRevision: &snapshot.Revision}, Policy: Policy{LoopSelected: true, AutoPlayNext: true, ImageDurationSeconds: 10}})
+	result := c.SetPolicy(context.Background(), PolicyRequest{RequestID: "bad", ExpectedRevision: &snapshot.Revision, Policy: Policy{LoopSelected: true, AutoPlayNext: true, ImageDurationSeconds: 10}})
 	if result.Code != CodeInvalid {
 		t.Fatalf("invalid policy code = %q", result.Code)
 	}
@@ -596,7 +601,7 @@ func TestQueueAddManyValidationAndConflict(t *testing.T) {
 		t.Fatalf("queue mutated: %#v", after.Queue)
 	}
 	stale := after.Revision + 1
-	conflict := c.AddQueueItems(context.Background(), QueueAddManyRequest{Mutation: Mutation{ExpectedRevision: &stale}, Items: []MediaRef{testMedia("a.mp3", mediamodel.MediaKindAudio)}})
+	conflict := c.AddQueueItems(context.Background(), QueueAddManyRequest{ExpectedRevision: &stale, Items: []MediaRef{testMedia("a.mp3", mediamodel.MediaKindAudio)}})
 	if conflict.Code != CodeConflict {
 		t.Fatalf("conflict = %#v", conflict.Result)
 	}
@@ -760,17 +765,23 @@ func TestSeekValidatesAndUsesActiveProtocol(t *testing.T) {
 	}
 }
 
-func TestChromecastLoadDoesNotPlayBeforeMediaStatus(t *testing.T) {
-	c, log, _ := newTestController(playback.Device{ID: "cast", Protocol: "Chromecast"})
-	defer c.Close()
-	awaitDevices(t, c, 1)
-	c.SelectDevice(context.Background(), Mutation{}, "cast")
-	c.SelectMedia(context.Background(), Mutation{}, testMedia("a.mp3", mediamodel.MediaKindAudio))
-	if result := c.Play(context.Background(), PlayRequest{}); !result.OK() {
-		t.Fatal(result)
-	}
-	if slices.Contains(log.snapshot(), "play:cast") {
-		t.Fatalf("unexpected play after autoplay load: %v", log.snapshot())
+func TestReceiverLoadDoesNotPlayBeforeMediaStatus(t *testing.T) {
+	tt := []string{"Chromecast", "AirPlay"}
+	for _, protocol := range tt {
+		t.Run(protocol, func(t *testing.T) {
+			c, log, _ := newTestController(playback.Device{ID: "cast", Protocol: protocol})
+			defer c.Close()
+			awaitDevices(t, c, 1)
+			c.SelectDevice(context.Background(), Mutation{}, "cast")
+			c.SelectMedia(context.Background(), Mutation{}, testMedia("a.mp3", mediamodel.MediaKindAudio))
+			if result := c.Play(context.Background(), PlayRequest{}); !result.OK() {
+				t.Fatal(result)
+			}
+			events := log.snapshot()
+			if count(events, "load:cast") != 1 || slices.Contains(events, "play:cast") {
+				t.Fatalf("load must start playback alone: %v", events)
+			}
+		})
 	}
 }
 
@@ -1172,7 +1183,7 @@ func TestStopCancelsPendingPlay(t *testing.T) {
 	c.SelectDevice(context.Background(), Mutation{}, "one")
 	c.SelectMedia(context.Background(), Mutation{}, testMedia("a.mp3", mediamodel.MediaKindAudio))
 	playResult := make(chan Result, 1)
-	go func() { playResult <- c.Play(context.Background(), PlayRequest{Mutation: Mutation{RequestID: "play"}}) }()
+	go func() { playResult <- c.Play(context.Background(), PlayRequest{RequestID: "play"}) }()
 	deadline := time.Now().Add(time.Second)
 	for !slices.Contains(factory.log.snapshot(), "load:one") && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -1189,7 +1200,7 @@ func TestStopCancelsPendingPlay(t *testing.T) {
 		t.Fatalf("snapshot = %#v", snapshot)
 	}
 	factory.loadBlock = nil
-	if replay := c.Play(context.Background(), PlayRequest{Mutation: Mutation{RequestID: "replay"}}); !replay.OK() {
+	if replay := c.Play(context.Background(), PlayRequest{RequestID: "replay"}); !replay.OK() {
 		t.Fatalf("replay = %#v", replay)
 	}
 	for range 20 {
@@ -1429,5 +1440,444 @@ func TestArtworkCacheLRUAndSingleflight(t *testing.T) {
 	mu.Unlock()
 	if got != 2 {
 		t.Fatalf("evicted loads = %d", got)
+	}
+}
+
+const hlsMediaType = "application/vnd.apple.mpegurl"
+
+// airplayTransport adds the AirPlay seek and status surface to fakeTransport.
+type airplayTransport struct {
+	*fakeTransport
+	loadErr     error
+	seekableEnd int
+}
+
+var _ playback.AirPlayTransport = (*airplayTransport)(nil)
+
+func (t *airplayTransport) Load(ctx context.Context, request playback.LoadRequest) error {
+	if err := t.fakeTransport.Load(ctx, request); err != nil {
+		return err
+	}
+	return t.loadErr
+}
+func (t *airplayTransport) Seek(_ context.Context, seconds int) error {
+	t.log.add("airplay-seek:" + strconv.Itoa(seconds))
+	return nil
+}
+func (t *airplayTransport) Status(context.Context) (playback.AirPlayStatus, error) {
+	return playback.AirPlayStatus{PlayerState: "PLAYING", SeekableEnd: t.seekableEnd}, nil
+}
+
+// airplayFactory opens airplayTransports; loadErrs fail the first Load of
+// successive opened transports.
+type airplayFactory struct {
+	*fakeFactory
+	openErr     error
+	loadErrs    []error
+	seekableEnd int
+}
+
+func (f *airplayFactory) Open(ctx context.Context, device playback.Device) (Transport, error) {
+	if f.openErr != nil {
+		f.log.add("open:" + device.ID)
+		return nil, f.openErr
+	}
+	transport, _ := f.fakeFactory.Open(ctx, device)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var loadErr error
+	if len(f.loadErrs) > 0 {
+		loadErr, f.loadErrs = f.loadErrs[0], f.loadErrs[1:]
+	}
+	return &airplayTransport{fakeTransport: transport.(*fakeTransport), loadErr: loadErr, seekableEnd: f.seekableEnd}, nil
+}
+
+func (f *airplayFactory) openedCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.opened)
+}
+
+type airplayTest struct {
+	c        *Controller
+	log      *eventLog
+	factory  *airplayFactory
+	server   *fakeServer
+	monitors chan playback.MonitorConfig
+}
+
+// newAirPlayTest selects an AirPlay device; configure adjusts the factory,
+// server and config before the controller starts.
+func newAirPlayTest(t *testing.T, configure func(*airplayFactory, *fakeServer, *Config)) airplayTest {
+	t.Helper()
+	log := &eventLog{}
+	factory := &airplayFactory{fakeFactory: &fakeFactory{log: log}}
+	server := &fakeServer{log: log}
+	monitors := make(chan playback.MonitorConfig, 16)
+	cfg := Config{
+		Discovery:        newFakeDiscovery(playback.Device{ID: "ap", Name: "Living Room", Protocol: "AirPlay"}),
+		TransportFactory: factory,
+		MediaServer:      server,
+		OperationTimeout: time.Second,
+		RunMonitor: func(ctx context.Context, cfg playback.MonitorConfig, _ playback.Device, _ Transport) {
+			monitors <- cfg
+			<-ctx.Done()
+		},
+	}
+	if configure != nil {
+		configure(factory, server, &cfg)
+	}
+	c := New(cfg)
+	t.Cleanup(c.Close)
+	awaitDevices(t, c, 1)
+	if result := c.SelectDevice(context.Background(), Mutation{}, "ap"); !result.OK() {
+		t.Fatal(result)
+	}
+	return airplayTest{c: c, log: log, factory: factory, server: server, monitors: monitors}
+}
+
+// monitor returns the config of the monitor started for the current generation.
+func (a airplayTest) monitor(t *testing.T) playback.MonitorConfig {
+	t.Helper()
+	snapshot, _ := a.c.Snapshot(context.Background())
+	deadline := time.After(time.Second)
+	for {
+		select {
+		case cfg := <-a.monitors:
+			if cfg.Generation == snapshot.Generation {
+				return cfg
+			}
+		case <-deadline:
+			t.Fatalf("monitor for generation %d not started", snapshot.Generation)
+			return playback.MonitorConfig{}
+		}
+	}
+}
+
+func (a airplayTest) serverRequest() playback.ServerRequest {
+	a.server.mu.Lock()
+	defer a.server.mu.Unlock()
+	return a.server.last
+}
+
+func (a airplayTest) load(t *testing.T, index int) playback.LoadRequest {
+	t.Helper()
+	a.factory.mu.Lock()
+	defer a.factory.mu.Unlock()
+	if index >= len(a.factory.opened) {
+		t.Fatalf("transport %d not opened", index)
+	}
+	return a.factory.opened[index].load
+}
+
+func TestAirPlayPairingRequiredSurfacesCode(t *testing.T) {
+	a := newAirPlayTest(t, func(f *airplayFactory, _ *fakeServer, _ *Config) {
+		f.openErr = fmt.Errorf("Factory.Open: %w", playback.ErrPairingRequired)
+	})
+	a.c.SelectMedia(context.Background(), Mutation{}, testMedia("movie.mp4", mediamodel.MediaKindVideo))
+	result := a.c.Play(context.Background(), PlayRequest{})
+	if result.Code != CodePairingRequired || result.Message != "pair with this AirPlay device first" {
+		t.Fatalf("result = %#v", result)
+	}
+	snapshot, _ := a.c.Snapshot(context.Background())
+	if snapshot.HasSession || snapshot.LastError != result.Message {
+		t.Fatalf("snapshot = %#v", snapshot)
+	}
+	if slices.Contains(a.log.snapshot(), "server:start:ap") {
+		t.Fatalf("media served before pairing: %v", a.log.snapshot())
+	}
+}
+
+func TestAirPlayVolumeNeedsActiveSession(t *testing.T) {
+	tt := []struct {
+		name string
+		call func(*Controller) Result
+	}{
+		{"set volume", func(c *Controller) Result { return c.SetVolume(context.Background(), Mutation{}, 40) }},
+		{"adjust volume", func(c *Controller) Result { return c.AdjustVolume(context.Background(), Mutation{}, 1) }},
+		{"mute", func(c *Controller) Result { return c.SetMute(context.Background(), Mutation{}, true) }},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAirPlayTest(t, nil)
+			if result := tc.call(a.c); result.Code != CodeNoSession {
+				t.Fatalf("result = %#v", result)
+			}
+			if slices.Contains(a.log.snapshot(), "open:ap") {
+				t.Fatalf("idle volume dialed the receiver: %v", a.log.snapshot())
+			}
+		})
+	}
+}
+
+func TestAirPlayRouteFormDrivesLoad(t *testing.T) {
+	tt := []struct {
+		name         string
+		media        MediaRef
+		form         playback.MediaRoute
+		probe        float64
+		wantType     string
+		wantDuration int
+	}{
+		{"remuxed video takes server duration", testMedia("movie.mkv", mediamodel.MediaKindVideo), playback.MediaRoute{MediaType: hlsMediaType, Duration: 600, Seekable: true}, 0, hlsMediaType, 600},
+		{"growing HLS without duration is probed", testMedia("movie.mkv", mediamodel.MediaKindVideo), playback.MediaRoute{MediaType: hlsMediaType, Seekable: true}, 321, hlsMediaType, 321},
+		{"direct file keeps receiver duration", testMedia("movie.mp4", mediamodel.MediaKindVideo), playback.MediaRoute{MediaType: "video/mp4", Seekable: true}, 321, "video/mp4", 0},
+		{"still image keeps image type", testMedia("photo.jpg", mediamodel.MediaKindImage), playback.MediaRoute{MediaType: "video/mp4", Duration: 30, Seekable: true}, 0, "image/*", 30},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAirPlayTest(t, func(_ *airplayFactory, server *fakeServer, cfg *Config) {
+				server.form = tc.form
+				cfg.DurationProbe = func(context.Context, playback.SourceOpener) (float64, error) { return tc.probe, nil }
+			})
+			a.c.SelectMedia(context.Background(), Mutation{}, tc.media)
+			if result := a.c.Play(context.Background(), PlayRequest{}); !result.OK() {
+				t.Fatal(result)
+			}
+			load := a.load(t, 0)
+			if load.MediaType != tc.wantType || int(load.Duration) != tc.wantDuration || !load.Seekable {
+				t.Fatalf("load = %+v", load)
+			}
+			if monitor := a.monitor(t); monitor.ExpectedDuration != tc.wantDuration {
+				t.Fatalf("monitor duration = %d, want %d", monitor.ExpectedDuration, tc.wantDuration)
+			}
+		})
+	}
+}
+
+func TestAirPlaySeekNativeOrRestart(t *testing.T) {
+	tt := []struct {
+		name        string
+		form        string
+		seekableEnd int
+		wantNative  bool
+		wantOffset  int
+	}{
+		{"direct file seeks natively", "video/mp4", 0, true, 0},
+		{"produced HLS inside range seeks natively", hlsMediaType, 100, true, 0},
+		{"produced HLS past range restarts", hlsMediaType, 10, false, 30},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAirPlayTest(t, func(f *airplayFactory, server *fakeServer, _ *Config) {
+				server.form = playback.MediaRoute{MediaType: tc.form, Duration: 600, Seekable: true}
+				f.seekableEnd = tc.seekableEnd
+			})
+			a.c.SelectMedia(context.Background(), Mutation{}, testMedia("movie.mkv", mediamodel.MediaKindVideo))
+			if result := a.c.Play(context.Background(), PlayRequest{}); !result.OK() {
+				t.Fatal(result)
+			}
+			playing, _ := a.c.Snapshot(context.Background())
+			a.c.HandleMonitorEvent(context.Background(), playback.MonitorEvent{Generation: playing.Generation, Position: 1, Duration: 600})
+			awaitSnapshotState(t, a.c, func(s Snapshot) bool { return s.Duration == 600 })
+			if result := a.c.Seek(context.Background(), SeekRequest{Seconds: 30}); !result.OK() {
+				t.Fatal(result)
+			}
+			events := a.log.snapshot()
+			native := slices.Contains(events, "airplay-seek:30")
+			restarted := count(events, "server:start:ap") == 2 && slices.Contains(events, "load-existing:ap")
+			if native != tc.wantNative || restarted == tc.wantNative {
+				t.Fatalf("native=%v restarted=%v events=%v", native, restarted, events)
+			}
+			if monitor := a.monitor(t); monitor.SeekOffset != tc.wantOffset {
+				t.Fatalf("monitor offset = %d, want %d", monitor.SeekOffset, tc.wantOffset)
+			}
+		})
+	}
+}
+
+func TestAirPlayUnplayableRetriesTranscoded(t *testing.T) {
+	notStarted := fmt.Errorf("airplay load: %w", playback.ErrAirPlayNotStarted)
+	tt := []struct {
+		name       string
+		loadErrs   []error
+		monitorErr error
+		wantCode   ErrorCode
+	}{
+		{"load verdict retries transcoded", []error{notStarted}, nil, ""},
+		{"monitor verdict retries transcoded", nil, notStarted, ""},
+		{"transcoded failure is final", []error{notStarted, notStarted}, nil, CodeUnplayable},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAirPlayTest(t, func(f *airplayFactory, _ *fakeServer, _ *Config) { f.loadErrs = tc.loadErrs })
+			a.c.SelectMedia(context.Background(), Mutation{}, testMedia("movie.avi", mediamodel.MediaKindVideo))
+			result := a.c.Play(context.Background(), PlayRequest{})
+			if result.Code != tc.wantCode {
+				t.Fatalf("result = %#v", result)
+			}
+			if tc.monitorErr != nil {
+				if request := a.serverRequest(); request.Transcode {
+					t.Fatalf("first attempt transcoded: %+v", request)
+				}
+				playing, _ := a.c.Snapshot(context.Background())
+				a.c.HandleMonitorEvent(context.Background(), playback.MonitorEvent{Generation: playing.Generation, Terminal: playback.TerminalError, Err: tc.monitorErr})
+				awaitSnapshotState(t, a.c, func(s Snapshot) bool { return s.Generation > playing.Generation && s.HasSession })
+			}
+			snapshot, _ := a.c.Snapshot(context.Background())
+			if opened := a.factory.openedCount(); opened != 2 || !a.serverRequest().Transcode {
+				t.Fatalf("opened=%d server=%+v", opened, a.serverRequest())
+			}
+			if tc.wantCode != "" {
+				if snapshot.HasSession || snapshot.LastError != "device could not play this media" {
+					t.Fatalf("snapshot = %#v", snapshot)
+				}
+				return
+			}
+			// The retry is per item; the user's toggle stays off.
+			if !snapshot.HasSession || snapshot.LastError != "" || snapshot.Transcode {
+				t.Fatalf("retry did not play: %#v", snapshot)
+			}
+		})
+	}
+}
+
+func TestAirPlayLiveStationRouting(t *testing.T) {
+	tt := []struct {
+		name      string
+		live      LiveStream
+		transcode bool
+		wantURL   string
+	}{
+		{"Icecast goes through the server", LiveStream{URL: "http://station.test/live.mp3"}, false, "http://127.0.0.1/media"},
+		{"transcoded Icecast goes through the server", LiveStream{URL: "http://station.test/live.ogg"}, true, "http://127.0.0.1/media"},
+		{"HLS station loads directly", LiveStream{URL: "http://station.test/live.m3u8", HLS: true}, false, "http://station.test/live.m3u8"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAirPlayTest(t, nil)
+			a.c.SetTranscode(context.Background(), Mutation{}, tc.transcode)
+			media := liveMedia(tc.live.URL)
+			media.Live = &tc.live
+			if result := a.c.PlayMedia(context.Background(), Mutation{}, media); !result.OK() {
+				t.Fatal(result)
+			}
+			load := a.load(t, 0)
+			if load.MediaURL != tc.wantURL || !load.Live || load.Seekable {
+				t.Fatalf("load = %+v", load)
+			}
+			// The AirPlay server picks the station's output form itself.
+			if request := a.serverRequest(); request.Live == nil || request.MediaExt != path.Ext(tc.live.URL) || request.Transcode != tc.transcode {
+				t.Fatalf("server request = %+v", request)
+			}
+		})
+	}
+}
+
+// An AirPlay still is a video the receiver ends on its own; it must outlast
+// the auto-skip timer or the item ends before the queue advances.
+func TestAirPlayStillFollowsImageAutoSkip(t *testing.T) {
+	tt := []struct {
+		name   string
+		policy Policy
+		kind   mediamodel.MediaKind
+		file   string
+		want   time.Duration
+	}{
+		{name: "auto-skip on", policy: Policy{AutoPlayNext: true, ImageDurationSeconds: 20}, kind: mediamodel.MediaKindImage, file: "photo.jpg", want: 20 * time.Second},
+		{name: "auto-skip off", policy: Policy{ImageDurationSeconds: 20}, kind: mediamodel.MediaKindImage, file: "photo.jpg"},
+		{name: "video ignores it", policy: Policy{AutoPlayNext: true, ImageDurationSeconds: 20}, kind: mediamodel.MediaKindVideo, file: "movie.mp4"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAirPlayTest(t, nil)
+			ctx := context.Background()
+			for _, result := range []Result{
+				a.c.SetPolicy(ctx, PolicyRequest{Policy: tc.policy}),
+				a.c.SelectMedia(ctx, Mutation{}, testMedia(tc.file, tc.kind)),
+				a.c.Play(ctx, PlayRequest{}),
+			} {
+				if !result.OK() {
+					t.Fatal(result)
+				}
+			}
+			if got := a.serverRequest().ImageDuration; got != tc.want {
+				t.Fatalf("ImageDuration = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A receiver left on its last frame stays busy for other senders: the
+// session must be released when an item ends with nothing to play next.
+func TestAirPlayFinishedItemReleasesReceiver(t *testing.T) {
+	tt := []struct {
+		name string
+		err  error
+		want []string
+	}{
+		{name: "clean end stops then closes", want: []string{"stop:ap", "close:ap"}},
+		{name: "failed session still closes", err: fmt.Errorf("connection reset"), want: []string{"close:ap"}},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAirPlayTest(t, nil)
+			ctx := context.Background()
+			for _, result := range []Result{
+				a.c.SelectMedia(ctx, Mutation{}, testMedia("movie.mp4", mediamodel.MediaKindVideo)),
+				a.c.Play(ctx, PlayRequest{}),
+			} {
+				if !result.OK() {
+					t.Fatal(result)
+				}
+			}
+			playing, _ := a.c.Snapshot(ctx)
+			a.c.HandleMonitorEvent(ctx, playback.MonitorEvent{Generation: playing.Generation, Terminal: playback.TerminalFinished, Err: tc.err})
+			deadline := time.Now().Add(time.Second)
+			for {
+				after, _ := a.c.Snapshot(ctx)
+				events := a.log.snapshot()
+				released := !after.HasSession && after.PlaybackState == PlaybackStateStopped && slices.Contains(events, "close:ap")
+				if released {
+					var got []string
+					for _, event := range events {
+						if event == "stop:ap" || event == "close:ap" {
+							got = append(got, event)
+						}
+					}
+					if !slices.Equal(got, tc.want) {
+						t.Fatalf("receiver cleanup = %v, want %v", got, tc.want)
+					}
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("receiver not released: %+v %v", after, events)
+				}
+				time.Sleep(time.Millisecond)
+			}
+		})
+	}
+}
+
+func TestAirPlaySubtitleBurnFollowsPolicy(t *testing.T) {
+	tt := []struct {
+		name      string
+		transcode bool
+		burn      bool
+	}{
+		{"rendition by default", false, false},
+		{"burn on request without transcoding", false, true},
+		{"burn on request while transcoding", true, true},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAirPlayTest(t, nil)
+			ctx := context.Background()
+			media := testMedia("movie.mp4", mediamodel.MediaKindVideo)
+			for _, result := range []Result{
+				a.c.SetTranscode(ctx, Mutation{}, tc.transcode),
+				a.c.SetPolicy(ctx, PolicyRequest{Policy: Policy{BurnChromecastSubtitles: tc.burn}}),
+				a.c.SelectSubtitle(ctx, Mutation{}, SubtitleRef{RootID: "root", ID: "captions", Name: "captions.srt", Open: media.OpenDirect}),
+				a.c.SelectMedia(ctx, Mutation{}, media),
+				a.c.Play(ctx, PlayRequest{}),
+			} {
+				if !result.OK() {
+					t.Fatal(result)
+				}
+			}
+			if request := a.serverRequest(); request.Subtitle == nil || request.BurnSubtitle != tc.burn {
+				t.Fatalf("server request = %+v", request)
+			}
+		})
 	}
 }

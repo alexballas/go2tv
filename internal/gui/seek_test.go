@@ -3,14 +3,112 @@
 package gui
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/data/binding"
 
+	"go2tv.app/go2tv/v2/airplay"
 	"go2tv.app/go2tv/v2/devices"
+	"go2tv.app/go2tv/v2/internal/airplaycast"
+	"go2tv.app/go2tv/v2/internal/airplaycreds"
+	"go2tv.app/go2tv/v2/internal/airplaymedia"
 	"go2tv.app/go2tv/v2/soapcalls"
 )
+
+var testAirPlayDevice = devType{id: "5E1F-psi", name: "Den Mac", addr: "http://192.0.2.40:7000", deviceType: devices.DeviceTypeAirPlay}
+
+// withConnectedAirPlayClient installs a client with a live fake session to
+// testAirPlayDevice; dials counts every session the GUI opens.
+func withConnectedAirPlayClient(t *testing.T, screen *FyneScreen) (client *airplaycast.Client, dials *atomic.Int32) {
+	t.Helper()
+	dials = &atomic.Int32{}
+	withAirPlaySeams(t, func(context.Context, string, airplay.Auth, airplay.Options) (airplaycast.Session, error) {
+		dials.Add(1)
+		return newFakeAirPlaySession(), nil
+	}, nil)
+	store := airplaycreds.NewPrefsStore(mapPrefs{}, "")
+	if err := store.Save(testAirPlayRecord(t, testAirPlayDevice.id)); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	screen.airplayStore = store
+	client = newAirPlayClient(screen, testAirPlayDevice, nil)
+	if err := client.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = client.ForceClose() })
+	screen.airplayClient = client
+	return client, dials
+}
+
+func TestSeekToPositionRoutesToAirPlay(t *testing.T) {
+	tt := []struct {
+		name     string
+		state    string
+		wantSeek int
+	}{
+		{name: "playing cast seeks the receiver", state: "Playing", wantSeek: 42},
+		{name: "paused cast seeks the receiver", state: "Paused", wantSeek: 42},
+		{name: "idle client is not a session", state: "Stopped", wantSeek: -1},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			screen, _ := newMediaCardTestScreen(t)
+			withConnectedAirPlayClient(t, screen)
+			screen.activeDevice, screen.State = testAirPlayDevice, tc.state
+			got := -1
+			old := airplaySeekTo
+			t.Cleanup(func() { airplaySeekTo = old })
+			airplaySeekTo = func(_ *FyneScreen, sec int) error {
+				got = sec
+				return nil
+			}
+			seekToPosition(screen, 42)
+
+			if got != tc.wantSeek {
+				t.Fatalf("AirPlay seek = %d, want %d", got, tc.wantSeek)
+			}
+		})
+	}
+}
+
+func TestSliderUpdateLeavesAirPlayProgress(t *testing.T) {
+	tt := []struct {
+		name      string
+		airplay   bool
+		wantValue float64
+		wantPos   string
+	}{
+		// The item is installed just before its state turns Playing.
+		{name: "AirPlay item keeps its progress", airplay: true, wantValue: 50, wantPos: "00:01:00"},
+		{name: "idle slider resets", wantValue: 0, wantPos: "00:00:00"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			screen, _ := newMediaCardTestScreen(t)
+			screen.SlideBar = newTappableSlider(screen)
+			screen.CurrentPos, screen.EndPos = binding.NewString(), binding.NewString()
+			screen.State = "Stopped"
+			if tc.airplay {
+				screen.airplayMedia = &airplaymedia.Prepared{Seekable: true}
+			}
+			fyne.DoAndWait(func() {
+				screen.SlideBar.Slider.SetValue(50)
+				_ = screen.CurrentPos.Set("00:01:00")
+			})
+
+			sliderUpdateTick(screen)
+			fyne.DoAndWait(func() {})
+
+			pos, _ := screen.CurrentPos.Get()
+			if screen.SlideBar.Value != tc.wantValue || pos != tc.wantPos {
+				t.Fatalf("slider = %v at %q, want %v at %q", screen.SlideBar.Value, pos, tc.wantValue, tc.wantPos)
+			}
+		})
+	}
+}
 
 func TestChromecastProgressTimeline(t *testing.T) {
 	tests := []struct {
@@ -166,7 +264,7 @@ func TestDLNASliderAvailabilityRecoversAcrossMediaAndDurationChanges(t *testing.
 			if !tc.enabled {
 				screen.SlideBar.SetValue(25)
 				screen.SlideBar.Resize(fyne.NewSize(200, 20))
-				screen.SlideBar.Dragged(&fyne.DragEvent{PointEvent: fyne.PointEvent{Position: fyne.NewPos(150, 10)}})
+				screen.SlideBar.Dragged(&fyne.DragEvent{Position: fyne.NewPos(150, 10)})
 				screen.SlideBar.Tapped(&fyne.PointEvent{Position: fyne.NewPos(150, 10)})
 				screen.SlideBar.DragEnd()
 				if screen.SlideBar.Value != 25 || screen.sliderActive {

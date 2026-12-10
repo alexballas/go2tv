@@ -23,6 +23,7 @@ import (
 	"go2tv.app/go2tv/v2/castprotocol"
 	"go2tv.app/go2tv/v2/devices"
 	"go2tv.app/go2tv/v2/httphandlers"
+	"go2tv.app/go2tv/v2/internal/airplaymedia"
 	"go2tv.app/go2tv/v2/internal/mediamodel"
 	"go2tv.app/go2tv/v2/internal/mediasource"
 	"go2tv.app/go2tv/v2/internal/playback"
@@ -86,6 +87,13 @@ func muteAction(screen *FyneScreen) {
 	w := screen.Current
 	selectedDevice := screen.selectedDevice
 
+	if screen.airplayVolumeTarget() {
+		// Receivers report no mute state; the icon is the GUI's own.
+		muted := screen.MuteUnmute.Icon != theme.VolumeMuteIcon()
+		go airplayMuteAction(screen, muted)
+		return
+	}
+
 	// Query the selected Chromecast instead of trusting the icon: the icon may
 	// still describe an active cast after the user selects another device.
 	if selectedDevice.deviceType == devices.DeviceTypeChromecast {
@@ -141,6 +149,11 @@ func muteAction(screen *FyneScreen) {
 
 func unmuteAction(screen *FyneScreen) {
 	w := screen.Current
+
+	if screen.airplayVolumeTarget() {
+		go airplayMuteAction(screen, false)
+		return
+	}
 
 	// Handle Chromecast unmute
 	if screen.selectedDeviceType == devices.DeviceTypeChromecast {
@@ -226,6 +239,7 @@ func setMobileMediaURI(screen *FyneScreen, uri fyne.URI) {
 	screen.mediafile = uri
 	screen.MediaText.SetText(uri.Name())
 	resolveSelectedMobileArtwork(screen, uri)
+	checkAirPlayCompatibility(screen, airplayCompatMediaKey(screen))
 	screen.refreshPlaybackReadiness()
 }
 
@@ -362,6 +376,13 @@ func playMobileAction(screen *FyneScreen, replace bool) {
 		}
 	}
 
+	// Active AirPlay cast. A looped item that just finished has no media
+	// left; it plays again below instead.
+	if isActivePlayback && !replace && screen.airplayOwnsProgress() && screen.activeAirPlayClient() != nil &&
+		airplayTogglePause(screen) {
+		return
+	}
+
 	// Active Chromecast session: client connected and playing/paused
 	if client := screen.chromecastClient; client != nil && client.IsConnected() && isActivePlayback && !replace {
 		// The screen state can be stale (a session that died or finished
@@ -427,7 +448,8 @@ func playMobileAction(screen *FyneScreen, replace bool) {
 		return
 	}
 	setPlayPauseView("", screen)
-	if err := prepareMobileSubtitles(screen, startupCtx, screen.selectedDeviceType == devices.DeviceTypeChromecast); err != nil {
+	castDevice := screen.selectedDeviceType == devices.DeviceTypeChromecast || screen.selectedDeviceType == devices.DeviceTypeAirPlay
+	if err := prepareMobileSubtitles(screen, startupCtx, castDevice); err != nil {
 		if !errors.Is(err, context.Canceled) {
 			check(w, err)
 		}
@@ -439,6 +461,10 @@ func playMobileAction(screen *FyneScreen, replace bool) {
 	if screen.selectedDeviceType == devices.DeviceTypeChromecast {
 		actionID := screen.nextChromecastActionID()
 		chromecastPlayAction(screen, actionID, startupCtx, replace)
+		return
+	}
+	if screen.selectedDeviceType == devices.DeviceTypeAirPlay {
+		airplayMobilePlay(screen, startupCtx)
 		return
 	}
 
@@ -936,6 +962,8 @@ func stopActionInternal(screen *FyneScreen, wait bool) {
 	screen.clearResumeSession()
 	screen.nextChromecastActionID()
 	chromecastClient := screen.chromecastClientForStop()
+	// Ownership is checked against the active device: take it before clearing.
+	airplayStop := airplayTeardownFunc(screen)
 	screen.clearActiveDevice()
 
 	screen.updateScreenState("Stopped")
@@ -959,6 +987,14 @@ func stopActionInternal(screen *FyneScreen, wait bool) {
 		screen.dlnaSeekRestart = false
 		screen.ffmpegSeek = 0
 		screen.mediaDuration = 0
+	}
+
+	if airplayStop != nil {
+		if wait {
+			airplayStop()
+		} else {
+			go airplayStop()
+		}
 	}
 
 	// Handle Chromecast stop
@@ -1023,6 +1059,18 @@ func stopActionInternal(screen *FyneScreen, wait bool) {
 func volumeAction(screen *FyneScreen, up bool) {
 	w := screen.Current
 	selectedDevice := screen.selectedDevice
+	if screen.airplayVolumeTarget() {
+		step := -airplayVolumeStep
+		if up {
+			step = airplayVolumeStep
+		}
+		go func() {
+			if _, err := airplayAdjustVolume(screen, step); err != nil {
+				showAirPlayVolumeError(screen, err, lang.L("could not send volume action"))
+			}
+		}()
+		return
+	}
 	var payload *soapcalls.TVPayload
 	if screen.renderingControlURL != "" {
 		payload = renderingPayload(screen)
@@ -1209,6 +1257,167 @@ func startAfreshPlayButton(screen *FyneScreen) {
 	})
 	screen.ffmpegSeek = 0
 	screen.mediaDuration = 0
+}
+
+// airplayVolumeStep is one volume button press, in percent.
+const airplayVolumeStep = 5
+
+// airplayVolumeTarget reports that the volume buttons drive the AirPlay
+// cast: an AirPlay device is selected, or one plays and the selection offers
+// no other target. Called on the UI thread.
+func (s *FyneScreen) airplayVolumeTarget() bool {
+	switch {
+	case s.selectedDeviceType == devices.DeviceTypeAirPlay:
+		return true
+	case s.selectedDeviceType == devices.DeviceTypeChromecast, s.renderingControlURL != "":
+		return false
+	}
+	return s.getActiveDevice().deviceType == devices.DeviceTypeAirPlay
+}
+
+// airplayMuteAction mutes or unmutes the AirPlay cast. Call it off the UI
+// thread.
+func airplayMuteAction(screen *FyneScreen, muted bool) {
+	if err := airplaySetMuted(screen, muted); err != nil {
+		showAirPlayVolumeError(screen, err, lang.L("could not send mute action"))
+		return
+	}
+	if muted {
+		setMuteUnmuteView("Unmute", screen)
+		return
+	}
+	setMuteUnmuteView("Mute", screen)
+}
+
+// showAirPlayVolumeError reports a failed volume command; fallback covers a
+// command sent without a cast. An unsupported receiver also loses its
+// volume controls (airplayNoteVolumeErr).
+func showAirPlayVolumeError(screen *FyneScreen, err error, fallback string) {
+	if errors.Is(err, errAirPlayNoSession) {
+		err = errors.New(fallback)
+	}
+	check(screen.Current, airplayUserError(err))
+}
+
+// airplayMobilePlay casts the selection to the selected AirPlay receiver. It
+// returns once the item plays or failed; ctx is the startup context.
+func airplayMobilePlay(screen *FyneScreen, ctx context.Context) {
+	actionID := screen.nextChromecastActionID()
+	device := screen.selectedDevice
+	if screen.mediafile == nil && screen.MediaText.Text == "" {
+		check(screen.Current, errors.New(lang.L("please select a media file or enter a media URL")))
+		startAfreshPlayButton(screen)
+		return
+	}
+	screen.ffmpegSeek, screen.mediaDuration = 0, 0
+	screen.captureChromecastSubtitleSettings()
+	var in airplayPlayInput
+	var err error
+	if screen.ExternalMediaURL.Checked {
+		in, err = airplayMobileURLInput(ctx, screen)
+	} else {
+		in, err = airplayMobileFileInput(ctx, screen)
+	}
+	if ctx.Err() != nil || !screen.isChromecastActionCurrent(actionID) {
+		return
+	}
+	if err != nil {
+		check(screen.Current, err)
+		startAfreshPlayButton(screen)
+		return
+	}
+	airplayPlayAction(screen, actionID, device, ctx, in)
+}
+
+// airplayMobileFileInput is the AirPlay item of a picked file or torrent.
+// Seekable content:// media are read through Open, never copied.
+func airplayMobileFileInput(ctx context.Context, screen *FyneScreen) (airplayPlayInput, error) {
+	mediaType, err := mobileMediaMIMEContext(ctx, screen.mediafile)
+	if err != nil {
+		return airplayPlayInput{}, err
+	}
+	screen.SetMediaType(mediaType)
+	image := isImageMediaType(mediaType)
+	if image && utils.CheckFFmpegContext(ctx, screen.ffmpegPath) != nil {
+		// Fail before connecting: no accept prompt for a cast that cannot run.
+		return airplayPlayInput{}, airplayUserError(airplaymedia.ErrImageNeedsFFmpeg)
+	}
+	media, err := seekableMediaForCasting(screen)
+	if err != nil {
+		return airplayPlayInput{}, err
+	}
+	torrent := torrentMediaSelected(screen)
+	if !torrent {
+		screen.resolveCurrentMobileGUIArtwork(screen.mediafile, mediaType, media)
+	}
+	audioMedia, _ := screen.audioTrackMedia()
+	audioTrack, transcode := screen.audioCast(audioMedia, mediaTranscodeEnabled(screen, mediaType) && !isAudioMediaType(mediaType))
+	start := computeChromecastResumeStart(0, screen.prepareResumeSession(mediaType))
+	in := airplayPlayInput{
+		MediaType:  mediaType,
+		Image:      image,
+		Burn:       screen.castBurnSubtitles,
+		Transcode:  transcode,
+		AudioTrack: audioTrack,
+		Start:      time.Duration(start) * time.Second,
+	}
+	switch source := media.(type) {
+	case string:
+		in.MediaPath = source
+	case httphandlers.MediaReaderSeeker:
+		in.MediaPath, in.Open = screen.mediafile.Name(), source
+	}
+	switch {
+	case screen.subsfile != nil:
+		// Picked subtitles are content:// too; FFmpeg needs a path.
+		if in.SubtitlePath, err = copySubsToTempFile(screen); err != nil {
+			return airplayPlayInput{}, err
+		}
+	case torrent && mobileAutomaticSubtitles(screen):
+		in.AutoSubtitles = true
+	}
+	return in, nil
+}
+
+// airplayMobileURLInput is the AirPlay item of a typed URL or radio station.
+// Stations and endless streams are live: no seek, and the receiver's
+// duration is ignored.
+func airplayMobileURLInput(ctx context.Context, screen *FyneScreen) (airplayPlayInput, error) {
+	mediaURL := screen.MediaText.Text
+	screen.clearCastAudio()
+	screen.clearResumeSession()
+	screen.resolveCurrentRadioArtwork(ctx, mediaURL)
+	body, inferred, err := utils.StreamURLWithMime(ctx, mediaURL)
+	if body != nil {
+		_ = body.Close()
+	}
+	if err != nil {
+		return airplayPlayInput{}, screen.radioStartError(mediaURL, err)
+	}
+	mediaType := screen.radioMediaType(mediaURL, inferred, screen.Transcode)
+	screen.SetMediaType(mediaType)
+	_, radio := screen.radioStationForURL(mediaURL)
+	in := airplayPlayInput{
+		MediaURL:  mediaURL,
+		MediaType: mediaType,
+		External:  true,
+		Radio:     radio,
+		Image:     isImageMediaType(mediaType),
+		Transcode: mediaTranscodeEnabled(screen, mediaType),
+	}
+	if radio {
+		in.OnTitle = airplayRadioTitles(screen, mediaURL, mediaType)
+		return in, nil
+	}
+	// A pasted Icecast URL is live too: no seek, no bogus duration.
+	in.Live = utils.IsEndlessStream(ctx, mediaURL, mediaType)
+	if screen.subsfile != nil {
+		if in.SubtitlePath, err = copySubsToTempFile(screen); err != nil {
+			return airplayPlayInput{}, err
+		}
+		in.Burn = screen.castBurnSubtitles
+	}
+	return in, nil
 }
 
 // chromecastPlayAction handles playback on Chromecast devices.

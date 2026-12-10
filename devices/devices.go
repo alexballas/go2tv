@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,12 +22,16 @@ import (
 const (
 	DeviceTypeDLNA       = "DLNA"
 	DeviceTypeChromecast = "Chromecast"
+	DeviceTypeAirPlay    = "AirPlay"
 	dlnaDiscoveryDelay   = 2
 	dlnaDiscoveryPause   = time.Second
 	dlnaLocationTimeout  = 1500 * time.Millisecond
 	ssdpFirstPort        = 3339
 	ssdpPortCount        = 100
 )
+
+// airplayScheme marks CLI targets that are AirPlay receivers.
+const airplayScheme = "airplay"
 
 type Device struct {
 	ID          string
@@ -39,6 +44,13 @@ type Device struct {
 }
 
 var ErrNoDeviceAvailable = errors.New("loadSSDPservices: No available Media Renderers")
+
+var (
+	// ErrAirPlayTarget reports a target that is not an airplay://host:port URL.
+	ErrAirPlayTarget = errors.New("invalid AirPlay target")
+	// ErrAirPlayTargetPort reports an AirPlay target without an explicit port.
+	ErrAirPlayTargetPort = errors.New("AirPlay target needs an explicit port, e.g. airplay://host:7000")
+)
 
 var (
 	ssdpSearch            = ssdp.Search
@@ -192,6 +204,40 @@ func IsChromecastURL(deviceURL string) bool {
 		return false
 	}
 	return u.Port() == "8009"
+}
+
+// IsAirPlayURL reports whether deviceURL is an AirPlay target (airplay:// scheme).
+func IsAirPlayURL(deviceURL string) bool {
+	u, err := url.Parse(deviceURL)
+	return err == nil && strings.EqualFold(u.Scheme, airplayScheme)
+}
+
+// AirPlayTargetURL turns a discovered AirPlay Device.Addr ("http://ip:port")
+// into the airplay://ip:port form CLI targets use. Input without a scheme is
+// taken as host:port.
+func AirPlayTargetURL(httpAddr string) string {
+	if u, err := url.Parse(httpAddr); err == nil && u.Host != "" {
+		return (&url.URL{Scheme: airplayScheme, Host: u.Host}).String()
+	}
+	return airplayScheme + "://" + httpAddr
+}
+
+// AirPlayHTTPAddr turns an airplay://host:port target into the
+// "http://host:port" address the AirPlay stack and Device.Addr use.
+func AirPlayHTTPAddr(target string) (string, error) {
+	u, err := url.Parse(target)
+	if err != nil || !strings.EqualFold(u.Scheme, airplayScheme) || u.Hostname() == "" || u.User != nil {
+		return "", fmt.Errorf("AirPlayHTTPAddr %q: %w", target, ErrAirPlayTarget)
+	}
+	port := u.Port()
+	if port == "" {
+		return "", fmt.Errorf("AirPlayHTTPAddr %q: %w", target, ErrAirPlayTargetPort)
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return "", fmt.Errorf("AirPlayHTTPAddr %q: %w", target, ErrAirPlayTarget)
+	}
+	// String re-escapes an IPv6 zone (%25).
+	return (&url.URL{Scheme: "http", Host: u.Host}).String(), nil
 }
 
 // LoadSSDPservices returns a slice of DLNA devices that support
@@ -353,6 +399,7 @@ func StartDiscovery(ctx context.Context) {
 	discoveryStartOnce.Do(func() {
 		discoveryDebugf("Discovery loops starting")
 		StartChromecastDiscoveryLoop(ctx)
+		StartAirPlayDiscoveryLoop(ctx)
 		startDLNADiscoveryLoop(ctx)
 	})
 }
@@ -431,23 +478,27 @@ func isDLNADeviceCastable(dev *soapcalls.DMRextracted) bool {
 	return dev.AvtransportControlURL != ""
 }
 
-// LoadAllDevices returns the latest cached DLNA and Chromecast devices.
+// LoadAllDevices returns the latest cached DLNA, Chromecast and AirPlay devices.
 func LoadAllDevices() ([]Device, error) {
 	dlna := getDLNADevices()
 	chromecast := getChromecastDevicesSnapshot()
+	airplay := getAirPlayDevicesSnapshot()
 
-	combined := make([]Device, 0, len(dlna)+len(chromecast))
+	combined := make([]Device, 0, len(dlna)+len(chromecast)+len(airplay))
 	combined = append(combined, dlna...)
 	combined = append(combined, chromecast...)
+	combined = append(combined, airplay...)
 
 	if len(combined) == 0 {
 		discoverySummaryf(
 			"LoadAllDevices summary",
-			"LoadAllDevices summary cached=true dlna=%d dlna_names=%q chromecast=%d chromecast_names=%q combined=0",
+			"LoadAllDevices summary cached=true dlna=%d dlna_names=%q chromecast=%d chromecast_names=%q airplay=%d airplay_names=%q combined=0",
 			len(dlna),
 			deviceNames(dlna, 3),
 			len(chromecast),
 			deviceNames(chromecast, 3),
+			len(airplay),
+			deviceNames(airplay, 3),
 		)
 		return nil, ErrNoDeviceAvailable
 	}
@@ -455,11 +506,13 @@ func LoadAllDevices() ([]Device, error) {
 	sortDevices(combined)
 	discoverySummaryf(
 		"LoadAllDevices summary",
-		"LoadAllDevices summary cached=true dlna=%d dlna_names=%q chromecast=%d chromecast_names=%q combined=%d combined_names=%q",
+		"LoadAllDevices summary cached=true dlna=%d dlna_names=%q chromecast=%d chromecast_names=%q airplay=%d airplay_names=%q combined=%d combined_names=%q",
 		len(dlna),
 		deviceNames(dlna, 3),
 		len(chromecast),
 		deviceNames(chromecast, 3),
+		len(airplay),
+		deviceNames(airplay, 3),
 		len(combined),
 		deviceNames(combined, 4),
 	)
@@ -484,10 +537,14 @@ func ScanAllDevices(ctx context.Context, dlnaDelay int) ([]Device, error) {
 		found, err := LoadSSDPservicesContext(ctx, dlnaDelay)
 		dlnaCh <- dlnaResult{devices: found, err: err}
 	}()
-	warmupChromecastCacheContext(ctx, chromecastQueryTimeout)
+	// Both mDNS warmups run side by side to fit the caller's scan budget.
+	var warmups sync.WaitGroup
+	warmups.Go(func() { warmupAirPlayCacheContext(ctx, mdnsQueryTimeout) })
+	warmupChromecastCacheContext(ctx, mdnsQueryTimeout)
+	warmups.Wait()
 	result := <-dlnaCh
-	chromecast := getChromecastDevicesSnapshot()
-	combined := append(slices.Clone(result.devices), chromecast...)
+	combined := append(slices.Clone(result.devices), getChromecastDevicesSnapshot()...)
+	combined = append(combined, getAirPlayDevicesSnapshot()...)
 	if len(combined) == 0 {
 		if result.err != nil && !stderrors.Is(result.err, ErrNoDeviceAvailable) {
 			return nil, result.err
@@ -498,16 +555,32 @@ func ScanAllDevices(ctx context.Context, dlnaDelay int) ([]Device, error) {
 	return combined, nil
 }
 
-// sortDevices sorts devices by type (DLNA first, then Chromecast)
-// and alphabetically within each type
+// TypeRank orders device types in lists: Chromecast, DLNA, AirPlay, then
+// anything unknown.
+func TypeRank(t string) int {
+	switch t {
+	case DeviceTypeChromecast:
+		return 0
+	case DeviceTypeDLNA:
+		return 1
+	case DeviceTypeAirPlay:
+		return 2
+	default:
+		return 3
+	}
+}
+
+// sortDevices sorts devices by TypeRank, then alphabetically by name.
 func sortDevices(devices []Device) {
 	sort.Slice(devices, func(i, j int) bool {
-		// If types differ, DLNA comes first
-		if devices[i].Type != devices[j].Type {
-			return devices[i].Type < devices[j].Type
+		a, b := devices[i], devices[j]
+		if ra, rb := TypeRank(a.Type), TypeRank(b.Type); ra != rb {
+			return ra < rb
 		}
-		// Within same type, sort alphabetically by name
-		return devices[i].Name < devices[j].Name
+		if a.Type != b.Type {
+			return a.Type < b.Type
+		}
+		return a.Name < b.Name
 	})
 }
 

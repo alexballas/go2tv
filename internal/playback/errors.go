@@ -1,0 +1,24 @@
+package playback
+
+import "errors"
+
+var (
+	// ErrPairingRequired: receiver needs a stored pairing before it accepts sessions.
+	ErrPairingRequired = errors.New("pairing required")
+	// ErrNotAccepted: the receiver's "would like to AirPlay" prompt was
+	// declined or left unanswered.
+	ErrNotAccepted = errors.New("request not accepted on the receiver")
+	// ErrUnsupported: the renderer does not offer the requested operation.
+	ErrUnsupported = errors.New("operation unsupported by renderer")
+	// ErrFFmpegRequired: media needs FFmpeg (remux/transcode/still) and none is
+	// available. Returned wrapped with ErrUnsupported.
+	ErrFFmpegRequired = errors.New("FFmpeg required")
+	// ErrAirPlayNotStarted: item never became ready. AirPlay receivers send no
+	// error for unplayable media; they stay unready forever.
+	ErrAirPlayNotStarted = errors.New("airplay receiver could not play the media")
+	// ErrAirPlayCannotFetch: receiver could not fetch the media URL, e.g. a
+	// firewall blocks the media server. A transcode does not help.
+	ErrAirPlayCannotFetch = errors.New("airplay receiver could not fetch the media")
+	// ErrAirPlayFailed: receiver reported a playback error for the item.
+	ErrAirPlayFailed = errors.New("airplay receiver reported a playback error")
+)

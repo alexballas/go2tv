@@ -246,6 +246,29 @@ func TestManagedDiscoveryCloseDuringRefreshSend(t *testing.T) {
 	}
 }
 
+// The child runs no discovery: the pairing id and announced mode from the
+// parent are all it knows about an AirPlay receiver.
+func TestManagedDiscoveryCarriesAirPlayPairing(t *testing.T) {
+	t.Parallel()
+	tt := []struct {
+		name, protocol, wantID, wantMode string
+	}{
+		{"AirPlay keys stored pairing", "AirPlay", "AA:BB:CC:DD:EE:FF", "transient"},
+		{"DLNA never carries one", "DLNA", "", ""},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := newManagedDiscovery(func(string) error { return nil })
+			d.ApplySnapshot(1, []managedsession.Device{{Name: "Mac", Protocol: tc.protocol, Endpoint: "http://192.168.1.30:7000", PairingID: "AA:BB:CC:DD:EE:FF", PairingMode: "transient"}})
+			snapshot := d.Snapshot()
+			if len(snapshot) != 1 || snapshot[0].PairingID != tc.wantID || snapshot[0].PairingMode != tc.wantMode || snapshot[0].Protocol != tc.protocol {
+				t.Fatalf("snapshot = %+v, want PairingID %q mode %q", snapshot, tc.wantID, tc.wantMode)
+			}
+		})
+	}
+}
+
 func TestManagedDiscoveryResultDuringRefreshSend(t *testing.T) {
 	t.Parallel()
 	entered := make(chan string)

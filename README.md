@@ -9,25 +9,26 @@
 [![Release Version](https://img.shields.io/github/v/release/alexballas/Go2TV?label=Release)](https://github.com/alexballas/Go2TV/releases/latest)
 [![Tests](https://github.com/alexballas/go2tv/actions/workflows/go.yml/badge.svg?branch=devel)](https://github.com/alexballas/go2tv/actions/workflows/go.yml)
 </p>
-Cast media files to Smart TVs and Chromecast devices.
+Cast media files to Smart TVs, Chromecast and AirPlay devices.
 </div>
 
 ---
 
 ## What is Go2TV?
 
-Go2TV lets you play video, audio, and image files on your Smart TV or Chromecast device directly from your computer or phone. It works with:
+Go2TV lets you play video, audio, and image files on your Smart TV, Chromecast or AirPlay device directly from your computer or phone. It works with:
 
 - **Smart TVs** - Samsung, LG, Sony, and others that support DLNA/UPnP
 - **Chromecast** - Google Chromecast, Chromecast with Google TV, and compatible devices
+- **AirPlay** - Apple TV, smart TVs with AirPlay 2, and Macs with AirPlay Receiver turned on
 - **Apps** - BubbleUPnP, GMediaRender, and other media receiver apps
 
 No need to copy files to a USB drive or set up a media server. Just select your file, pick your device, and play.
 
 ## Features
 
-- **Internet radio** - Browse Radio Browser stations by name, genre, or country; save favorites and cast to DLNA or Chromecast
-- **Auto-discovery** - Automatically finds Smart TVs and Chromecast devices on your network
+- **Internet radio** - Browse Radio Browser stations by name, genre, or country; save favorites and cast to DLNA, Chromecast or AirPlay
+- **Auto-discovery** - Automatically finds Smart TVs, Chromecast and AirPlay devices on your network
 - **Transcoding** - Converts incompatible video formats on-the-fly (requires FFmpeg)
 - **Subtitles** - Supports external SRT/VTT/ASS/SSA files and embedded MKV subtitles
 - **Seek support** - Jump to any position, or skip back 10s / forward 30s
@@ -129,6 +130,13 @@ On Android, the same **Torrent…** flow supports magnets and provider-backed
 `.torrent` documents. Torrent files can also be shared or opened from other apps.
 Downloads continue in the background until **Cancel download**, even after **Stop**.
 
+For AirPlay, go2tv asks for pairing the first time you cast to a receiver that needs it:
+the receiver shows a 4-digit PIN and go2tv asks you to type it, or go2tv asks for the
+receiver's AirPlay password when it has one. On a Mac, first accept
+the AirPlay request on its screen (see [AirPlay](#airplay)). On desktop, pairings are saved
+and shared with the CLI and the Web UI; on Android they stay in the app. To remove one,
+open **Settings → AirPlay Pairings** (desktop: **Settings → Connections → AirPlay Pairings → Manage…**).
+
 #### Playlist
 
 The **Playlist** window lets you add, remove, reorder, and select files. Dragging files onto
@@ -146,13 +154,14 @@ with its URL in brackets; press `q` to quit:
 $ go2tv -l
 Scanning devices... (q to quit)
 
-• Living Room TV DLNA [http://192.168.1.100:8060/]
 • Kitchen speaker Chromecast [http://192.168.1.50:8009]
+• Living Room TV DLNA [http://192.168.1.100:8060/]
+• Bedroom Apple TV AirPlay [airplay://192.168.1.60:7000] (not paired: go2tv -pair -t airplay://192.168.1.60:7000)
 ```
 
 Pass that URL to `-t`. The addresses below are examples; use the ones `-l`
 shows for your devices. Chromecast URLs normally end in `:8009`; DLNA URLs vary
-by TV.
+by TV; AirPlay URLs start with `airplay://` and need the port.
 
 Common commands:
 
@@ -188,6 +197,10 @@ go2tv -tc -ffmpeg /path/to/ffmpeg -v movie.mkv -t http://192.168.1.50:8009
 # List a video's audio tracks, then cast with track 2
 go2tv -la -v movie.mkv
 go2tv -v movie.mkv -a 2 -t http://192.168.1.100:8060/
+
+# Pair with an AirPlay receiver once, then cast to it
+go2tv -pair -t airplay://192.168.1.60:7000
+go2tv -v movie.mkv -s movie.srt -t airplay://192.168.1.60:7000
 ```
 
 Non-default audio tracks are transcoded with FFmpeg, as with `-tc`. In the
@@ -199,6 +212,75 @@ CLI/TUI, and Web UI. Chromecast automatically renders embedded text captions in
 MKV/WebM torrents while downloading; external `-s` captions take precedence.
 Use `-no-torrent-subtitles` to disable automatic torrent captions. These flags
 also work with `go2tv-lite`.
+
+#### AirPlay
+
+AirPlay targets are `airplay://IP:PORT` URLs as `-l` prints them; the port is
+required (usually `7000`). `-l -json` lists them with `"url":"airplay://…"`, the
+receiver `"id"` and `"paired"`.
+
+Most receivers need a one-time pairing. `go2tv -pair -t airplay://IP:7000` asks
+the receiver for a PIN, prompts for the 4 digits it shows, and exits. A cast to
+an unpaired receiver from a terminal runs the same prompt first. With no terminal
+(for example under a service manager), it fails with a hint to run `-pair`. `-l`
+marks receivers that need pairing with `(not paired: …)`; receivers that accept
+PIN-less sessions need none.
+
+A receiver with a password (on a Mac, **Require password** in the AirPlay
+Receiver settings) asks for that password instead of a PIN, once. Go2TV checks it
+with the receiver and saves it with the pairings; if the password changes, it
+asks again.
+
+On a Mac, the receiver first shows **"… would like to AirPlay to this Mac"**. It
+appears on first use and again after about 15 minutes idle. Go2TV waits and
+prints `Accept the AirPlay request on <device>`. Click **Accept** within about 15
+seconds, or the cast fails as declined. In **System Settings → General → AirDrop &
+Handoff**, set **Allow AirPlay for** to **Anyone on the same network**.
+
+Pairings are saved in `go2tv/airplay-pairings.json` under the user configuration
+directory (`~/.config` on Linux, `~/Library/Application Support` on macOS,
+`%AppData%` on Windows), readable only by you (mode 0600). The CLI, go2tv-lite, the
+desktop GUI and the Web UI share this file, so one pairing works everywhere. It
+holds private keys and receiver passwords in plain text; delete a record (or the
+file) to forget a receiver.
+
+Go2TV plays compatible files directly. That covers MP4/MOV/M4V with H.264 or
+HEVC, AAC/AC-3/E-AC-3/MP3 audio, and MP3/FLAC/M4A audio files. Other containers
+such as MKV are remuxed to HLS without re-encoding. Codecs AirPlay cannot play,
+such as VP9, Opus or MPEG-4 Part 2, are transcoded. Remuxing, transcoding, images,
+stdin input and subtitles need FFmpeg. `-s` subtitles are shown through an HLS
+WebVTT track. `-burn-subtitles` burns them into the video, and bitmap subtitles
+are always burned. A chosen `-a` audio track is remuxed, not transcoded. MP3/AAC
+radio streams play directly; other station codecs are relayed as AAC with FFmpeg.
+If the receiver silently refuses a file that FFmpeg can convert, Go2TV retries
+once with a transcode.
+
+In the interactive screen, `p` pauses, `←`/`→` seek, `m` mutes and
+`PgUp`/`PgDn` change the volume. go2tv-lite prints playback state changes and
+exits when the media ends.
+
+| Supported | Not supported |
+| --- | --- |
+| Apple TV (tvOS) | Audio-only receivers: HomePod, AirPort Express, AirPlay speakers |
+| Smart TVs with AirPlay 2 | Legacy AirPlay 1-only receivers |
+| Macs with AirPlay Receiver (macOS 12+), with or without a password | Receivers limited to the current user or home members |
+| Local files, URLs, torrents, stdin, radio | Cast Desktop (screen mirroring) and RTMP to AirPlay |
+
+Known AirPlay limitations:
+
+- Receivers report no error for media they cannot play; they just never start.
+  Go2TV gives up after about 20 seconds with "could not play" (and retries once
+  with a transcode when FFmpeg can convert the file).
+- While a remuxed or transcoded stream is still being produced the receiver reports
+  no duration, so Go2TV shows FFmpeg's. Seeking past the produced part restarts
+  production at the new position (a short rebuffer, landing on the nearest keyframe).
+- Volume is set-only: Go2TV cannot read the receiver's level, so it starts from
+  its own last value (50% by default). Mute sets the lowest level, because AirPlay
+  has no mute flag. Receivers that ignore volume get their volume buttons disabled.
+- No title or artwork is shown on the receiver (radio song titles still show in Go2TV).
+- Subtitles inside MP4 files (mov_text) are never shown; Go2TV needs FFmpeg to send
+  subtitles as a WebVTT track.
+- Discovery is IPv4 only. Live radio cannot be seeked.
 
 ### Web UI (Server Mode)
 
@@ -220,6 +302,9 @@ Stations play outside the playlist. **Transcode next load** re-encodes stations 
 receivers that cannot play the original codec. Favorites and recent stations are shared
 by every browser and saved in `go2tv/webui-radio.json` under the user configuration
 directory, separately from the desktop GUI's favorites.
+
+AirPlay receivers that need pairing ask for the receiver's PIN, or its AirPlay
+password, in the browser before the first cast. Pairings are shared with the CLI and desktop GUI.
 
 From the GUI, open **Settings → Remote Web Session…**, add media folders, choose local or
 LAN access, and start the session.
@@ -267,9 +352,13 @@ transcoding. Unreadable automatic tracks never block playback.
 **Automatic torrent subtitles** controls embedded torrent text subtitles.
 External SRT/VTT/ASS/SSA captions use the Chromecast receiver during direct and
 transcoded playback; transcoded seeks shift captions to the new stream start. Enable
-**Playback → Burn Chromecast Subtitles (Compatibility Fallback)** for a compatibility fallback requiring
+**Playback → Burn Chromecast/AirPlay Subtitles (Compatibility Fallback)** for a compatibility fallback requiring
 transcoding, including automatic embedded MKV/WebM torrent captions. Desktop GUI
-and mobile offer the same fallback in **Settings → Playback**. DLNA burns selected
+and mobile offer the same fallback in **Settings → Playback** as **Burn Subtitles
+(Chromecast/AirPlay)**. AirPlay shows text subtitles as a WebVTT track of an HLS
+stream that Go2TV remuxes without re-encoding; subtitles inside MP4 files are not
+displayed by AirPlay receivers. AirPlay shows automatic torrent captions only
+when burning is on. DLNA burns selected
 subtitles and automatic embedded torrent text subtitles during transcoding.
 Embedded torrent burning renders captions in short windows as playback advances,
 so startup does not require the entire track or video. The current caption window
@@ -281,7 +370,7 @@ from their container, preserving attached fonts. External ASS/SSA files preserve
 their styles and can use font files alongside the subtitle file. Receiver WebVTT
 captions retain simplified formatting. Local bitmap subtitles (PGS, DVD, DVB,
 XSub) require transcoding and are burned into the video; Chromecast also requires
-**Burn Chromecast Subtitles**. Bitmap captions cannot be served as SRT or WebVTT.
+the burn option. Bitmap captions cannot be served as SRT or WebVTT.
 FFmpeg must include `overlay` and `scale2ref` for bitmap burn-in, and `subtitles`,
 `overlay`, and `scale2ref` filters and PNG support for embedded torrent burn-in.
 
@@ -325,6 +414,8 @@ URLs, and stop playback. For direct control, use the Go2TV GUI or CLI.
   (the name varies by brand).
 - Allow Go2TV through your firewall (see below).
 - `go2tv -l` keeps scanning; give slow devices a few seconds to appear.
+- AirPlay: only video receivers are listed (see [AirPlay](#airplay)). On a Mac, turn on
+  **AirPlay Receiver** and allow AirPlay for **Anyone on the same network**.
 - Behind an SSDP relay/proxy, using a renderer with several network addresses, or on a
   network with public IP addresses? By default Go2TV only fetches DLNA device descriptions
   from private-network addresses (`10.x`, `172.16–31.x`, `192.168.x`, `169.254.x`,
@@ -338,13 +429,17 @@ URLs, and stop playback. For direct control, use the Go2TV GUI or CLI.
 
 - Try again with **Transcode** enabled (`-tc` in the CLI). It requires FFmpeg.
 - Check the firewall's TCP port range below; the TV fetches media from your computer.
+- AirPlay: an unsupported file shows no error on the receiver. Go2TV reports
+  "could not play" after about 20 seconds; cast again with `-tc`. A Mac must
+  accept the AirPlay request each time it asks.
 
 ### Firewall Configuration
 
 If you're behind a firewall, allow inbound traffic from devices on your local network:
 
 - `3339-3438/udp` for DLNA/UPnP device discovery
-- `3500-4499/tcp` for the local HTTP media server used by DLNA and Chromecast playback
+- `3500-4499/tcp` for the local HTTP media server used by DLNA, Chromecast and AirPlay playback
+- UDP *from* source port `5353` (mDNS replies for Chromecast and AirPlay discovery; they arrive on a random local port, so opening port 5353 itself does not help), e.g. `sudo ufw allow proto udp from 192.168.0.0/16 port 5353` or nftables `ip saddr 192.168.0.0/16 udp sport 5353 accept`. Windows and macOS firewalls usually let these replies through already
 
 ---
 
@@ -360,7 +455,8 @@ requests to private addresses your computer can reach (other VLANs, VPN or conta
 networks); with **Relaxed Device Discovery** on, any LAN device can do so without
 forging, also to public addresses that answered themselves; and Chromecast (mDNS)
 discovery still makes TCP connection checks to the addresses it is told about.
-IPv6 description URLs are not used.
+AirPlay (mDNS) discovery makes no connection checks; Go2TV contacts an AirPlay
+receiver only when you pair or cast. IPv6 description URLs are not used.
 
 **Chromecast receiver**
 

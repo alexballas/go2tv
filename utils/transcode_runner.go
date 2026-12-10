@@ -1,7 +1,6 @@
 package utils
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -47,6 +46,24 @@ func runFFmpegTranscode(
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	// A failed stdout copy can leave FFmpeg blocked on its full pipe forever.
+	// Cancel and reap the child promptly when the renderer closes the stream.
+	cw := &countingWriter{w: w, onError: cancel}
+	err := runFFmpegProcess(ctx, ff, input, in, cw, args)
+	return cw.n, err
+}
+
+// runFFmpegToDir runs FFmpeg that writes its own output files (HLS).
+func runFFmpegToDir(ctx context.Context, ff *exec.Cmd, input any, in string, args []string) error {
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	return runFFmpegProcess(ctx, ff, input, in, io.Discard, args)
+}
+
+// runFFmpegProcess starts FFmpeg, kills its tree when ctx ends and reaps it.
+// Failures carry the stderr tail; cancellation returns context.Cause(ctx).
+func runFFmpegProcess(ctx context.Context, ff *exec.Cmd, input any, in string, stdout io.Writer, args []string) error {
 	cmd := exec.Command(args[0], args[1:]...)
 	setSysProcAttr(cmd)
 
@@ -57,22 +74,20 @@ func runFFmpegTranscode(
 		// keep retries (e.g. hardware -> software encoder) deterministic.
 		f := input.(*os.File)
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return 0, fmt.Errorf("rewind ffmpeg input: %w", err)
+			return fmt.Errorf("rewind ffmpeg input: %w", err)
 		}
 		ff.Stdin = f
 	case "pipe:0":
 		ff.Stdin = input.(io.Reader)
 	}
 
-	// A failed stdout copy can leave FFmpeg blocked on its full pipe forever.
-	// Cancel and reap the child promptly when the renderer closes the stream.
-	cw := &countingWriter{w: w, onError: cancel}
-	var stderr bytes.Buffer
-	ff.Stdout = cw
-	ff.Stderr = &stderr
+	// Jobs may log for hours; keep only the tail errors report.
+	stderr := &tailWriter{limit: ffmpegStderrKeep}
+	ff.Stdout = stdout
+	ff.Stderr = stderr
 
 	if err := processutil.Start(ff); err != nil {
-		return 0, fmt.Errorf("%w: %s", err, tailFFmpegStderr(strings.TrimSpace(stderr.String())))
+		return fmt.Errorf("%w: %s", err, tailFFmpegStderr(strings.TrimSpace(stderr.String())))
 	}
 
 	done := make(chan error, 1)
@@ -91,17 +106,37 @@ func runFFmpegTranscode(
 		case <-done:
 		case <-time.After(transcodeReapTimeout):
 		}
-		return cw.n, context.Cause(ctx)
+		return context.Cause(ctx)
 	case err := <-done:
 		if ctx.Err() != nil {
-			return cw.n, context.Cause(ctx)
+			return context.Cause(ctx)
 		}
 		if err != nil {
-			return cw.n, fmt.Errorf("%w: %s", err, tailFFmpegStderr(strings.TrimSpace(stderr.String())))
+			return fmt.Errorf("%w: %s", err, tailFFmpegStderr(strings.TrimSpace(stderr.String())))
 		}
-		return cw.n, nil
+		return nil
 	}
 }
+
+// ffmpegStderrKeep bounds retained stderr; errors show ffmpegStderrTail.
+const ffmpegStderrKeep = 4 << 10
+
+// tailWriter keeps the last limit bytes. exec copies stderr from a single
+// goroutine and String is read after Wait, so it needs no lock.
+type tailWriter struct {
+	buf   []byte
+	limit int
+}
+
+func (t *tailWriter) Write(p []byte) (int, error) {
+	t.buf = append(t.buf, p...)
+	if over := len(t.buf) - t.limit; over > 0 {
+		t.buf = append(t.buf[:0], t.buf[over:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailWriter) String() string { return string(t.buf) }
 
 // Only retry replayable input before any bytes reach the renderer. Even a
 // container header makes a restart unsafe on the same HTTP response.
@@ -110,9 +145,23 @@ func runTranscodeWithFallback(
 	plan videoEncoderPlan, profile videoEncoderProfile, hw string,
 	buildArgs func(videoEncoderPlan, string) []string, logger *slog.Logger,
 ) error {
+	return runWithEncoderFallback(ctx, in, plan, profile, hw, buildArgs, logger, func(args []string) (bool, error) {
+		written, err := runFFmpegTranscode(ctx, ff, input, in, w, args)
+		return written != 0, err
+	})
+}
+
+// runWithEncoderFallback retries hardware decode -> software decode ->
+// software encode while a failed attempt produced nothing a receiver saw.
+func runWithEncoderFallback(
+	ctx context.Context, in string,
+	plan videoEncoderPlan, profile videoEncoderProfile, hw string,
+	buildArgs func(videoEncoderPlan, string) []string, logger *slog.Logger,
+	attempt func(args []string) (produced bool, err error),
+) error {
 	for {
-		if err := ctx.Err(); err != nil {
-			return err
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
 		}
 		decoder := hw
 		if decoder == "" {
@@ -124,11 +173,11 @@ func runTranscodeWithFallback(
 			// for codecs unsupported by the selected hardware decoder.
 			logger.DebugContext(ctx, "transcode attempt", "profile", profile, "requested_decoder", decoder, "encoder", plan.codec, "args", args)
 		}
-		written, err := runFFmpegTranscode(ctx, ff, input, in, w, args)
+		produced, err := attempt(args)
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return context.Cause(ctx)
 		}
-		if err == nil || in == "pipe:0" || written != 0 {
+		if err == nil || in == "pipe:0" || produced {
 			return err
 		}
 		failedEncoder := plan.codec

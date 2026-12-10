@@ -29,15 +29,21 @@ var ErrNoVideoEncoder = errors.New("no usable H.264 encoder: hardware encoding u
 // V4L2/SBC              5/10/20
 // Chromecast raw        5 max/1 buffer; NVENC 10/20/40
 // Chromecast file       10/20/40 for NVENC/AMF/VAAPI/QSV; 5/10/20 otherwise
+// AirPlay HLS           as Chromecast file; IDR every 2s for 6s segments
 // DLNA                  NVENC 10/20/40; MediaCodec/V4L2 5/10/20; others default
-// Software              CRF 23; raw 5/1 max/buffer; file 10/20 max/buffer; DLNA uncapped
+// Software              CRF 23; raw 5/1 max/buffer; file/AirPlay 10/20 max/buffer; DLNA uncapped
 type videoEncoderProfile string
 
 const (
 	videoEncoderProfileDLNA           videoEncoderProfile = "dlna"
 	videoEncoderProfileChromecastFile videoEncoderProfile = "chromecast_file"
 	videoEncoderProfileChromecastRaw  videoEncoderProfile = "chromecast_raw"
+	// videoEncoderProfileAirPlay: H.264 High 4.1 for fMP4 HLS segments.
+	videoEncoderProfileAirPlay videoEncoderProfile = "airplay"
 )
+
+// airPlayKeyframeArgs force an IDR every 2s so 6s HLS segments cut exactly.
+var airPlayKeyframeArgs = []string{"-force_key_frames", "expr:gte(t,n_forced*2)"}
 
 type videoEncoderPlan struct {
 	codec      string
@@ -377,6 +383,19 @@ func transcodeSoftwareCodecArgs(profile videoEncoderProfile) []string {
 			"-maxrate", "5M",
 			"-bufsize", "1M",
 		}
+	case videoEncoderProfileAirPlay:
+		// No zerolatency: HLS files need no low-delay tuning, and frame
+		// threading encodes faster than sliced threads.
+		return append([]string{
+			"-c:v", "libx264",
+			"-profile:v", "high",
+			"-level", "4.1",
+			"-preset", "ultrafast",
+			"-crf", "23",
+			"-maxrate", "10M",
+			"-bufsize", "20M",
+			"-sc_threshold", "0",
+		}, airPlayKeyframeArgs...)
 	default:
 		return []string{
 			"-c:v", "libx264",
@@ -392,6 +411,14 @@ func transcodeSoftwareCodecArgs(profile videoEncoderProfile) []string {
 }
 
 func transcodeHardwareCodecArgs(profile videoEncoderProfile, codec string) []string {
+	args := transcodeHardwareCodecArgsForCodec(profile, codec)
+	if profile == videoEncoderProfileAirPlay {
+		return append(args, airPlayKeyframeArgs...)
+	}
+	return args
+}
+
+func transcodeHardwareCodecArgsForCodec(profile videoEncoderProfile, codec string) []string {
 	args := transcodeHardwareBaseCodecArgs(profile, codec)
 	switch codec {
 	case "h264_nvenc":
@@ -420,7 +447,7 @@ func transcodeHardwareBaseCodecArgs(profile videoEncoderProfile, codec string) [
 		}
 		return append(args, "-g", "30", "-rc", "vbr", "-b:v", "10M", "-maxrate", "20M", "-bufsize", "40M")
 	}
-	if profile == videoEncoderProfileChromecastFile &&
+	if (profile == videoEncoderProfileChromecastFile || profile == videoEncoderProfileAirPlay) &&
 		(codec == "h264_amf" || codec == "h264_vaapi" || codec == "h264_qsv") {
 		return []string{
 			"-c:v", codec,

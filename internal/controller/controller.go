@@ -27,7 +27,14 @@ const (
 	actorQueueSize    = 64
 	callbackQueueSize = 128
 	artworkTimeout    = 1500 * time.Millisecond
+	// airplayOperationTimeout floors AirPlay load and seek I/O. A Mac holds
+	// SETUP until its accept prompt is answered (up to 120s), then the
+	// receiver needs time to start the item, often behind a starting FFmpeg
+	// job; a transcode gets airplaycast.TranscodeStartTimeout to start.
+	airplayOperationTimeout = 3 * time.Minute
 )
+
+const protocolAirPlay = "AirPlay"
 
 type message struct {
 	fn   func(*actorState)
@@ -491,6 +498,18 @@ func fail(requestID string, revision uint64, err error) Result {
 		message = "device supports audio only"
 	case code == CodeQueueLimit:
 		message = "queue too large"
+	case code == CodePairingRequired:
+		message = "pair with this AirPlay device first"
+	case errors.Is(err, playback.ErrNotAccepted):
+		message = "accept the AirPlay request on the device, then try again"
+	case errors.Is(err, playback.ErrAirPlayCannotFetch):
+		message = "device could not load the media; check that a firewall is not blocking go2tv"
+	case code == CodeUnsupported && errors.Is(err, playback.ErrFFmpegRequired):
+		message = "FFmpeg is needed to play this media on this device"
+	case code == CodeUnsupported:
+		message = "not supported by this device"
+	case code == CodeUnplayable:
+		message = "device could not play this media"
 	case errors.Is(err, ErrSeekUnsupported), errors.Is(err, playback.ErrSeekUnsupported):
 		message = "seek unsupported"
 	case errors.Is(err, playback.ErrSeekNegative), errors.Is(err, playback.ErrSeekPastDuration):
@@ -1242,15 +1261,22 @@ func (s *actorState) beginPlay(request PlayRequest, response chan<- Result) {
 	s.pending = operation
 	gapless := s.desiredGapless(item.ID(), target)
 	automaticTorrentSubtitles := !s.policy.DisableTorrentSubtitles
-	burnChromecastSubtitles := s.policy.BurnChromecastSubtitles
-	transcode, subtitle := s.transcode, s.subtitle
-	// A non-default audio track is transcoded through FFmpeg.
+	burnSubtitles := s.policy.BurnChromecastSubtitles
+	// The auto-skip timer advances images only with AutoPlayNext; an AirPlay
+	// still must outlast it or the receiver ends the item first.
+	var imageDuration time.Duration
+	if s.policy.AutoPlayNext && s.policy.ImageDurationSeconds > 0 {
+		imageDuration = time.Duration(s.policy.ImageDurationSeconds) * time.Second
+	}
+	transcode, subtitle := s.transcode || request.forceTranscode, s.subtitle
+	// A non-default audio track is transcoded through FFmpeg. The AirPlay
+	// server remuxes it with only the audio re-encoded.
 	audioTrack := s.audioOverride()
-	if audioTrack > 0 {
+	if audioTrack > 0 && target.Protocol != protocolAirPlay {
 		transcode = true
 	}
 	s.controller.goOwned(func() {
-		s.controller.playIO(opCtx, operation, target, item, media, old, request, response, transcode, subtitle, audioTrack, gapless, automaticTorrentSubtitles, burnChromecastSubtitles)
+		s.controller.playIO(opCtx, operation, target, item, media, old, request, response, transcode, subtitle, audioTrack, gapless, automaticTorrentSubtitles, burnSubtitles, imageDuration)
 	})
 }
 
@@ -1261,6 +1287,14 @@ type playCompletion struct {
 	err        error
 	request    PlayRequest
 	response   chan<- Result
+	// retry replays a failed load transcoded; see transcodeRetryable.
+	retry *playRetry
+}
+
+type playRetry struct {
+	target playback.Device
+	itemID string
+	media  MediaRef
 }
 
 type existingLoader interface {
@@ -1279,35 +1313,43 @@ type callbackStopSuppressor interface {
 	SuppressCallbackStops(uint64, bool) error
 }
 
-func (c *Controller) playIO(ctx context.Context, operation *playOperation, target playback.Device, item mediamodel.QueueItem, media MediaRef, old *activeSession, request PlayRequest, response chan<- Result, transcode bool, subtitle SubtitleRef, audioTrack int, gapless *gaplessCandidate, automaticTorrentSubtitles, burnChromecastSubtitles bool) {
+func (c *Controller) playIO(ctx context.Context, operation *playOperation, target playback.Device, item mediamodel.QueueItem, media MediaRef, old *activeSession, request PlayRequest, response chan<- Result, transcode bool, subtitle SubtitleRef, audioTrack int, gapless *gaplessCandidate, automaticTorrentSubtitles, burnSubtitles bool, imageDuration time.Duration) {
 	generation := operation.generation
-	ioCtx, timeoutCancel := operationContext(ctx, request.ctx, c.cfg.OperationTimeout)
+	ioCtx, timeoutCancel := operationContext(ctx, request.ctx, c.ioTimeout(target))
 	defer timeoutCancel()
 	live := media.Live
-	if live != nil {
+	airplay := target.Protocol == protocolAirPlay
+	switch {
+	case live != nil:
 		subtitle, automaticTorrentSubtitles = SubtitleRef{}, false
-	} else if target.Protocol == "Chromecast" {
+	case target.Protocol == "Chromecast":
 		transcode = playback.ChromecastTranscodeEnabled(transcode, media.Name, mediaMIME(media, item.MediaKind()))
+	case airplay:
+		// HLS plays as is; images always become a still video.
+		transcode = transcode && item.MediaKind() != mediamodel.MediaKindImage &&
+			!strings.EqualFold(media.extension(), ".m3u8") && !isHLSMediaType(mediaMIME(media, item.MediaKind()))
 	}
-	var reusedCast existingLoader
+	var reused existingLoader
 	var routeAdder mediaRouteAdder
 	if old != nil {
-		if target.Protocol == "Chromecast" && old.target.ID == target.ID && old.reusable {
-			reusedCast, _ = old.transport.(existingLoader)
+		if hasReceiverSession(target) && old.target.ID == target.ID && old.reusable {
+			reused, _ = old.transport.(existingLoader)
 		}
-		if reusedCast != nil && !old.server.Transcode && old.server.Subtitle == nil && !transcode && !subtitle.valid() {
+		// AirPlay media is prepared per item (remux, still video), so its
+		// server always restarts.
+		if reused != nil && !airplay && !old.server.Transcode && old.server.Subtitle == nil && !transcode && !subtitle.valid() {
 			routeAdder, _ = c.cfg.MediaServer.(mediaRouteAdder)
 		}
 		var err error
 		switch {
 		case routeAdder != nil:
-		case reusedCast != nil:
+		case reused != nil:
 			err = c.cfg.MediaServer.Stop(ioCtx)
 		default:
 			err = transitionSession(ioCtx, old, c.cfg.MediaServer, c.cfg.OperationTimeout)
 		}
 		if err != nil {
-			if reusedCast != nil {
+			if reused != nil {
 				_ = cleanupTransport(old.transport, c.cfg.MediaServer, c.cfg.OperationTimeout)
 			} else {
 				_ = cleanupMediaServer(c.cfg.MediaServer, c.cfg.OperationTimeout)
@@ -1317,7 +1359,7 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 		}
 	}
 	if err := ioCtx.Err(); err != nil {
-		if reusedCast != nil {
+		if reused != nil {
 			_ = cleanupTransport(old.transport, c.cfg.MediaServer, c.cfg.OperationTimeout)
 		}
 		c.completePlay(playCompletion{generation: generation, operation: operation, err: err, request: request, response: response})
@@ -1325,9 +1367,12 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 	}
 	var transport Transport
 	var err error
-	if reusedCast != nil {
+	if reused != nil {
 		transport = old.transport
 	} else {
+		if airplay && c.cfg.Logger != nil {
+			c.cfg.Logger.Info("Connecting to " + target.Name + "; accept the AirPlay request on the device if asked")
+		}
 		transport, err = c.cfg.TransportFactory.Open(ioCtx, target)
 		if err != nil {
 			c.completePlay(playCompletion{generation: generation, operation: operation, err: err, request: request, response: response})
@@ -1348,6 +1393,9 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 		}
 	}
 	serverRequest := playback.ServerRequest{Media: opener, MediaExt: media.extension(), MediaType: mediaMIME(media, item.MediaKind()), Transcode: transcode, Target: target, AudioTrack: audioTrack}
+	if item.MediaKind() == mediamodel.MediaKindImage {
+		serverRequest.ImageDuration = imageDuration
+	}
 	if transcode && target.Protocol == "Chromecast" {
 		serverRequest.MediaExt = ".mp4"
 		serverRequest.MediaType = "video/mp4"
@@ -1356,20 +1404,23 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 		serverRequest.MediaExt = liveExtension(live.URL)
 		serverRequest.Live = &playback.LiveSource{URL: live.URL, OnTitle: c.liveTitles(generation)}
 		// Transcoding re-encodes the station to AAC for receivers that
-		// cannot play its codec.
-		if transcode {
+		// cannot play its codec. The AirPlay server picks its own output.
+		if transcode && !airplay {
 			serverRequest.MediaExt, serverRequest.MediaType = ".aac", utils.AudioTranscodeMediaType
 		}
 	}
+	// AirPlay shows text subtitles as a WebVTT rendition and burns them only
+	// on request; Chromecast burns only transcoded video.
+	burn := burnSubtitles && (airplay || transcode && target.Protocol == "Chromecast")
 	if subtitle.valid() {
 		serverRequest.Subtitle, serverRequest.SubtitleExt = subtitle.Open, subtitle.extension()
-		serverRequest.BurnSubtitle = transcode && target.Protocol == "Chromecast" && burnChromecastSubtitles
+		serverRequest.BurnSubtitle = burn
 	}
 	if !subtitle.valid() && automaticTorrentSubtitles {
 		switch strings.ToLower(media.extension()) {
 		case ".mkv", ".webm":
 			serverRequest.TorrentSource = media.TorrentSource
-			serverRequest.BurnSubtitle = transcode && target.Protocol == "Chromecast" && burnChromecastSubtitles
+			serverRequest.BurnSubtitle = burn
 		}
 	}
 	duration := 0.0
@@ -1408,11 +1459,15 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 		Transcode:          transcode,
 		Metadata:           metadata.Media{Title: item.BaseName()},
 	}
+	if err == nil {
+		c.applyRouteForm(ioCtx, route, item.MediaKind(), media, live != nil, &loadRequest)
+	}
 	if live != nil {
 		loadRequest.Live, loadRequest.Seekable = true, false
 		loadRequest.Metadata = metadata.Media{Title: media.Name, AudioOnly: item.MediaKind() == mediamodel.MediaKindAudio}
 		// Receivers that fetch the station themselves keep its origin for
-		// relative HLS segments and avoid a relay hop.
+		// relative HLS segments and avoid a relay hop. The AirPlay server
+		// decides for other stations, since codec support needs a probe.
 		if !transcode && (live.HLS || target.Protocol == "Chromecast") {
 			loadRequest.MediaURL = live.URL
 		}
@@ -1423,11 +1478,11 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 			err = activator.ActivateCallbacks(generation)
 		}
 	}
-	if err == nil && reusedCast != nil {
-		err = reusedCast.LoadOnExisting(ioCtx, loadRequest)
+	if err == nil && reused != nil {
+		err = reused.LoadOnExisting(ioCtx, loadRequest)
 		if err != nil && ioCtx.Err() == nil {
 			if c.cfg.Logger != nil {
-				c.cfg.Logger.Debug("Chromecast receiver reuse failed; retrying fresh connection: " + err.Error())
+				c.cfg.Logger.Debug(target.Protocol + " receiver reuse failed; retrying fresh connection: " + err.Error())
 			}
 			_ = rendererCleanup(transport, c.cfg.OperationTimeout, func(ctx context.Context, transport Transport) error {
 				return transport.Close(ctx)
@@ -1455,15 +1510,20 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 	}
 	// Chromecast LOAD autoplays. Calling Play before its media session status
 	// arrives fails with "media not yet initialised" and tears down a good load.
-	if err == nil && target.Protocol != "Chromecast" {
+	// An AirPlay load starts the item itself.
+	if err == nil && target.Protocol != "Chromecast" && !airplay {
 		err = transport.Play(ioCtx)
 	}
 	if err != nil {
 		_ = cleanupTransport(transport, c.cfg.MediaServer, c.cfg.OperationTimeout)
-		c.completePlay(playCompletion{generation: generation, operation: operation, err: err, request: request, response: response})
+		completion := playCompletion{generation: generation, operation: operation, err: err, request: request, response: response}
+		if transcodeRetryable(target, media, item.MediaKind(), transcode, err) {
+			completion.retry = &playRetry{target: target, itemID: item.ID(), media: media}
+		}
+		c.completePlay(completion)
 		return
 	}
-	session := &activeSession{generation: generation, target: target, itemID: item.ID(), media: media, subtitle: subtitle, kind: item.MediaKind(), transport: transport, server: serverRequest, load: loadRequest, routeIDs: routeIDs, ctx: ctx, cancel: operation.cancel, reusable: true, imageReady: target.Protocol != "Chromecast", expectedDuration: int(loadRequest.Duration)}
+	session := &activeSession{generation: generation, target: target, itemID: item.ID(), media: media, subtitle: subtitle, kind: item.MediaKind(), transport: transport, server: serverRequest, load: loadRequest, routeIDs: routeIDs, ctx: ctx, cancel: operation.cancel, reusable: true, imageReady: !rendererReportsImage(target), expectedDuration: int(loadRequest.Duration)}
 	if gapless != nil {
 		queued, queueErr := c.queueGapless(ioCtx, session, gapless)
 		if queueErr != nil {
@@ -1477,6 +1537,76 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 		}
 	}
 	c.completePlay(playCompletion{generation: generation, operation: operation, session: session, request: request, response: response})
+}
+
+// applyRouteForm adopts the media form a server produced, e.g. AirPlay HLS.
+// Images keep their own MIME type so the transport holds the still frame.
+// A growing HLS playlist reports no duration, so the source is probed when
+// the server did not supply one.
+func (c *Controller) applyRouteForm(ctx context.Context, route playback.MediaRoute, kind mediamodel.MediaKind, media MediaRef, live bool, load *playback.LoadRequest) {
+	if route.MediaType == "" {
+		return
+	}
+	if kind != mediamodel.MediaKindImage {
+		load.MediaType = route.MediaType
+	}
+	load.Seekable = route.Seekable
+	load.Transcode = load.Transcode || route.Transcoded
+	duration := route.Duration
+	if duration <= 0 && load.Duration <= 0 && !live && kind != mediamodel.MediaKindImage && isHLSMediaType(route.MediaType) && c.cfg.DurationProbe != nil && media.OpenDirect != nil {
+		if probed, err := c.cfg.DurationProbe(ctx, media.OpenDirect); err == nil && probed > 0 {
+			duration = probed
+		}
+	}
+	if duration > 0 {
+		load.Duration = duration
+	}
+}
+
+func isHLSMediaType(mediaType string) bool {
+	return utils.IsHLSStream("", mediaType)
+}
+
+// hasReceiverSession reports protocols whose receiver session outlives one
+// item: Chromecast and AirPlay load the next item on it. A dead session is
+// closed without a Stop.
+func hasReceiverSession(target playback.Device) bool {
+	return target.Protocol == "Chromecast" || target.Protocol == protocolAirPlay
+}
+
+// rendererReportsImage reports receivers whose status says when an image is
+// shown; the image timer waits for it.
+func rendererReportsImage(target playback.Device) bool {
+	return target.Protocol == "Chromecast" || target.Protocol == protocolAirPlay
+}
+
+// transcodeRetryable reports an untranscoded AirPlay video the receiver never
+// started. Receivers send no error for unplayable media, so a transcoded
+// replay is the only recovery short of failing.
+func transcodeRetryable(target playback.Device, media MediaRef, kind mediamodel.MediaKind, transcoded bool, err error) bool {
+	return target.Protocol == protocolAirPlay && !transcoded && media.Live == nil && media.OpenTranscode != nil &&
+		kind == mediamodel.MediaKindVideo && errors.Is(err, ErrUnplayable)
+}
+
+// ioTimeout bounds one load or seek on target.
+func (c *Controller) ioTimeout(target playback.Device) time.Duration {
+	if target.Protocol == protocolAirPlay {
+		return max(c.cfg.OperationTimeout, airplayOperationTimeout)
+	}
+	return c.cfg.OperationTimeout
+}
+
+// playbackFailure is the snapshot LastError for a failed session.
+func playbackFailure(err error) string {
+	switch {
+	case errors.Is(err, ErrPairingRequired), errors.Is(err, ErrUnplayable), errors.Is(err, playback.ErrNotAccepted),
+		errors.Is(err, playback.ErrAirPlayCannotFetch):
+		return fail("", 0, err).Message
+	case errors.Is(err, playback.ErrAirPlayFailed):
+		return "device reported a playback error"
+	default:
+		return "playback failed"
+	}
 }
 
 func liveExtension(streamURL string) string {
@@ -1588,7 +1718,9 @@ func (c *Controller) startMonitor(session *activeSession) {
 		cfg.InitialPosition, cfg.InitialDuration = hint.Current, hint.Duration
 		session.seekHint = nil
 	}
-	c.goOwned(func() { c.cfg.RunMonitor(session.ctx, cfg, session.target, session.transport) })
+	// A seek swaps session.ctx; capture this monitor's own.
+	ctx, target, transport := session.ctx, session.target, session.transport
+	c.goOwned(func() { c.cfg.RunMonitor(ctx, cfg, target, transport) })
 }
 
 func (c *Controller) queueGapless(ctx context.Context, active *activeSession, candidate *gaplessCandidate) (*gaplessSession, error) {
@@ -1812,7 +1944,7 @@ func teardownSession(ctx context.Context, session *activeSession, server playbac
 			return gapless.ClearNext(ctx)
 		}))
 	}
-	if !session.rendererStopped && (session.target.Protocol != "Chromecast" || session.reusable) {
+	if !session.rendererStopped && (!hasReceiverSession(session.target) || session.reusable) {
 		result = errors.Join(result, rendererCleanup(session.transport, closeTimeout, func(ctx context.Context, transport Transport) error {
 			return transport.Stop(ctx)
 		}))
@@ -1843,7 +1975,7 @@ func transitionSession(ctx context.Context, session *activeSession, server playb
 			return gapless.ClearNext(ctx)
 		})
 	}
-	if !session.rendererStopped && (session.target.Protocol != "Chromecast" || session.reusable) {
+	if !session.rendererStopped && (!hasReceiverSession(session.target) || session.reusable) {
 		_ = rendererCleanup(session.transport, closeTimeout, func(ctx context.Context, transport Transport) error {
 			return transport.Stop(ctx)
 		})
@@ -1873,7 +2005,20 @@ func (c *Controller) completePlay(completion playCompletion) {
 			}
 			s.pending = nil
 			s.mutation = false
-			s.active, s.state, s.lastError, s.terminal = nil, PlaybackStateStopped, "playback failed", playback.TerminalError
+			if retry := completion.retry; retry != nil {
+				s.active = nil
+				if c.cfg.Logger != nil {
+					c.cfg.Logger.Warning("Device could not play " + retry.media.Name + "; retrying with transcoding")
+					c.cfg.Logger.Debug("Playback failure detail: " + completion.err.Error())
+				}
+				completion.operation.finish()
+				actorResponded = true
+				request := s.replayRequest(retry.target, retry.itemID, retry.media)
+				request.RequestID, request.ctx, request.forceTranscode = completion.request.RequestID, completion.request.ctx, true
+				s.beginPlay(request, completion.response)
+				return
+			}
+			s.active, s.state, s.lastError, s.terminal = nil, PlaybackStateStopped, playbackFailure(completion.err), playback.TerminalError
 			s.commit()
 			if c.cfg.Logger != nil {
 				c.cfg.Logger.Error("Playback failed")
@@ -2070,13 +2215,16 @@ func (c *Controller) Seek(ctx context.Context, request SeekRequest) Result {
 		active := s.active
 		var dlna playback.DLNATransport
 		var cast playback.ChromecastTransport
+		var airplay playback.AirPlayTransport
 		switch active.target.Protocol {
 		case "DLNA":
 			dlna, _ = active.transport.(playback.DLNATransport)
 		case "Chromecast":
 			cast, _ = active.transport.(playback.ChromecastTransport)
+		case protocolAirPlay:
+			airplay, _ = active.transport.(playback.AirPlayTransport)
 		}
-		if dlna == nil && cast == nil {
+		if dlna == nil && cast == nil && airplay == nil {
 			response <- fail(request.RequestID, s.revision, ErrSeekUnsupported)
 			return
 		}
@@ -2091,10 +2239,14 @@ func (c *Controller) Seek(ctx context.Context, request SeekRequest) Result {
 		sessionCtx, sessionCancel := context.WithCancelCause(c.ctx)
 		active.ctx, active.cancel, active.generation = sessionCtx, sessionCancel, generation
 		duration := s.duration
+		// Server-produced AirPlay HLS only seeks natively inside its
+		// produced range; past it the stream restarts at the target.
+		transcoded := active.server.Transcode || airplay != nil && isHLSMediaType(active.load.MediaType)
 		c.goOwned(func() {
-			ioCtx, cancel := operationContext(c.ctx, ctx, c.cfg.OperationTimeout)
+			ioCtx, cancel := operationContext(c.ctx, ctx, c.ioTimeout(active.target))
 			defer cancel()
 			var err error
+			var result playback.SeekResult
 			if activator, ok := active.transport.(callbackActivator); ok {
 				err = activator.ActivateCallbacks(generation)
 			}
@@ -2106,8 +2258,8 @@ func (c *Controller) Seek(ctx context.Context, request SeekRequest) Result {
 				}
 			}
 			if err == nil {
-				engine := playback.NewSeekEngine(dlna, cast, c.cfg.MediaServer)
-				_, err = engine.Seek(ioCtx, playback.SeekRequest{Protocol: active.target.Protocol, Transcoded: active.server.Transcode, Seconds: request.Seconds, Duration: duration, Server: active.server, Load: active.load})
+				engine := playback.NewSeekEngine(dlna, cast, c.cfg.MediaServer).WithAirPlay(airplay)
+				result, err = engine.SeekWithResult(ioCtx, playback.SeekRequest{Protocol: active.target.Protocol, Transcoded: transcoded, Seconds: request.Seconds, Duration: duration, Server: active.server, Load: active.load})
 			}
 			if suppressor != nil {
 				clearErr := suppressor.SuppressCallbackStops(generation, false)
@@ -2128,10 +2280,17 @@ func (c *Controller) Seek(ctx context.Context, request SeekRequest) Result {
 					response <- fail(request.RequestID, s.revision, err)
 					return
 				}
-				if active.server.Transcode {
+				switch {
+				case airplay != nil:
+					// A native seek inside produced HLS keeps its offset.
+					if result.Restarted {
+						active.server.SeekOffset = result.SeekOffset
+						active.seekOffset = result.SeekOffset
+					}
+				case active.server.Transcode:
 					active.server.SeekOffset = request.Seconds
 					active.seekOffset = request.Seconds
-				} else if active.target.Protocol == "DLNA" && duration > 0 {
+				case active.target.Protocol == "DLNA" && duration > 0:
 					// Renderers resume on the next keyframe, past the target.
 					active.seekHint = &playback.Position{Current: request.Seconds + 1, Duration: duration}
 				}
@@ -2262,6 +2421,12 @@ func (c *Controller) deviceControl(ctx context.Context, mutation Mutation, call 
 				response <- fail(mutation.RequestID, s.revision, ErrNoDevice)
 				return
 			}
+			// A second AirPlay session would seize the receiver, and its
+			// close would stop whatever is playing there.
+			if device.Protocol == protocolAirPlay {
+				response <- fail(mutation.RequestID, s.revision, ErrNoSession)
+				return
+			}
 			target, transient = device, true
 			if c.cfg.TransportFactory == nil {
 				response <- fail(mutation.RequestID, s.revision, ErrInvalidOperation)
@@ -2351,7 +2516,8 @@ func (s *actorState) monitor(event playback.MonitorEvent) {
 	if event.TimerEpoch != 0 && event.TimerEpoch != s.active.imageEpoch {
 		return
 	}
-	if s.active.target.Protocol == "Chromecast" && event.Err != nil {
+	// A failed receiver session is dialed afresh for the next item.
+	if hasReceiverSession(s.active.target) && event.Err != nil {
 		s.active.reusable = false
 	}
 	if event.Terminal != "" && s.mutation {
@@ -2393,11 +2559,14 @@ func (s *actorState) monitor(event playback.MonitorEvent) {
 			}
 		}
 	}
-	if event.ImageReady && s.active.kind == mediamodel.MediaKindImage && s.active.target.Protocol == "Chromecast" && !s.active.imageReady {
+	if event.ImageReady && s.active.kind == mediamodel.MediaKindImage && rendererReportsImage(s.active.target) && !s.active.imageReady {
 		s.active.imageReady, changed = true, true
 		s.syncImageTimer()
 	}
 	if event.Terminal != "" {
+		if event.Terminal == playback.TerminalError && s.retryTranscoded(s.active, event.Err) {
+			return
+		}
 		s.active.rendererStopped = s.active.target.Protocol == "DLNA" && event.DLNAStopped
 		if event.Recovery == playback.RecoveryGaplessHandoffFailed {
 			if s.gaplessStrikes == nil {
@@ -2427,7 +2596,7 @@ func (s *actorState) monitor(event playback.MonitorEvent) {
 		}
 		s.terminal, s.state, changed = event.Terminal, PlaybackStateStopped, true
 		if event.Terminal == playback.TerminalError {
-			s.lastError = "playback failed"
+			s.lastError = playbackFailure(event.Err)
 		}
 		active := s.active
 		active.cancel(event.Terminal)
@@ -2582,13 +2751,7 @@ func (s *actorState) followup(previous *activeSession) bool {
 	}
 	targetCopy := previous.target
 	if s.policy.LoopSelected {
-		request := PlayRequest{target: &targetCopy}
-		if queueIndex(s.queue, previous.itemID) >= 0 {
-			request.QueueItemID = previous.itemID
-		} else {
-			mediaCopy := previous.media
-			request.media = &mediaCopy
-		}
+		request := s.replayRequest(previous.target, previous.itemID, previous.media)
 		response := make(chan Result, 1)
 		generation := s.generation
 		s.beginPlay(request, response)
@@ -2616,6 +2779,34 @@ func (s *actorState) followup(previous *activeSession) bool {
 	response := make(chan Result, 1)
 	generation := s.generation
 	s.beginPlay(PlayRequest{QueueItemID: item.ID(), target: &targetCopy}, response)
+	return s.mutation && s.generation > generation
+}
+
+// replayRequest plays itemID again, or media when it left the queue.
+func (s *actorState) replayRequest(target playback.Device, itemID string, media MediaRef) PlayRequest {
+	request := PlayRequest{target: &target}
+	if queueIndex(s.queue, itemID) >= 0 {
+		request.QueueItemID = itemID
+	} else {
+		request.media = &media
+	}
+	return request
+}
+
+// retryTranscoded replays an AirPlay video the receiver never started, now
+// transcoded. It reports whether the replay began.
+func (s *actorState) retryTranscoded(previous *activeSession, err error) bool {
+	if s.mutation || !transcodeRetryable(previous.target, previous.media, previous.kind, previous.server.Transcode, err) {
+		return false
+	}
+	if s.controller.cfg.Logger != nil {
+		s.controller.cfg.Logger.Warning("Device could not play " + previous.media.Name + "; retrying with transcoding")
+	}
+	request := s.replayRequest(previous.target, previous.itemID, previous.media)
+	request.forceTranscode = true
+	response := make(chan Result, 1)
+	generation := s.generation
+	s.beginPlay(request, response)
 	return s.mutation && s.generation > generation
 }
 

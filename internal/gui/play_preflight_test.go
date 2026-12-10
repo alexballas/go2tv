@@ -53,6 +53,26 @@ func TestPlaybackPreflight(t *testing.T) {
 			deviceAddress: "192.0.2.10",
 			want:          playbackPreflightReady,
 		},
+		{
+			name:          "new AirPlay playback needs no control URL",
+			hasMedia:      true,
+			deviceType:    devices.DeviceTypeAirPlay,
+			deviceAddress: "http://192.0.2.20:7000",
+			want:          playbackPreflightReady,
+		},
+		{
+			name:       "new AirPlay playback needs device",
+			hasMedia:   true,
+			deviceType: devices.DeviceTypeAirPlay,
+			want:       playbackPreflightMissingDevice,
+		},
+		{
+			name:          "DLNA with an address still needs its control URL",
+			hasMedia:      true,
+			deviceType:    devices.DeviceTypeDLNA,
+			deviceAddress: "http://192.0.2.30:8080/desc.xml",
+			want:          playbackPreflightMissingDevice,
+		},
 	}
 
 	for _, test := range tests {

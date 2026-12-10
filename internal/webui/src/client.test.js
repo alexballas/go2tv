@@ -201,6 +201,17 @@ function fixture() {
     "skip-forward",
     "audio-selection",
     "audio-track",
+    "pair-device",
+    "pair-modal",
+    "pair-form",
+    "pair-title",
+    "pair-message",
+    "pair-pin-field",
+    "pair-pin-label",
+    "pair-pin",
+    "pair-error",
+    "pair-submit",
+    "pair-cancel",
   ])
     ids[id] = new Node();
   ids["audio-track"].tag = "select";
@@ -1008,7 +1019,10 @@ test("shows selected names and silently retries revision conflicts", async () =>
     seconds: 12,
     expected_revision: 5,
   });
-  assert.equal(ids.toast.children.length, 0);
+  assert.deepEqual(
+    ids.toast.children.map((n) => n.textContent),
+    [],
+  );
   const retry = ws.sent.at(-1).id;
   ws.message({
     protocol_version: 1,
@@ -1020,7 +1034,10 @@ test("shows selected names and silently retries revision conflicts", async () =>
     seconds: 12,
     expected_revision: 6,
   });
-  assert.equal(ids.toast.children.length, 0);
+  assert.deepEqual(
+    ids.toast.children.map((n) => n.textContent),
+    [],
+  );
   const finalRetry = ws.sent.at(-1).id;
   ws.message({
     protocol_version: 1,
@@ -2611,4 +2628,320 @@ test("audio track picker lists tracks and locks during playback", async () => {
     true,
     "choice applies before casting",
   );
+});
+
+// airplayFixture selects an AirPlay receiver that still needs pairing.
+function airplayFixture() {
+  const fx = fixture(),
+    bootstrapFetch = fx.env.fetch;
+  fx.env.fetch = async (url) => {
+    const response = await bootstrapFetch(url),
+      body = await response.json();
+    return url === "/api/bootstrap"
+      ? {
+          ok: true,
+          json: async () => ({
+            ...body,
+            features: { ...body.features, airplay: true },
+            airplay_pairing: { status: "idle" },
+            snapshot: {
+              ...body.snapshot,
+              devices: [
+                {
+                  id: "ap-1",
+                  label: "Office Mac",
+                  protocol: "AirPlay",
+                  capabilities: ["pairing_required"],
+                },
+                ...body.snapshot.devices,
+              ],
+              selected_device_id: "ap-1",
+            },
+          }),
+        }
+      : response;
+  };
+  return fx;
+}
+const pairingState = (ws, payload) =>
+  ws.message({
+    protocol_version: 1,
+    type: "state.airplay_pairing",
+    payload: { device_id: "ap-1", device_name: "Office Mac", ...payload },
+  });
+
+test("AirPlay devices show their badge and a pair action until paired", async () => {
+  const { ids, env } = airplayFixture();
+  startClient(env);
+  await settle();
+  const ws = FakeSocket.instances[0];
+  ws.emit("open");
+  const badges = ids["device-trigger"].children[1].children;
+  assert.equal(badges[0].textContent, "AirPlay");
+  assert.equal(badges[0].dataset.kind, "airplay");
+  assert.equal(badges[1].dataset.kind, "pairing");
+  assert.equal(ids["pair-device"].hidden, false);
+  ws.message({
+    protocol_version: 1,
+    type: "state.devices",
+    payload: {
+      revision: 4,
+      devices: [{ id: "ap-1", label: "Office Mac", protocol: "AirPlay" }],
+    },
+  });
+  assert.equal(ids["device-trigger"].children[1].children.length, 1);
+  assert.equal(ids["pair-device"].hidden, true);
+});
+
+test("pairing dialog follows server state and sends a 4-digit PIN", async () => {
+  const { ids, env } = airplayFixture();
+  startClient(env);
+  await settle();
+  const ws = FakeSocket.instances[0];
+  ws.emit("open");
+  ids["pair-device"].emit("click");
+  assert.equal(ws.sent.at(-1).type, "airplay.pair_start");
+  assert.equal(ws.sent.at(-1).payload.device_id, "ap-1");
+  assert.equal(ids["pair-modal"].open, true);
+
+  pairingState(ws, { status: "waiting_accept" });
+  assert.equal(
+    ids["pair-message"].textContent,
+    "Accept the request on Office Mac.",
+  );
+  assert.equal(ids["pair-pin-field"].hidden, true);
+
+  pairingState(ws, { status: "enter_pin" });
+  assert.equal(ids["pair-pin-field"].hidden, false);
+  assert.equal(ids["pair-pin"].focused, true);
+  const sent = ws.sent.length;
+  ids["pair-pin"].value = "12";
+  ids["pair-form"].emit("submit");
+  assert.equal(ws.sent.length, sent, "short PIN stays local");
+  assert.equal(ids["pair-error"].hidden, false);
+  ids["pair-pin"].value = "4821";
+  const submit = ids["pair-form"].emit("submit");
+  assert.equal(submit.defaultPrevented, true);
+  assert.equal(ws.sent.at(-1).type, "airplay.pair_pin");
+  assert.equal(ws.sent.at(-1).payload.pin, "4821");
+
+  pairingState(ws, { status: "failed", error: "Wrong PIN." });
+  assert.equal(ids["pair-error"].textContent, "Wrong PIN.");
+  assert.equal(ids["pair-modal"].open, true);
+  ids["pair-cancel"].emit("click");
+  assert.equal(ids["pair-modal"].open, false);
+
+  ids["pair-device"].emit("click");
+  pairingState(ws, { status: "enter_pin" });
+  ids["pair-cancel"].emit("click");
+  assert.equal(ws.sent.at(-1).type, "airplay.pair_cancel");
+  assert.equal(ids["pair-modal"].open, false);
+});
+
+test("password receivers ask for the AirPlay password as free text", async () => {
+  const { ids, env } = airplayFixture();
+  startClient(env);
+  await settle();
+  const ws = FakeSocket.instances[0];
+  ws.emit("open");
+  ids["pair-device"].emit("click");
+
+  pairingState(ws, { status: "enter_pin", password: true });
+  assert.equal(
+    ids["pair-message"].textContent,
+    "Enter the AirPlay password of Office Mac.",
+  );
+  assert.equal(ids["pair-pin-label"].textContent, "Password");
+  const pin = ids["pair-pin"];
+  assert.equal(pin.type, "password");
+  assert.equal(pin.pattern || "", "", "no digit pattern blocks submit");
+  assert.equal(pin.maxlength || "", "");
+  assert.equal(pin.inputmode || "", "");
+  assert.equal(pin.focused, true);
+
+  const sent = ws.sent.length;
+  pin.value = "";
+  ids["pair-form"].emit("submit");
+  assert.equal(ws.sent.length, sent, "empty password stays local");
+  pin.value = " my pass #1 ";
+  ids["pair-form"].emit("submit");
+  assert.equal(ws.sent.at(-1).type, "airplay.pair_pin");
+  assert.equal(ws.sent.at(-1).payload.pin, " my pass #1 ", "sent as typed");
+  assert.equal(pin.value, "", "password not kept in the field");
+
+  pairingState(ws, { status: "verifying", password: true });
+  assert.equal(ids["pair-message"].textContent, "Checking the password…");
+  pairingState(ws, { status: "waiting_accept", password: true });
+  assert.equal(
+    ids["pair-message"].textContent,
+    "Accept the request on Office Mac.",
+  );
+  pairingState(ws, {
+    status: "enter_pin",
+    password: true,
+    error: "Wrong password, try again.",
+  });
+  assert.equal(ids["pair-error"].textContent, "Wrong password, try again.");
+  assert.equal(ids["pair-error"].hidden, false);
+
+  // A PIN receiver gets the digit field back.
+  ids["pair-cancel"].emit("click");
+  ids["pair-device"].emit("click");
+  pairingState(ws, { status: "enter_pin" });
+  assert.equal(
+    ids["pair-message"].textContent,
+    "Enter the 4-digit PIN shown on Office Mac.",
+  );
+  assert.equal(pin.type, "text");
+  assert.equal(pin.pattern, "[0-9]{4}");
+  assert.equal(ids["pair-pin-label"].textContent, "PIN");
+});
+
+test("a pairing_required play opens pairing and retries the play once", async () => {
+  const { ids, env } = airplayFixture();
+  const client = startClient(env);
+  await settle();
+  const ws = FakeSocket.instances[0];
+  ws.emit("open");
+  ids["play-toggle"].emit("click");
+  const play = ws.sent.at(-1);
+  assert.equal(play.type, "player.play");
+  ws.message({
+    protocol_version: 1,
+    type: "error",
+    id: play.id,
+    payload: { code: "pairing_required", message: "pair first" },
+  });
+  assert.equal(ids["pair-modal"].open, true);
+  const start = ws.sent.at(-1);
+  assert.equal(start.type, "airplay.pair_start");
+  assert.deepEqual(
+    ids.toast.children.map((n) => n.textContent),
+    [],
+  );
+  ws.message({
+    protocol_version: 1,
+    type: "ack",
+    id: start.id,
+    payload: { revision: 4 },
+  });
+
+  pairingState(ws, { status: "paired" });
+  assert.equal(ids["pair-modal"].open, false);
+  const retry = ws.sent.at(-1);
+  assert.equal(retry.type, "player.play");
+  assert.notEqual(retry.id, play.id);
+
+  ws.message({
+    protocol_version: 1,
+    type: "error",
+    id: retry.id,
+    payload: { code: "pairing_required", message: "pair first" },
+  });
+  assert.equal(ws.sent.at(-1).id, retry.id, "no second pairing loop");
+  assert.equal(ids["pair-modal"].open, false);
+  assert.equal(
+    ids.toast.children.at(-1).textContent,
+    "Pair with this AirPlay device first.",
+  );
+  assert.equal(client.pending.size, 0);
+});
+
+test("AirPlay volume needs a session and stays off after unsupported until the device changes", async () => {
+  const { ids, env } = airplayFixture();
+  startClient(env);
+  await settle();
+  const ws = FakeSocket.instances[0];
+  ws.emit("open");
+  const volumeDisabled = () => [
+    ids["volume-down"].disabled,
+    ids["volume-up"].disabled,
+    ids.mute.disabled,
+  ];
+  // The server refuses volume on idle AirPlay; enabled buttons only fail.
+  assert.deepEqual(volumeDisabled(), [true, true, true]);
+  ws.message({
+    protocol_version: 1,
+    type: "state.snapshot",
+    payload: {
+      revision: 4,
+      has_session: true,
+      active_device_id: "ap-1",
+      playback_state: "PLAYING",
+    },
+  });
+  assert.deepEqual(volumeDisabled(), [false, false, false]);
+  ids["volume-up"].emit("click");
+  ws.message({
+    protocol_version: 1,
+    type: "error",
+    id: ws.sent.at(-1).id,
+    payload: { code: "unsupported", message: "not supported by this device" },
+  });
+  assert.deepEqual(volumeDisabled(), [true, true, true]);
+  ws.message({
+    protocol_version: 1,
+    type: "state.snapshot",
+    payload: {
+      revision: 5,
+      has_session: false,
+      active_device_id: "",
+      playback_state: "STOPPED",
+      selected_device_id: "dev-2",
+    },
+  });
+  assert.deepEqual(volumeDisabled(), [false, false, false], "idle DLNA");
+});
+
+test("the AirPlay accept hint names the device the start goes to", async () => {
+  const hint =
+    "Waiting for Office Mac. Accept the AirPlay request on it if asked.";
+  const cases = [
+    {
+      name: "station play on selected AirPlay while DLNA plays",
+      session: { active_device_id: "dev-2", playback_state: "PLAYING" },
+      selected: "ap-1",
+      type: "radio.play",
+      payload: { station_id: "s1" },
+      want: hint,
+    },
+    {
+      name: "DLNA selected while AirPlay plays",
+      session: { active_device_id: "ap-1", playback_state: "PLAYING" },
+      selected: "dev-2",
+      type: "radio.play",
+      payload: { station_id: "s1" },
+    },
+    {
+      name: "resume of paused AirPlay with DLNA selected",
+      session: { active_device_id: "ap-1", playback_state: "PAUSED" },
+      selected: "dev-2",
+      type: "player.play",
+      payload: {},
+      want: hint,
+    },
+  ];
+  for (const tc of cases) {
+    const { ids, env, timers } = airplayFixture(),
+      client = startClient(env);
+    await settle();
+    const ws = FakeSocket.instances[0];
+    ws.emit("open");
+    ws.message({
+      protocol_version: 1,
+      type: "state.snapshot",
+      payload: {
+        revision: 4,
+        has_session: true,
+        selected_device_id: tc.selected,
+        ...tc.session,
+      },
+    });
+    const before = timers.length;
+    client.send(tc.type, tc.payload);
+    assert.equal(ws.sent.at(-1).type, tc.type, tc.name);
+    for (const fn of timers.slice(before)) fn();
+    const toasts = ids.toast.children.map((n) => n.textContent);
+    assert.equal(toasts.includes(hint), !!tc.want, `${tc.name}: ${toasts}`);
+  }
 });

@@ -1,0 +1,517 @@
+package utils
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// argsHave reports whether seq appears contiguously in args.
+func argsHave(args []string, seq ...string) bool {
+	for i := range args {
+		if i+len(seq) <= len(args) && slices.Equal(args[i:i+len(seq)], seq) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAirPlayHLSArgs(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "job%1")
+	software := transcodeSoftwareEncoderPlan(videoEncoderProfileAirPlay)
+	const deint = "bwdif=mode=send_frame:parity=auto:deint=interlaced"
+	interlaced := AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", Deinterlace: true, AudioCopy: true, AudioCodec: "aac"}
+	tt := []struct {
+		name   string
+		args   airPlayHLSArgs
+		plan   videoEncoderPlan
+		hw     string
+		want   [][]string
+		absent []string
+	}{
+		{
+			name: "hevc remux copies video as hvc1 into fMP4",
+			args: airPlayHLSArgs{d: AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, VideoTag: "hvc1", AudioCopy: true, AudioCodec: "eac3", AudioChannels: 6}, track: 2},
+			want: [][]string{
+				{"-map", "0:V:0?", "-map", "0:a:1"},
+				{"-c:v", "copy", "-tag:v", "hvc1"},
+				{"-c:a", "copy"},
+				{"-hls_playlist_type", "event", "-hls_flags", "independent_segments+temp_file", "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4"},
+				// The segment template must not expand the directory's %.
+				{"-hls_segment_filename", filepath.Join(strings.ReplaceAll(dir, "%", "%%"), "seg_%05d.m4s"), filepath.Join(dir, "stream.m3u8")},
+			},
+			// aac_adtstoasc rejects E-AC-3; -strict would add dvvC to hvc1.
+			absent: []string{"-ss", "-copyts", "-vf", "-bsf:a", "-strict", "-readrate"},
+		},
+		{
+			// MPEG-TS carries ADTS AAC, which the fMP4 muxer refuses as is.
+			name: "copied aac gets an audio specific config",
+			args: airPlayHLSArgs{d: AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, VideoTag: "avc1", AudioCopy: true, AudioCodec: "aac", AudioChannels: 2}},
+			want: [][]string{{"-c:a", "copy", "-bsf:a", "aac_adtstoasc"}},
+		},
+		{
+			name: "dolby vision 5 copy writes the dvcC record",
+			args: airPlayHLSArgs{d: AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, VideoTag: "dvh1", AudioCopy: true, AudioCodec: "eac3"}},
+			want: [][]string{{"-c:v", "copy", "-tag:v", "dvh1", "-strict", "unofficial"}},
+		},
+		{
+			name: "paced copy reads ahead of playback, not at disk speed",
+			args: airPlayHLSArgs{in: "movie.mkv", seek: 30, pace: true, d: AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, VideoTag: "avc1"}},
+			want: [][]string{{"-ss", "30", "-readrate", "4", "-readrate_initial_burst", "30", "-i", "movie.mkv"}},
+		},
+		{
+			name:   "transcode is never paced",
+			args:   airPlayHLSArgs{pace: true, d: AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1"}},
+			plan:   software,
+			absent: []string{"-readrate", "-readrate_initial_burst"},
+		},
+		{
+			name: "interlaced software transcode deinterlaces before subtitles",
+			args: airPlayHLSArgs{d: AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", Deinterlace: true, Burn: true}, deint: deint, burn: &subtitleBurn{filter: "subtitles='movie.srt'", cleanup: func() {}}},
+			plan: software,
+			want: [][]string{{"-vf", joinVideoFilters(deint, "subtitles='movie.srt'", softwareTranscodeScaleFilter, "format=yuv420p")}},
+		},
+		{
+			name: "interlaced cuda transcode deinterlaces on the gpu",
+			args: airPlayHLSArgs{d: interlaced, deint: deint},
+			plan: software,
+			hw:   "cuda",
+			want: [][]string{{"-vf", cudaDeinterlaceFilter + "," + cudaTranscodeScaleFilter}},
+		},
+		{
+			name: "interlaced vaapi transcode deinterlaces on the gpu",
+			args: airPlayHLSArgs{d: interlaced, deint: deint},
+			plan: software,
+			hw:   "vaapi",
+			want: [][]string{{"-vf", vaapiDeinterlaceFilter + "," + vaapiTranscodeScaleFilter}},
+		},
+		{
+			name: "interlaced bitmap burn deinterlaces before the overlay",
+			args: airPlayHLSArgs{d: AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", Deinterlace: true, Burn: true}, deint: deint, burn: &subtitleBurn{bitmap: &EmbeddedSubtitle{Track: 0, Bitmap: true}, cleanup: func() {}}},
+			plan: software,
+			want: [][]string{{"-filter_complex", "[0:v:0]" + deint + "[pre];[0:s:0][pre]scale2ref[sub][video];[video][sub]overlay=eof_action=pass," + softwareTranscodeScaleFilter + ",format=yuv420p[out]"}},
+		},
+		{
+			name: "dts surround converts to eac3",
+			args: airPlayHLSArgs{d: AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, VideoTag: "avc1", AudioCodec: "eac3", AudioChannels: 6}, track: 1},
+			want: [][]string{{"-map", "0:a:0"}, {"-c:a", "eac3", "-b:a", "640k", "-ar", "48000", "-ac", "6"}},
+		},
+		{
+			name: "opus converts to aac stereo",
+			args: airPlayHLSArgs{d: AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, VideoTag: "avc1", AudioCodec: "aac", AudioChannels: 2}},
+			want: [][]string{{"-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"}},
+		},
+		{
+			name: "silent video drops audio",
+			args: airPlayHLSArgs{d: AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, VideoTag: "avc1"}},
+			want: [][]string{{"-an"}},
+			absent: []string{
+				"0:a:0?",
+			},
+		},
+		{
+			name: "transcode forces 2s keyframes",
+			args: airPlayHLSArgs{d: AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", AudioCopy: true, AudioCodec: "aac"}},
+			plan: software,
+			want: [][]string{
+				{"-vf", joinVideoFilters(softwareTranscodeScaleFilter, "format=yuv420p")},
+				{"-c:v", "libx264", "-profile:v", "high", "-level", "4.1"},
+				{"-sc_threshold", "0"},
+				{"-force_key_frames", "expr:gte(t,n_forced*2)"},
+			},
+		},
+		{
+			// A -copyts offset would become an initial empty edit in fMP4.
+			name:   "seek restarts the output at zero",
+			args:   airPlayHLSArgs{in: "movie.mkv", seek: 30, d: AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, VideoTag: "avc1", AudioCopy: true, AudioCodec: "aac"}},
+			want:   [][]string{{"-ss", "30", "-i", "movie.mkv"}},
+			absent: []string{"-copyts", "-output_ts_offset"},
+		},
+		{
+			name: "burn-in filters in container time, output from zero",
+			args: airPlayHLSArgs{in: "movie.mkv", seek: 30, d: AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", Burn: true, AudioCodec: "aac"}, burn: &subtitleBurn{filter: "subtitles='movie.srt'", cleanup: func() {}}},
+			plan: software,
+			want: [][]string{
+				{"-ss", "30", "-copyts", "-i", "movie.mkv"},
+				{"-vf", joinVideoFilters("subtitles='movie.srt'", softwareTranscodeScaleFilter, "format=yuv420p")},
+				{"-output_ts_offset", "-30"},
+			},
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.args.ffmpeg = "ffmpeg"
+			tc.args.dir = dir
+			if tc.args.in == "" {
+				tc.args.in = "movie.mkv"
+			}
+			args := tc.args.build(tc.plan, tc.hw)
+			for _, seq := range tc.want {
+				if !argsHave(args, seq...) {
+					t.Fatalf("args lack %q:\n%q", seq, args)
+				}
+			}
+			for _, arg := range tc.absent {
+				if slices.Contains(args, arg) {
+					t.Fatalf("args must not contain %q:\n%q", arg, args)
+				}
+			}
+		})
+	}
+}
+
+func TestStartAirPlayHLSKeepsForeignDirectory(t *testing.T) {
+	dir := t.TempDir()
+	keep := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(keep, []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := StartAirPlayHLS(t.Context(), "movie.mkv", &TranscodeOptions{FFmpegPath: "ffmpeg"}, AirPlayDecision{Mode: AirPlayRemux}, dir)
+	if !errors.Is(err, ErrHLSDirNotEmpty) {
+		t.Fatalf("StartAirPlayHLS error = %v, want ErrHLSDirNotEmpty", err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("existing file was touched: %v", err)
+	}
+}
+
+func requireFFmpegTools(t *testing.T) string {
+	t.Helper()
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	if _, err := ResolveFFprobePath(ffmpeg); err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	return ffmpeg
+}
+
+// makeHLSSource renders 10s of H.264 (keyframe every 2s) + Opus into MKV.
+func makeHLSSource(t *testing.T, ffmpeg string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "source.mkv")
+	cmd := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=10",
+		"-f", "lavfi", "-i", "sine=f=440:d=10",
+		"-c:v", "libx264", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0",
+		"-c:a", "libopus", "-shortest", path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("cannot render test media (libx264/libopus?): %v: %s", err, out)
+	}
+	return path
+}
+
+func TestStartAirPlayHLSWithFFmpeg(t *testing.T) {
+	ffmpeg := requireFFmpegTools(t)
+	source := makeHLSSource(t, ffmpeg)
+	subs := filepath.Join(t.TempDir(), "source.srt")
+	srt := "1\n00:00:01,000 --> 00:00:02,000\nEarly\n\n2\n00:00:07,000 --> 00:00:08,000\nLate\n"
+	if err := os.WriteFile(subs, []byte(srt), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+
+	tt := []struct {
+		name      string
+		subtitle  bool
+		force     bool
+		seek      int
+		mode      AirPlayMode
+		origin    [2]float64
+		vttHas    []string
+		vttLacks  []string
+		segments6 bool
+	}{
+		{name: "remux with WebVTT", subtitle: true, mode: AirPlayRemux, origin: [2]float64{0, 0.1}, vttHas: []string{"00:00:01.000 --> 00:00:02.000", "Early", "Late"}},
+		// Copy seeks start at the previous keyframe (4s) and say so.
+		{name: "remux seek starts at keyframe", subtitle: true, seek: 5, mode: AirPlayRemux, origin: [2]float64{3.8, 4.1}, vttHas: []string{"Late"}, vttLacks: []string{"Early"}},
+		{name: "transcode", force: true, mode: AirPlayTranscode, origin: [2]float64{0, 0.1}, segments6: true},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			need := AirPlaySubtitleNone
+			opts := &TranscodeOptions{FFmpegPath: ffmpeg, SeekSeconds: tc.seek}
+			if tc.subtitle {
+				need = AirPlaySubtitleText
+				opts.SubsPath = subs
+			}
+			d := AirPlayDecide(AirPlayDecisionInput{Streams: streams, Ext: "mkv", Subtitle: need, ForceTranscode: tc.force})
+			if d.Mode != tc.mode {
+				t.Fatalf("decision = %s (%s), want %s", d.Mode, d.Reason, tc.mode)
+			}
+			dir := filepath.Join(t.TempDir(), "job")
+			job, err := StartAirPlayHLS(t.Context(), source, opts, d, dir)
+			if err != nil {
+				t.Fatalf("StartAirPlayHLS: %v", err)
+			}
+			t.Cleanup(func() { _ = job.Close() })
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			if err := job.Ready(ctx); err != nil {
+				t.Fatalf("Ready: %v", err)
+			}
+			if origin := job.Origin(); origin < tc.origin[0] || origin > tc.origin[1] {
+				t.Fatalf("Origin = %v, want within %v", origin, tc.origin)
+			}
+			master, err := os.ReadFile(filepath.Join(dir, job.Master()))
+			if err != nil {
+				t.Fatalf("read master: %v", err)
+			}
+			for _, want := range []string{`CODECS="avc1.`, ",mp4a.40.2", "RESOLUTION=320x240", "stream.m3u8"} {
+				if !strings.Contains(string(master), want) {
+					t.Fatalf("master lacks %q:\n%s", want, master)
+				}
+			}
+			if got := strings.Contains(string(master), `SUBTITLES="subs"`); got != tc.subtitle || job.Subtitles() != tc.subtitle {
+				t.Fatalf("subtitle rendition = %v/%v, want %v:\n%s", got, job.Subtitles(), tc.subtitle, master)
+			}
+			if tc.subtitle {
+				vtt, err := os.ReadFile(filepath.Join(dir, hlsSubsVTT))
+				if err != nil {
+					t.Fatalf("read subs.vtt: %v", err)
+				}
+				if !strings.HasPrefix(string(vtt), "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:") {
+					t.Fatalf("subs.vtt lacks X-TIMESTAMP-MAP:\n%s", vtt)
+				}
+				for _, want := range tc.vttHas {
+					if !strings.Contains(string(vtt), want) {
+						t.Fatalf("subs.vtt lacks %q:\n%s", want, vtt)
+					}
+				}
+				for _, gone := range tc.vttLacks {
+					if strings.Contains(string(vtt), gone) {
+						t.Fatalf("subs.vtt keeps %q from before the output start:\n%s", gone, vtt)
+					}
+				}
+			}
+
+			select {
+			case <-job.Done():
+			case <-ctx.Done():
+				t.Fatal("job did not finish")
+			}
+			if err := job.Err(); err != nil || !job.Complete() {
+				t.Fatalf("finished job: err %v, complete %v", err, job.Complete())
+			}
+			playlist, err := readMediaPlaylist(filepath.Join(dir, hlsStreamName))
+			if err != nil || len(playlist.segments) == 0 || !playlist.endList {
+				t.Fatalf("media playlist: %+v, %v", playlist, err)
+			}
+			if tc.segments6 {
+				for _, seg := range playlist.segments[:len(playlist.segments)-1] {
+					if seg.duration < 5.9 || seg.duration > 6.1 {
+						t.Fatalf("transcoded segments must be cut at forced keyframes: %+v", playlist.segments)
+					}
+				}
+			}
+			if err := job.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatalf("Close left %s: %v", dir, err)
+			}
+		})
+	}
+}
+
+// renderTestMedia runs FFmpeg with args and an output path in a temp dir.
+func renderTestMedia(t *testing.T, ffmpeg, name string, args ...string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	args = append([]string{"-hide_banner", "-loglevel", "error"}, append(args, path)...)
+	if out, err := exec.Command(ffmpeg, args...).CombinedOutput(); err != nil {
+		t.Skipf("cannot render test media: %v: %s", err, out)
+	}
+	return path
+}
+
+// injectDolbyVision5 marks the only hvc1 track of a moov-last MP4 as Dolby
+// Vision profile 5 (dvcC after hvcC, level 1), as WEB-DL files carry it.
+func injectDolbyVision5(t *testing.T, data []byte) []byte {
+	t.Helper()
+	path := []string{"moov", "trak", "mdia", "minf", "stbl", "stsd", "hvc1"}
+	// Bytes before the child boxes: stsd version/flags + entry count, and
+	// the visual sample entry fields.
+	skip := map[string]int{"stsd": 8, "hvc1": visualSampleEntrySize}
+	var offsets []int
+	start, end := 0, len(data)
+	mdat := -1
+	for _, name := range path {
+		found := false
+		for off := start; off+8 <= end; {
+			size := int(binary.BigEndian.Uint32(data[off:]))
+			if size < 8 || off+size > end {
+				t.Fatalf("bad %q box at %d", data[off+4:off+8], off)
+			}
+			typ := string(data[off+4 : off+8])
+			if typ == "mdat" {
+				mdat = off
+			}
+			if typ == name {
+				offsets = append(offsets, off)
+				start, end, found = off+8+skip[name], off+size, true
+				break
+			}
+			off += size
+		}
+		if !found {
+			t.Fatalf("no %s box", name)
+		}
+	}
+	if mdat < 0 || mdat > offsets[0] {
+		t.Fatal("moov must follow mdat: growing it would move the samples")
+	}
+	dvcC := []byte{0, 0, 0, 32, 'd', 'v', 'c', 'C', 1, 0, 5 << 1, 1<<3 | 0x5}
+	dvcC = append(dvcC, make([]byte, 20)...)
+	out := slices.Concat(data[:end], dvcC, data[end:])
+	for _, off := range offsets {
+		binary.BigEndian.PutUint32(out[off:], binary.BigEndian.Uint32(out[off:])+uint32(len(dvcC)))
+	}
+	return out
+}
+
+// Real-world sources the MKV+Opus test does not reach: each must play to
+// the end with the codec string the receiver needs.
+func TestStartAirPlayHLSSourcesWithFFmpeg(t *testing.T) {
+	ffmpeg := requireFFmpegTools(t)
+	lavfi := []string{"-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=4", "-f", "lavfi", "-i", "sine=f=440:d=4"}
+	tt := []struct {
+		name   string
+		ext    string
+		source func(t *testing.T) string
+		mode   AirPlayMode
+		deint  bool
+		codecs []string
+	}{
+		{
+			name: "mpeg-ts h264 aac copies adts audio",
+			ext:  "ts",
+			source: func(t *testing.T) string {
+				return renderTestMedia(t, ffmpeg, "source.ts", append(lavfi, "-c:v", "libx264", "-g", "50", "-c:a", "aac", "-shortest")...)
+			},
+			mode:   AirPlayRemux,
+			codecs: []string{`CODECS="avc1.`, ",mp4a.40.2"},
+		},
+		{
+			name: "interlaced mpeg-ts deinterlaces and copies adts audio",
+			ext:  "ts",
+			source: func(t *testing.T) string {
+				return renderTestMedia(t, ffmpeg, "source.ts", append(lavfi, "-c:v", "libx264", "-flags", "+ildct+ilme", "-top", "1", "-g", "50", "-c:a", "aac", "-shortest")...)
+			},
+			mode:   AirPlayTranscode,
+			deint:  true,
+			codecs: []string{`CODECS="avc1.`, ",mp4a.40.2"},
+		},
+		{
+			name: "dolby vision 5 mkv keeps its dvcC",
+			ext:  "mkv",
+			source: func(t *testing.T) string {
+				hevc := renderTestMedia(t, ffmpeg, "hevc.mp4", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=2",
+					"-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error", "-tag:v", "hvc1")
+				data, err := os.ReadFile(hevc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				dv := filepath.Join(t.TempDir(), "dv.mp4")
+				if err := os.WriteFile(dv, injectDolbyVision5(t, data), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return renderTestMedia(t, ffmpeg, "source.mkv", "-i", dv, "-c", "copy")
+			},
+			mode:   AirPlayRemux,
+			codecs: []string{`CODECS="dvh1.05.01"`},
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			source := tc.source(t)
+			streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)
+			if err != nil {
+				t.Fatalf("probe: %v", err)
+			}
+			d := AirPlayDecide(AirPlayDecisionInput{Streams: streams, Ext: tc.ext})
+			if d.Mode != tc.mode || d.Deinterlace != tc.deint {
+				t.Fatalf("decision = %s deinterlace %v (%s), want %s %v", d.Mode, d.Deinterlace, d.Reason, tc.mode, tc.deint)
+			}
+			dir := filepath.Join(t.TempDir(), "job")
+			job, err := StartAirPlayHLS(t.Context(), source, &TranscodeOptions{FFmpegPath: ffmpeg}, d, dir)
+			if err != nil {
+				t.Fatalf("StartAirPlayHLS: %v", err)
+			}
+			t.Cleanup(func() { _ = job.Close() })
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			if err := job.Ready(ctx); err != nil {
+				t.Fatalf("Ready: %v", err)
+			}
+			select {
+			case <-job.Done():
+			case <-ctx.Done():
+				t.Fatal("job did not finish")
+			}
+			if err := job.Err(); err != nil || !job.Complete() {
+				t.Fatalf("finished job: err %v, complete %v", err, job.Complete())
+			}
+			master, err := os.ReadFile(filepath.Join(dir, job.Master()))
+			if err != nil {
+				t.Fatalf("read master: %v", err)
+			}
+			for _, want := range tc.codecs {
+				if !strings.Contains(string(master), want) {
+					t.Fatalf("master lacks %q:\n%s", want, master)
+				}
+			}
+		})
+	}
+}
+
+// Close must stop a stalled FFmpeg, release a waiting Ready and the input.
+func TestHLSJobCloseStopsStalledProducer(t *testing.T) {
+	ffmpeg := requireFFmpegTools(t)
+	reader, writer := io.Pipe()
+	dir := filepath.Join(t.TempDir(), "job")
+	d := AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, VideoTag: "avc1", AudioCopy: true, AudioCodec: "aac"}
+	job, err := StartAirPlayHLS(t.Context(), reader, &TranscodeOptions{FFmpegPath: ffmpeg}, d, dir)
+	if err != nil {
+		t.Fatalf("StartAirPlayHLS: %v", err)
+	}
+	readyErr := make(chan error, 1)
+	go func() { readyErr <- job.Ready(context.Background()) }()
+
+	start := time.Now()
+	if err := job.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > transcodeReapTimeout {
+		t.Fatalf("Close took %v", elapsed)
+	}
+	select {
+	case err := <-readyErr:
+		if !errors.Is(err, ErrHLSJobClosed) {
+			t.Fatalf("Ready after Close = %v, want ErrHLSJobClosed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Ready still blocked after Close")
+	}
+	if !errors.Is(job.Err(), ErrHLSJobClosed) || job.Complete() {
+		t.Fatalf("closed job: err %v, complete %v", job.Err(), job.Complete())
+	}
+	if _, err := writer.Write([]byte("x")); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("input reader not closed: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("Close left %s: %v", dir, err)
+	}
+}

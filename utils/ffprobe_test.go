@@ -1,9 +1,205 @@
 package utils
 
 import (
+	"context"
+	"errors"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
+
+func TestParseMediaStreams(t *testing.T) {
+	tt := []struct {
+		fixture   string
+		video     *VideoStream // nil = no video stream expected
+		audio     []AudioStream
+		formats   string
+		subtitles int
+	}{
+		{
+			// Cover art must not be mistaken for the video stream.
+			fixture: "attached_pic.mp3",
+			audio:   []AudioStream{{Index: 0, Codec: "mp3", Channels: 1, SampleRate: 44100}},
+			formats: "mp3",
+		},
+		{
+			fixture: "h264_aac.mp4",
+			video:   &VideoStream{Codec: "h264", Tag: "avc1", Profile: "High", PixFmt: "yuv420p", FieldOrder: "progressive", Level: 13, BitDepth: 8, Width: 320, Height: 240, FPS: 25},
+			audio:   []AudioStream{{Index: 1, Codec: "aac", Channels: 1, SampleRate: 48000, Default: true}},
+			formats: "mov",
+		},
+		{
+			// HEVC lacks bits_per_raw_sample; depth comes from pix_fmt.
+			fixture: "hevc_hvc1_eac3.mp4",
+			video:   &VideoStream{Codec: "hevc", Tag: "hvc1", Profile: "Main 10", PixFmt: "yuv420p10le", FieldOrder: "progressive", Level: 60, BitDepth: 10, Width: 320, Height: 240, FPS: 25},
+			audio:   []AudioStream{{Index: 1, Codec: "eac3", Channels: 6, SampleRate: 48000, Default: true}},
+			formats: "mp4",
+		},
+		{
+			// Matroska placeholder tags are dropped.
+			fixture: "mkv_h264_dts.mkv",
+			video:   &VideoStream{Codec: "h264", Profile: "High", PixFmt: "yuv420p", FieldOrder: "progressive", Level: 13, BitDepth: 8, Width: 320, Height: 240, FPS: 25},
+			audio:   []AudioStream{{Index: 1, Codec: "dts", Channels: 2, SampleRate: 48000}},
+			formats: "matroska",
+		},
+		{
+			fixture: "interlaced.ts",
+			video:   &VideoStream{Codec: "h264", Profile: "High", PixFmt: "yuv420p", FieldOrder: "tt", Level: 21, BitDepth: 8, Width: 320, Height: 240, FPS: 25},
+			audio:   []AudioStream{{Index: 1, Codec: "aac", Channels: 1, SampleRate: 48000}},
+			formats: "mpegts",
+		},
+		{
+			fixture: "dv7.mkv",
+			video:   &VideoStream{Codec: "hevc", Profile: "Main 10", PixFmt: "yuv420p10le", FieldOrder: "progressive", ColorTransfer: "smpte2084", Level: 60, BitDepth: 10, Width: 3840, Height: 2160, DVProfile: 7, FPS: 25},
+			audio:   []AudioStream{{Index: 1, Codec: "truehd", Channels: 8, SampleRate: 48000}},
+			formats: "matroska",
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.fixture, func(t *testing.T) {
+			got := loadProbeFixture(t, tc.fixture)
+			switch {
+			case tc.video == nil && got.Video != nil:
+				t.Fatalf("Video = %+v, want none", *got.Video)
+			case tc.video != nil && got.Video == nil:
+				t.Fatalf("Video missing, want %+v", *tc.video)
+			case tc.video != nil && *got.Video != *tc.video:
+				t.Fatalf("Video = %+v, want %+v", *got.Video, *tc.video)
+			}
+			if len(got.Audio) != len(tc.audio) {
+				t.Fatalf("Audio = %+v, want %+v", got.Audio, tc.audio)
+			}
+			for i := range tc.audio {
+				if got.Audio[i] != tc.audio[i] {
+					t.Fatalf("Audio[%d] = %+v, want %+v", i, got.Audio[i], tc.audio[i])
+				}
+			}
+			if !slices.Contains(got.FormatNames, tc.formats) {
+				t.Fatalf("FormatNames = %v, want %q", got.FormatNames, tc.formats)
+			}
+			if math.Abs(got.Duration-1) > 0.1 {
+				t.Fatalf("Duration = %v, want ~1s", got.Duration)
+			}
+		})
+	}
+}
+
+func TestParseMediaStreamsErrors(t *testing.T) {
+	tt := []struct {
+		name   string
+		output string
+		want   error
+	}{
+		{name: "no streams", output: `{"format":{"format_name":"mp3"},"streams":[]}`, want: ErrNoMediaStreams},
+		{name: "only cover art", output: `{"streams":[{"codec_type":"video","codec_name":"mjpeg","disposition":{"attached_pic":1}}]}`, want: ErrNoMediaStreams},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := parseMediaStreams([]byte(tc.output)); !errors.Is(err, tc.want) {
+				t.Fatalf("parseMediaStreams() error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// The AirPlay parser must not move the Chromecast transcode verdict.
+func TestIsChromecastCompatibleProbeFixtures(t *testing.T) {
+	tt := []struct {
+		fixture string
+		want    bool
+	}{
+		{"h264_aac.mp4", true},
+		{"hevc_hev1.mp4", true},
+		{"hevc_hvc1_eac3.mp4", false},
+		{"mkv_h264_dts.mkv", false},
+		{"mkv_hevc_opus.mkv", true},
+		{"vp9.webm", true},
+		{"hi10p.mp4", true},
+		{"interlaced.ts", false},
+		{"dv7.mkv", false},
+	}
+	for _, tc := range tt {
+		t.Run(tc.fixture, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("testdata", "airplay", "probe", tc.fixture+".json"))
+			if err != nil {
+				t.Fatalf("read fixture: %v", err)
+			}
+			info, err := parseMediaCodecInfo(data)
+			if err != nil {
+				t.Fatalf("parseMediaCodecInfo: %v", err)
+			}
+			if got := IsChromecastCompatible(info); got != tc.want {
+				t.Fatalf("IsChromecastCompatible(%+v) = %v, want %v", *info, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGetMediaStreamsWithFFprobe(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	dir := t.TempDir()
+	cover := filepath.Join(dir, "cover.png")
+	media := filepath.Join(dir, "song.mp3")
+	for _, args := range [][]string{
+		{"-f", "lavfi", "-i", "color=c=red:s=16x16:d=1", "-frames:v", "1", cover},
+		{"-f", "lavfi", "-i", "sine=d=1", "-i", cover, "-map", "0:a", "-map", "1:v", "-c:a", "libmp3lame", "-c:v", "mjpeg", "-disposition:v", "attached_pic", media},
+	} {
+		cmd := exec.Command(ffmpeg, append([]string{"-hide_banner", "-loglevel", "error", "-y"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Skipf("ffmpeg cannot build fixture: %v: %s", err, out)
+		}
+	}
+
+	check := func(t *testing.T, got *MediaStreams, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("probe: %v", err)
+		}
+		if got.Video != nil || len(got.Audio) != 1 || got.Audio[0].Codec != "mp3" {
+			t.Fatalf("probe = %+v, want one mp3 stream and no video", got)
+		}
+	}
+	tt := []struct {
+		name  string
+		probe func(t *testing.T) (*MediaStreams, error)
+	}{
+		{name: "path", probe: func(*testing.T) (*MediaStreams, error) {
+			return GetMediaStreamsContext(context.Background(), ffmpeg, media)
+		}},
+		{name: "reader keeps offset", probe: func(t *testing.T) (*MediaStreams, error) {
+			f, err := os.Open(media)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if _, err := f.Seek(7, io.SeekStart); err != nil {
+				t.Fatal(err)
+			}
+			got, err := GetMediaStreamsReaderContext(context.Background(), ffmpeg, f)
+			if pos, seekErr := f.Seek(0, io.SeekCurrent); seekErr != nil || pos != 7 {
+				t.Fatalf("reader offset = %d (%v), want 7", pos, seekErr)
+			}
+			return got, err
+		}},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.probe(t)
+			check(t, got, err)
+		})
+	}
+}
 
 // TestIsChromecastCompatible tests codec compatibility checking
 func TestIsChromecastCompatible(t *testing.T) {

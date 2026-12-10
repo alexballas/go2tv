@@ -187,10 +187,17 @@ func (d *managedDiscovery) applyLocked(revision uint64, devices []managedsession
 			id = randomOpaqueID()
 			d.ids[key] = id
 		}
-		next = append(next, playback.Device{
+		mapped := playback.Device{
 			ID: id, Name: device.Name, Protocol: device.Protocol,
 			AudioOnly: device.AudioOnly, Endpoint: device.Endpoint,
-		})
+		}
+		if device.Protocol == managedsession.ProtocolAirPlay {
+			// Keys the shared pairing store; the child never runs discovery.
+			mapped.PairingID = device.PairingID
+			// The wire values are the playback.AirPlayPairing* spellings.
+			mapped.PairingMode = device.PairingMode
+		}
+		next = append(next, mapped)
 	}
 	d.devices = next
 	d.revision = revision

@@ -54,15 +54,15 @@ func TestDecodeParentFrameRejections(t *testing.T) {
 		name string
 		line string
 	}{
-		{"missing marker", `{"protocol_version":1,"type":"discovery.snapshot","revision":1,"devices":[]}`},
-		{"wrong version", `GO2TV_PARENT {"protocol_version":2,"type":"discovery.snapshot","revision":1,"devices":[]}`},
-		{"unknown type", `GO2TV_PARENT {"protocol_version":1,"type":"discovery.evil","revision":1,"devices":[]}`},
-		{"unknown field", `GO2TV_PARENT {"protocol_version":1,"type":"discovery.snapshot","revision":1,"devices":[],"pid":42}`},
-		{"trailing data", `GO2TV_PARENT {"protocol_version":1,"type":"discovery.snapshot","revision":1,"devices":[]} {}`},
-		{"bad device protocol", `GO2TV_PARENT {"protocol_version":1,"type":"discovery.snapshot","revision":1,"devices":[{"name":"x","protocol":"UPNP","endpoint":"http://a:1/x","audio_only":false}]}`},
-		{"bad endpoint", `GO2TV_PARENT {"protocol_version":1,"type":"discovery.snapshot","revision":1,"devices":[{"name":"x","protocol":"DLNA","endpoint":"file:///etc/passwd","audio_only":false}]}`},
-		{"duplicate endpoint", `GO2TV_PARENT {"protocol_version":1,"type":"discovery.snapshot","revision":1,"devices":[{"name":"a","protocol":"DLNA","endpoint":"http://a:1/x","audio_only":false},{"name":"b","protocol":"DLNA","endpoint":"http://a:1/x","audio_only":true}]}`},
-		{"refresh result without id", `GO2TV_PARENT {"protocol_version":1,"type":"discovery.refresh_result","revision":1,"devices":[]}`},
+		{"missing marker", `{"protocol_version":2,"type":"discovery.snapshot","revision":1,"devices":[]}`},
+		{"wrong version", `GO2TV_PARENT {"protocol_version":1,"type":"discovery.snapshot","revision":1,"devices":[]}`},
+		{"unknown type", `GO2TV_PARENT {"protocol_version":2,"type":"discovery.evil","revision":1,"devices":[]}`},
+		{"unknown field", `GO2TV_PARENT {"protocol_version":2,"type":"discovery.snapshot","revision":1,"devices":[],"pid":42}`},
+		{"trailing data", `GO2TV_PARENT {"protocol_version":2,"type":"discovery.snapshot","revision":1,"devices":[]} {}`},
+		{"bad device protocol", `GO2TV_PARENT {"protocol_version":2,"type":"discovery.snapshot","revision":1,"devices":[{"name":"x","protocol":"UPNP","endpoint":"http://a:1/x","audio_only":false}]}`},
+		{"bad endpoint", `GO2TV_PARENT {"protocol_version":2,"type":"discovery.snapshot","revision":1,"devices":[{"name":"x","protocol":"DLNA","endpoint":"file:///etc/passwd","audio_only":false}]}`},
+		{"duplicate endpoint", `GO2TV_PARENT {"protocol_version":2,"type":"discovery.snapshot","revision":1,"devices":[{"name":"a","protocol":"DLNA","endpoint":"http://a:1/x","audio_only":false},{"name":"b","protocol":"DLNA","endpoint":"http://a:1/x","audio_only":true}]}`},
+		{"refresh result without id", `GO2TV_PARENT {"protocol_version":2,"type":"discovery.refresh_result","revision":1,"devices":[]}`},
 		{"not json", `GO2TV_PARENT hello`},
 	}
 	for _, tt := range tests {
@@ -114,7 +114,7 @@ func TestManagedLineClassification(t *testing.T) {
 	}
 
 	// Marker at line start with malformed payload is a frame error.
-	_, isFrame, err = DecodeManagedLine([]byte(`GO2TV_MANAGED {"protocol_version":1,"type":"ready"}`))
+	_, isFrame, err = DecodeManagedLine([]byte(`GO2TV_MANAGED {"protocol_version":2,"type":"ready"}`))
 	if !isFrame || err == nil {
 		t.Fatalf("malformed ready: isFrame=%v err=%v", isFrame, err)
 	}
@@ -170,5 +170,46 @@ func TestLineReaderCRLFAndBounds(t *testing.T) {
 	reader = NewLineReader(strings.NewReader(oversized))
 	if _, err := reader.ReadLine(); !errors.Is(err, ErrFrameTooLarge) {
 		t.Fatalf("oversized line err = %v, want ErrFrameTooLarge", err)
+	}
+}
+
+func TestAirPlayDevicesOnTheWire(t *testing.T) {
+	t.Parallel()
+	tt := []struct {
+		name   string
+		device Device
+		ok     bool
+	}{
+		{"AirPlay http endpoint with pairing id", Device{Name: "Mac", Protocol: "AirPlay", Endpoint: "http://192.168.1.30:7000", PairingID: "AA:BB:CC:DD:EE:FF"}, true},
+		{"AirPlay without pairing id", Device{Name: "Apple TV", Protocol: "AirPlay", Endpoint: "http://192.168.1.31:7000"}, true},
+		{"AirPlay CLI scheme stays off the wire", Device{Name: "Mac", Protocol: "AirPlay", Endpoint: "airplay://192.168.1.30:7000"}, false},
+		{"pairing id with control bytes", Device{Name: "Mac", Protocol: "AirPlay", Endpoint: "http://192.168.1.30:7000", PairingID: "id\n{}"}, false},
+		{"oversized pairing id", Device{Name: "Mac", Protocol: "AirPlay", Endpoint: "http://192.168.1.30:7000", PairingID: strings.Repeat("a", MaxPairingIDBytes+1)}, false},
+		{"unknown protocol", Device{Name: "Speaker", Protocol: "RAOP", Endpoint: "http://192.168.1.32:7000"}, false},
+		{"AirPlay transient pairing mode", Device{Name: "LG C2", Protocol: "AirPlay", Endpoint: "http://192.168.1.33:7000", PairingMode: PairingModeTransient}, true},
+		{"unknown pairing mode", Device{Name: "Mac", Protocol: "AirPlay", Endpoint: "http://192.168.1.30:7000", PairingMode: "unknown"}, false},
+		{"pairing mode on DLNA", Device{Name: "TV", Protocol: "DLNA", Endpoint: "http://192.168.1.34:1400", PairingMode: PairingModePIN}, false},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			line, err := EncodeParentFrame(ParentFrame{Type: TypeDiscoverySnapshot, Revision: 1, Devices: []Device{tc.device}})
+			if !tc.ok {
+				if !errors.Is(err, ErrInvalidDevice) {
+					t.Fatalf("EncodeParentFrame error = %v, want ErrInvalidDevice", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame, err := DecodeParentFrame(bytes.TrimSuffix(line, []byte("\n")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(frame.Devices) != 1 || frame.Devices[0] != tc.device {
+				t.Fatalf("devices = %+v, want %+v", frame.Devices, tc.device)
+			}
+		})
 	}
 }

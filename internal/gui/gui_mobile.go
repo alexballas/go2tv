@@ -21,6 +21,9 @@ import (
 	"go2tv.app/go2tv/v2/castprotocol"
 	"go2tv.app/go2tv/v2/devices"
 	"go2tv.app/go2tv/v2/httphandlers"
+	"go2tv.app/go2tv/v2/internal/airplaycast"
+	"go2tv.app/go2tv/v2/internal/airplaycreds"
+	"go2tv.app/go2tv/v2/internal/airplaymedia"
 	"go2tv.app/go2tv/v2/internal/crashlog"
 	"go2tv.app/go2tv/v2/internal/mediamodel"
 	"go2tv.app/go2tv/v2/internal/radiobrowser"
@@ -57,7 +60,7 @@ type FyneScreen struct {
 	tvdata                 *soapcalls.TVPayload
 	torrent                torrentUIState
 	chromecastClient       *castprotocol.CastClient
-	chromecastActionID     uint64
+	chromecastActionID     uint64 // cast-action generation, Chromecast and AirPlay
 	playbackStarting       bool
 	playbackStartCtx       context.Context
 	playbackStartCancel    context.CancelFunc
@@ -121,6 +124,20 @@ type FyneScreen struct {
 	PendingCrashPath       string
 
 	refreshDiscoverySetting func()
+
+	// AirPlay session; airplayMu guards these fields. Lock order: airplayMu
+	// before mu. Actions are fenced by chromecastActionID, the cast-action
+	// generation for both Chromecast and AirPlay.
+	airplayMu                sync.Mutex
+	airplayClient            *airplaycast.Client
+	airplayMedia             *airplaymedia.Prepared
+	airplayItemImage         bool
+	airplayVolumeUnsupported bool
+	airplayStore             airplaycreds.Store
+	airplayStatus            string // connect/approval hint for the status label
+	airplayStatusAction      uint64
+	// airplayState is the rest of the AirPlay state, under its own mu.
+	airplayState airplayRuntime
 }
 
 // Start .

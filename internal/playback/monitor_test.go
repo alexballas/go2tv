@@ -155,7 +155,7 @@ func TestDLNAMonitorReportsUnknownDurationAndRecovers(t *testing.T) {
 func TestDLNAMonitorObservesConsumedNextURIOnlyWhileGaplessActive(t *testing.T) {
 	clock := newManualClock()
 	events := make(chan MonitorEvent, 2)
-	dlna := &gaplessMonitorDLNA{seekDLNA: seekDLNA{posErr: errors.New("position unavailable")}}
+	dlna := &gaplessMonitorDLNA{posErr: errors.New("position unavailable")}
 	var active atomic.Bool
 	go RunDLNAMonitor(t.Context(), MonitorConfig{
 		Generation: 2, Clock: clock, Sink: monitorCollector{events},
@@ -179,7 +179,7 @@ func TestDLNAMonitorDefersBoundaryStopWhileGaplessActive(t *testing.T) {
 	clock := newManualClock()
 	events := make(chan MonitorEvent, 4)
 	callbacks := make(chan DLNACallbackEvent, 2)
-	dlna := &gaplessMonitorDLNA{seekDLNA: seekDLNA{posErr: errors.New("stopped")}, nextURI: "NOT_IMPLEMENTED"}
+	dlna := &gaplessMonitorDLNA{posErr: errors.New("stopped"), nextURI: "NOT_IMPLEMENTED"}
 	var active atomic.Bool
 	active.Store(true)
 	go RunDLNAMonitor(t.Context(), MonitorConfig{
@@ -311,7 +311,7 @@ func TestChromecastMonitorStallAndLoss(t *testing.T) {
 		clock := newManualClock()
 		events := make(chan MonitorEvent, 16)
 		cast := &seekCast{statuses: []CastStatus{{PlayerState: "PLAYING", Current: 9, Duration: 10}}}
-		go RunChromecastMonitor(context.Background(), ChromecastMonitorConfig{MonitorConfig: MonitorConfig{Clock: clock, Sink: monitorCollector{events}}, PlayingStallTicks: 2}, cast)
+		go RunChromecastMonitor(context.Background(), ChromecastMonitorConfig{Clock: clock, Sink: monitorCollector{events}, PlayingStallTicks: 2}, cast)
 		for range 4 {
 			clock.tick.ch <- time.Time{}
 			e := waitMonitor(t, events)
@@ -325,7 +325,7 @@ func TestChromecastMonitorStallAndLoss(t *testing.T) {
 		clock := newManualClock()
 		events := make(chan MonitorEvent, 4)
 		cast := &seekCast{statusErr: errors.New("lost")}
-		go RunChromecastMonitor(context.Background(), ChromecastMonitorConfig{MonitorConfig: MonitorConfig{Clock: clock, Sink: monitorCollector{events}}, LostPolls: 2}, cast)
+		go RunChromecastMonitor(context.Background(), ChromecastMonitorConfig{Clock: clock, Sink: monitorCollector{events}, LostPolls: 2}, cast)
 		clock.tick.ch <- time.Time{}
 		clock.tick.ch <- time.Time{}
 		e := waitMonitor(t, events)
@@ -342,8 +342,8 @@ func TestChromecastMonitorStallAndLoss(t *testing.T) {
 			{PlayerState: "BUFFERING"},
 		}}
 		go RunChromecastMonitor(context.Background(), ChromecastMonitorConfig{
-			MonitorConfig: MonitorConfig{Clock: clock, Sink: monitorCollector{events}},
-			LostPolls:     2,
+			Clock: clock, Sink: monitorCollector{events},
+			LostPolls: 2,
 		}, cast)
 
 		clock.tick.ch <- time.Time{}
@@ -368,8 +368,8 @@ func TestChromecastMonitorStallAndLoss(t *testing.T) {
 		lost := errors.New("lost")
 		cast := &seekCast{statuses: []CastStatus{{PlayerState: "PLAYING", Current: 84, Duration: 10}}}
 		go RunChromecastMonitor(context.Background(), ChromecastMonitorConfig{
-			MonitorConfig: MonitorConfig{SeekOffset: 15, ExpectedDuration: 100, Clock: clock, Sink: monitorCollector{events}},
-			LostPolls:     2,
+			SeekOffset: 15, ExpectedDuration: 100, Clock: clock, Sink: monitorCollector{events},
+			LostPolls: 2,
 		}, cast)
 
 		clock.tick.ch <- time.Time{}
@@ -388,7 +388,7 @@ func TestChromecastMonitorStallAndLoss(t *testing.T) {
 		events := make(chan MonitorEvent, 2)
 		cast := &seekCast{statuses: []CastStatus{{PlayerState: "IDLE"}}}
 		go RunChromecastMonitor(context.Background(), ChromecastMonitorConfig{
-			MonitorConfig:    MonitorConfig{Clock: clock, Sink: monitorCollector{events}},
+			Clock: clock, Sink: monitorCollector{events},
 			StartupIdleTicks: 2,
 		}, cast)
 
@@ -409,7 +409,7 @@ func TestChromecastMonitorStallAndLoss(t *testing.T) {
 			ctx := t.Context()
 			cast := &seekCast{statuses: []CastStatus{{PlayerState: state}}}
 			go RunChromecastMonitor(ctx, ChromecastMonitorConfig{
-				MonitorConfig: MonitorConfig{Clock: clock, Sink: monitorCollector{events}},
+				Clock: clock, Sink: monitorCollector{events},
 			}, cast)
 
 			clock.tick.ch <- time.Time{}
@@ -429,7 +429,7 @@ func TestChromecastMonitorStallAndLoss(t *testing.T) {
 				ctx := t.Context()
 				cast := &seekCast{statuses: []CastStatus{status}}
 				go RunChromecastMonitor(ctx, ChromecastMonitorConfig{
-					MonitorConfig: MonitorConfig{Clock: clock, Sink: monitorCollector{events}},
+					Clock: clock, Sink: monitorCollector{events},
 				}, cast)
 
 				clock.tick.ch <- time.Time{}
@@ -449,7 +449,7 @@ func TestChromecastMonitorStallAndLoss(t *testing.T) {
 		ctx := t.Context()
 		cast := &seekCast{statuses: []CastStatus{{PlayerState: "IDLE"}}}
 		go RunChromecastMonitor(ctx, ChromecastMonitorConfig{
-			MonitorConfig:    MonitorConfig{Clock: clock, Sink: monitorCollector{events}},
+			Clock: clock, Sink: monitorCollector{events},
 			StartupIdleTicks: chromecastImageFallbackTicks + 1,
 		}, cast)
 
@@ -471,5 +471,180 @@ func TestImageTimer(t *testing.T) {
 	e := waitMonitor(t, events)
 	if e.Terminal != TerminalFinished || e.Generation != 9 || e.TimerEpoch != 4 {
 		t.Fatalf("event %#v", e)
+	}
+}
+
+// scriptedAirPlay replays statuses; once exhausted it reports errScriptDone.
+type scriptedAirPlay struct {
+	steps []airplayStep
+	i     int
+}
+
+type airplayStep struct {
+	status AirPlayStatus
+	err    error
+}
+
+var errScriptDone = errors.New("script done")
+
+func (*scriptedAirPlay) LoadOnExisting(context.Context, LoadRequest) error { return nil }
+func (*scriptedAirPlay) Seek(context.Context, int) error                   { return nil }
+func (a *scriptedAirPlay) Status(context.Context) (AirPlayStatus, error) {
+	if a.i >= len(a.steps) {
+		return AirPlayStatus{}, errScriptDone
+	}
+	step := a.steps[a.i]
+	a.i++
+	return step.status, step.err
+}
+
+func TestAirPlayMonitor(t *testing.T) {
+	playing := func(item uint64, current, duration int) airplayStep {
+		return airplayStep{status: AirPlayStatus{PlayerState: "PLAYING", ItemID: item, Current: current, Duration: duration}}
+	}
+	idle := func(item uint64, reason string) airplayStep {
+		return airplayStep{status: AirPlayStatus{PlayerState: "IDLE", IdleReason: reason, ItemID: item}}
+	}
+	buffering := airplayStep{status: AirPlayStatus{PlayerState: "BUFFERING", ItemID: 1}}
+	lost := airplayStep{err: errors.New("connection reset")}
+	tt := []struct {
+		name         string
+		cfg          AirPlayMonitorConfig
+		steps        []airplayStep
+		wantTerminal TerminalReason
+		wantErr      error
+		wantEnded    bool
+		// wantLast is the last progress event, when checked.
+		wantLast  *MonitorEvent
+		wantImage bool
+	}{
+		{
+			name:         "plays to end",
+			steps:        []airplayStep{playing(1, 98, 100), playing(1, 99, 100), idle(1, "FINISHED"), idle(1, "FINISHED")},
+			wantTerminal: TerminalFinished, wantEnded: true,
+			wantLast: &MonitorEvent{State: "PLAYING", Position: 99, Duration: 100, PositionValid: true},
+		},
+		{
+			name:      "replacement item ends monitor silently",
+			steps:     []airplayStep{playing(1, 10, 100), idle(2, "FINISHED")},
+			wantEnded: true,
+		},
+		{
+			name:         "never ready before start fails",
+			cfg:          AirPlayMonitorConfig{StartupTicks: 3},
+			steps:        []airplayStep{buffering, idle(1, ""), buffering},
+			wantTerminal: TerminalError, wantErr: ErrAirPlayNotStarted, wantEnded: true,
+		},
+		{
+			name:  "running transcode extends startup budget",
+			cfg:   AirPlayMonitorConfig{StartupTicks: 2, Transcoding: func() bool { return true }},
+			steps: []airplayStep{buffering, buffering, buffering, buffering},
+		},
+		{
+			name:         "receiver error fails",
+			steps:        []airplayStep{playing(1, 5, 100), idle(1, "ERROR")},
+			wantTerminal: TerminalError, wantErr: ErrAirPlayFailed, wantEnded: true,
+		},
+		{
+			name:         "stop on receiver is a user stop",
+			steps:        []airplayStep{playing(1, 5, 100), idle(1, "CANCELLED")},
+			wantTerminal: TerminalUserStop, wantEnded: true,
+		},
+		{
+			name:         "loss near end finishes",
+			steps:        []airplayStep{playing(1, 96, 100), lost, lost, lost},
+			wantTerminal: TerminalFinished, wantEnded: true,
+		},
+		{
+			name:         "loss mid item fails",
+			steps:        []airplayStep{playing(1, 50, 100), lost, lost, lost},
+			wantTerminal: TerminalError, wantEnded: true,
+		},
+		{
+			name: "live hides bogus duration and never finishes",
+			steps: []airplayStep{
+				{status: AirPlayStatus{PlayerState: "PLAYING", ItemID: 1, Current: 64798, Duration: 64800, Live: true}},
+				lost, lost, lost,
+			},
+			wantTerminal: TerminalError, wantEnded: true,
+			wantLast: &MonitorEvent{State: "PLAYING", Position: 64798, PositionValid: true},
+		},
+		{
+			name:     "restart offset and probed duration shape growing stream timeline",
+			cfg:      AirPlayMonitorConfig{MonitorConfig: MonitorConfig{SeekOffset: 60, ExpectedDuration: 120}},
+			steps:    []airplayStep{playing(1, 5, 0)},
+			wantLast: &MonitorEvent{State: "PLAYING", Position: 65, Duration: 120, PositionValid: true},
+		},
+		{
+			name:      "image is ready and ignores end of still video",
+			cfg:       AirPlayMonitorConfig{Image: true},
+			steps:     []airplayStep{buffering, playing(1, 0, 5), idle(1, "FINISHED"), idle(1, "FINISHED")},
+			wantImage: true,
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			// Unbuffered ticks: each send returns only once the previous poll
+			// was fully handled.
+			clock := &manualClock{tick: &manualTicker{make(chan time.Time)}}
+			events := make(chan MonitorEvent, 64)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			cfg := tc.cfg
+			cfg.Clock, cfg.Sink, cfg.Generation = clock, monitorCollector{events}, 9
+			done := make(chan struct{})
+			go func() {
+				RunAirPlayMonitor(ctx, cfg, &scriptedAirPlay{steps: tc.steps})
+				close(done)
+			}()
+			ended := false
+			// One extra tick flushes the last scripted step.
+			for i := 0; i <= len(tc.steps) && !ended; i++ {
+				select {
+				case clock.tick.ch <- time.Time{}:
+				case <-done:
+					ended = true
+				}
+			}
+			if !ended {
+				cancel()
+				<-done
+			}
+			close(events)
+			var terminals []MonitorEvent
+			var last *MonitorEvent
+			imageReady := false
+			for e := range events {
+				if e.Generation != 9 {
+					t.Fatalf("event generation = %d", e.Generation)
+				}
+				imageReady = imageReady || e.ImageReady
+				switch {
+				case e.Terminal == TerminalShutdown && !ended:
+				case e.Terminal != "":
+					terminals = append(terminals, e)
+				case e.State != "":
+					e.Generation, e.ImageReady = 0, false
+					last = &e
+				}
+			}
+			if ended != tc.wantEnded {
+				t.Fatalf("monitor ended = %v, want %v", ended, tc.wantEnded)
+			}
+			switch {
+			case tc.wantTerminal == "" && len(terminals) > 0:
+				t.Fatalf("unexpected terminals %#v", terminals)
+			case tc.wantTerminal != "" && len(terminals) != 1:
+				t.Fatalf("terminals = %#v, want exactly one %q", terminals, tc.wantTerminal)
+			case tc.wantTerminal != "" && (terminals[0].Terminal != tc.wantTerminal || !errors.Is(terminals[0].Err, tc.wantErr) && tc.wantErr != nil):
+				t.Fatalf("terminal = %#v, want %q (%v)", terminals[0], tc.wantTerminal, tc.wantErr)
+			}
+			if tc.wantLast != nil && (last == nil || *last != *tc.wantLast) {
+				t.Fatalf("last progress = %#v, want %#v", last, tc.wantLast)
+			}
+			if imageReady != tc.wantImage {
+				t.Fatalf("image ready = %v, want %v", imageReady, tc.wantImage)
+			}
+		})
 	}
 }

@@ -4,6 +4,7 @@ package gui
 
 import (
 	"context"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -110,7 +111,7 @@ func (m *guiMPRIS) refresh() {
 		v := mpris.Snapshot{Status: state, Path: path, PositionUS: current * 1_000_000, LengthUS: duration * 1_000_000}
 		v.CanPlay = s.getScreenState() != "Waiting" && path != "" &&
 			(s.selectedDevice.addr != "" || s.getActiveDevice().addr != "") && !s.renderGate.remoteLeaseHeld() &&
-			(active || !s.chromecastProbePending.Load())
+			(active || (!s.chromecastProbePending.Load() && !s.airplayCompatibilityPending()))
 		v.CanPause = active && !strings.HasPrefix(s.castingMediaType, "image/") && !s.Screencast
 		v.CanSeek = active && duration > 0 && !strings.HasPrefix(s.castingMediaType, "image/") && !s.Screencast
 		v.CanNext = active && s.SkipNextButton != nil && !s.SkipNextButton.Disabled() && !s.renderGate.remoteLeaseHeld()
@@ -272,18 +273,41 @@ func (m *guiMPRIS) setVolume(value float64) {
 	}
 	defer release()
 	value = min(max(value, 0), 1)
-	if client := s.activeChromecastPlaybackClient(); client != nil {
+	client, tv := s.activeChromecastPlaybackClient(), s.tvdata
+	switch {
+	case s.activeAirPlayClient() != nil:
+		if err := airplaySetVolume(s, int(math.Round(value*100))); err != nil {
+			return
+		}
+	case client != nil:
 		if err := client.SetVolume(float32(value)); err != nil {
 			return
 		}
-	} else if tv := s.tvdata; tv != nil && tv.RenderingControlURL != "" {
+	case tv != nil && tv.RenderingControlURL != "":
 		if err := tv.SetVolumeSoapCall(strconv.Itoa(int(value * 100))); err != nil {
 			return
 		}
-	} else {
+	default:
 		return
 	}
 	m.volume(value)
+}
+
+// airplayKnownVolume is the level the AirPlay cast's client knows (set
+// through it, or read by a volume step). It never asks the receiver
+// (GET_PARAMETER is unverified): this read runs unprompted on every cast.
+func airplayKnownVolume(s *FyneScreen) (int, bool) {
+	client := s.activeAirPlayClient()
+	if client == nil {
+		return 0, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), airplayPollTimeout)
+	defer cancel()
+	st, err := client.GetStatus(ctx)
+	if err != nil || !st.VolumeKnown {
+		return 0, false
+	}
+	return st.Volume, true
 }
 
 func (m *guiMPRIS) volume(value float64) {
@@ -298,19 +322,27 @@ func (m *guiMPRIS) volume(value float64) {
 func (m *guiMPRIS) readVolume(path string) {
 	s := m.screen
 	var value float64
-	if client := s.activeChromecastPlaybackClient(); client != nil {
+	client, tv := s.activeChromecastPlaybackClient(), s.tvdata
+	switch {
+	case s.activeAirPlayClient() != nil:
+		level, ok := airplayKnownVolume(s)
+		if !ok {
+			return
+		}
+		value = float64(level) / 100
+	case client != nil:
 		status, err := client.GetStatus()
 		if err != nil {
 			return
 		}
 		value = float64(status.Volume)
-	} else if tv := s.tvdata; tv != nil && tv.RenderingControlURL != "" {
+	case tv != nil && tv.RenderingControlURL != "":
 		level, err := tv.GetVolumeSoapCall()
 		if err != nil {
 			return
 		}
 		value = float64(level) / 100
-	} else {
+	default:
 		return
 	}
 	m.mu.Lock()

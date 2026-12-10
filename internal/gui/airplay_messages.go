@@ -1,0 +1,79 @@
+package gui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/alexballas/refyne/v2/lang"
+	"go2tv.app/go2tv/v2/airplay"
+	"go2tv.app/go2tv/v2/internal/airplaycast"
+	"go2tv.app/go2tv/v2/internal/airplaycreds"
+	"go2tv.app/go2tv/v2/internal/airplaymedia"
+)
+
+// airplayErrorMessage turns an AirPlay error into what the user can act on.
+// Unknown errors keep their own text.
+func airplayErrorMessage(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, errWrongAirPlayPassword):
+		return lang.L("The AirPlay password was wrong. Start the cast again to enter it again.")
+	case errors.Is(err, airplay.ErrWrongPIN):
+		return lang.L("The AirPlay PIN was wrong. Start the cast again to get a new PIN.")
+	case errors.Is(err, airplay.ErrNotAccepted), errors.Is(err, airplay.ErrPairingDeclined):
+		return lang.L("The AirPlay request was declined or not answered on the receiver. Cast again and accept it there.")
+	case errors.Is(err, airplay.ErrDenied):
+		return lang.L("The receiver denied access. Check that its AirPlay settings allow this device.")
+	case errors.Is(err, airplay.ErrMaxPeers):
+		return lang.L("The receiver has too many paired devices. Remove one in its AirPlay settings and try again.")
+	case errors.Is(err, airplay.ErrPairingBusy), errors.Is(err, airplay.ErrPairingBackoff):
+		return lang.L("The receiver is busy or refused too many attempts. Wait a minute and try again.")
+	case errors.Is(err, airplaycast.ErrUnsupportedReceiver):
+		return lang.L("This receiver limits AirPlay to some users. Allow AirPlay for everyone on the same network.")
+	case errors.Is(err, airplay.ErrPasswordRequired):
+		return lang.L("This receiver requires its AirPlay password. Start the cast again to enter it.")
+	case errors.Is(err, airplay.ErrCannotFetch):
+		return lang.L("The receiver could not load the media from this computer. Check that a firewall is not blocking Go2TV.")
+	case errors.Is(err, airplaymedia.ErrImageNeedsFFmpeg):
+		return lang.L("AirPlay needs FFmpeg to show images. Install it or set its path in Settings.")
+	case errors.Is(err, airplaymedia.ErrFFmpegRequired):
+		return lang.L("This media needs FFmpeg to play over AirPlay. Install it or set its path in Settings.")
+	case errors.Is(err, airplay.ErrCouldNotPlay), errors.Is(err, airplay.ErrRefused):
+		return lang.L("The receiver could not play this media. Enable Transcode and try again.")
+	case errors.Is(err, airplaycast.ErrVolumeUnsupported):
+		return lang.L("This receiver does not allow volume control over AirPlay.")
+	case errors.Is(err, airplay.ErrConnectionLost), errors.Is(err, airplay.ErrReceiverGone),
+		errors.Is(err, airplay.ErrReceiverClosed), errors.Is(err, airplaycast.ErrNotConnected):
+		return lang.L("The connection to the AirPlay receiver was lost.")
+	case errors.Is(err, airplaycast.ErrPairingRequired):
+		return lang.L("Pair with the AirPlay receiver to cast to it.")
+	}
+	return err.Error()
+}
+
+// airplayForgetPrompt asks to confirm forgetting rec, listed as name.
+func airplayForgetPrompt(rec airplaycreds.Record, name string) string {
+	if rec.Password != "" {
+		return fmt.Sprintf(lang.L("Forget %s? Casting to it will ask for its AirPlay password."), name)
+	}
+	return fmt.Sprintf(lang.L("Forget %s? Casting to it will ask for a new PIN."), name)
+}
+
+// airplayUserError is err with airplayErrorMessage as its text, or nil when
+// the user cancelled; check() ignores nil.
+func airplayUserError(err error) error {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return &airplayError{msg: airplayErrorMessage(err), err: err}
+}
+
+type airplayError struct {
+	msg string
+	err error
+}
+
+func (e *airplayError) Error() string { return e.msg }
+func (e *airplayError) Unwrap() error { return e.err }

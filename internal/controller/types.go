@@ -63,6 +63,12 @@ var (
 	ErrSeekUnsupported  = errors.New("seek unsupported")
 	// ErrInvalidAudioTrack reports a track the selected media does not have.
 	ErrInvalidAudioTrack = errors.New("invalid audio track")
+	// ErrPairingRequired: the AirPlay receiver needs pairing before playback.
+	ErrPairingRequired = playback.ErrPairingRequired
+	// ErrUnsupported: the device does not offer the operation, e.g. volume.
+	ErrUnsupported = playback.ErrUnsupported
+	// ErrUnplayable: the device accepted the media but never started it.
+	ErrUnplayable = playback.ErrAirPlayNotStarted
 )
 
 // ErrorCode is a stable machine-readable failure category. New codes may be
@@ -83,6 +89,12 @@ const (
 	CodeClosed     ErrorCode = "closed"
 	CodeCanceled   ErrorCode = "canceled"
 	CodeDeadline   ErrorCode = "deadline_exceeded"
+	// CodePairingRequired asks the client to pair with the device, then retry.
+	CodePairingRequired ErrorCode = "pairing_required"
+	// CodeUnsupported reports an operation the device lacks.
+	CodeUnsupported ErrorCode = "unsupported"
+	// CodeUnplayable reports media the device could not start.
+	CodeUnplayable ErrorCode = "unplayable"
 )
 
 // Result is the outcome of a controller command. An empty Code means success.
@@ -162,6 +174,12 @@ func ErrorCodeOf(err error) ErrorCode {
 		return CodeAudioOnly
 	case errors.Is(err, ErrQueueLimit):
 		return CodeQueueLimit
+	case errors.Is(err, ErrPairingRequired):
+		return CodePairingRequired
+	case errors.Is(err, ErrUnsupported):
+		return CodeUnsupported
+	case errors.Is(err, ErrUnplayable):
+		return CodeUnplayable
 	case errors.Is(err, ErrInvalidPolicy), errors.Is(err, ErrInvalidOperation),
 		errors.Is(err, ErrInvalidConfig), errors.Is(err, ErrInvalidMedia),
 		errors.Is(err, ErrInvalidSubtitle), errors.Is(err, ErrInvalidArtwork),
@@ -194,6 +212,12 @@ func errorForCode(code ErrorCode) error {
 		return ErrAudioOnly
 	case CodeQueueLimit:
 		return ErrQueueLimit
+	case CodePairingRequired:
+		return ErrPairingRequired
+	case CodeUnsupported:
+		return ErrUnsupported
+	case CodeUnplayable:
+		return ErrUnplayable
 	case CodeInvalid:
 		return ErrInvalidOperation
 	case CodeClosed:
@@ -218,7 +242,10 @@ type Policy struct {
 	ImageDurationSeconds int  `json:"ImageDurationSeconds"`
 	// Torrent subtitles default to automatic; external subtitles take precedence.
 	DisableTorrentSubtitles bool `json:"DisableTorrentSubtitles,omitempty"`
-	// Optional burn-in for selected and automatic torrent Chromecast subtitles.
+	// Optional subtitle burn-in. Chromecast burns selected and automatic
+	// torrent subtitles when transcoding; AirPlay burns them whenever set,
+	// otherwise it shows them as a WebVTT rendition. The JSON name predates
+	// AirPlay and stays for compatibility.
 	BurnChromecastSubtitles bool `json:"BurnChromecastSubtitles,omitempty"`
 }
 
@@ -321,6 +348,8 @@ type PlayRequest struct {
 	target      *playback.Device
 	media       *MediaRef
 	queueMedia  bool
+	// forceTranscode retries media the device could not play as served.
+	forceTranscode bool
 }
 
 // MediaArtworkLoader lazily resolves normalized artwork for one media item.

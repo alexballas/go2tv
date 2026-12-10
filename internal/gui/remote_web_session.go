@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go2tv.app/go2tv/v2/airplay"
 	"go2tv.app/go2tv/v2/devices"
 	"go2tv.app/go2tv/v2/internal/managedsession"
 	"go2tv.app/go2tv/v2/internal/servermode"
@@ -670,6 +671,14 @@ func (m *remoteSessionManager) writeFrame(run *remoteSessionRun, frame managedse
 // wireDevices maps GUI cache devices onto the bounded wire schema, dropping
 // anything that fails validation instead of poisoning the whole frame.
 func wireDevices(snapshot []devices.Device) []managedsession.Device {
+	return wireDevicesWith(snapshot, func(d devices.Device) (airplay.ReceiverInfo, bool) {
+		return airplayReceiverInfo(devType{id: d.ID, addr: d.Addr})
+	})
+}
+
+// wireDevicesWith is wireDevices over receiver, the mDNS lookup of an
+// AirPlay device.
+func wireDevicesWith(snapshot []devices.Device, receiver func(devices.Device) (airplay.ReceiverInfo, bool)) []managedsession.Device {
 	result := make([]managedsession.Device, 0, min(len(snapshot), managedsession.MaxDevices))
 	seen := make(map[string]struct{}, len(snapshot))
 	for _, device := range snapshot {
@@ -677,9 +686,25 @@ func wireDevices(snapshot []devices.Device) []managedsession.Device {
 			break
 		}
 		wire := managedsession.Device{Name: device.Name, Protocol: device.Type, Endpoint: device.Addr, AudioOnly: device.IsAudioOnly}
+		if device.Type == devices.DeviceTypeAirPlay {
+			// Child keys the shared pairing store by this id.
+			wire.PairingID = device.ID
+			// The child has no mDNS: without the mode it shows every
+			// unpaired receiver as needing a PIN.
+			if info, ok := receiver(device); ok {
+				if mode := info.PairingMode(); mode != airplay.PairingUnknown {
+					wire.PairingMode = mode.String()
+				}
+			}
+		}
 		key := wire.Protocol + "\x00" + wire.Endpoint
 		if _, dup := seen[key]; dup {
 			continue
+		}
+		if managedsession.ValidateDevices([]managedsession.Device{wire}) != nil && wire.PairingID != "" {
+			// Bad id or mode only: keep the receiver, the child falls back to
+			// its address and probes the mode.
+			wire.PairingID, wire.PairingMode = "", ""
 		}
 		if managedsession.ValidateDevices([]managedsession.Device{wire}) != nil {
 			continue

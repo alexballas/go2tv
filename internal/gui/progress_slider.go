@@ -59,7 +59,11 @@ func (t *tappedSlider) syncSkip() {
 
 // Called on the UI thread with samples belonging to the current session.
 func (t *tappedSlider) setDLNADuration(payload *soapcalls.TVPayload, duration float64) {
-	if t.screen == nil || t.screen.tvdata != payload || t.screen.getActiveDevice().deviceType == devices.DeviceTypeChromecast {
+	if t.screen == nil || t.screen.tvdata != payload {
+		return
+	}
+	switch t.screen.getActiveDevice().deviceType {
+	case devices.DeviceTypeChromecast, devices.DeviceTypeAirPlay:
 		return
 	}
 	t.payload, t.client, t.duration = payload, nil, duration
@@ -76,10 +80,14 @@ func (t *tappedSlider) setChromecastDuration(client *castprotocol.CastClient, ac
 }
 
 func (t *tappedSlider) seekDuration() (float64, bool) {
+	if duration, ok, owned := t.screen.airplaySeekDuration(); owned {
+		return duration, ok
+	}
 	if client := t.screen.activeChromecastPlaybackClient(); client != nil {
 		return t.duration, t.client == client && t.screen.isChromecastActionCurrent(t.actionID) && t.seekable && t.duration > 0
 	}
-	if t.screen.getActiveDevice().deviceType == devices.DeviceTypeChromecast {
+	switch t.screen.getActiveDevice().deviceType {
+	case devices.DeviceTypeChromecast, devices.DeviceTypeAirPlay:
 		return 0, false
 	}
 	payload := t.screen.tvdata
@@ -112,6 +120,11 @@ func (t *tappedSlider) DragEnd() {
 	// between the DragEnd action and the auto-refresh action.
 	// The auto-refresh action will reset this flag to false after the first iteration.
 	t.screen.sliderActive = true
+
+	if t.screen.activeAirPlayClient() != nil {
+		t.seekAirPlay()
+		return
+	}
 
 	if t.canSeek() {
 		releasePermit, permitted := t.screen.rendererPermit(false)
@@ -155,6 +168,11 @@ func (t *tappedSlider) Tapped(p *fyne.PointEvent) {
 
 	t.Slider.Tapped(p)
 
+	if t.screen.activeAirPlayClient() != nil {
+		t.seekAirPlay()
+		return
+	}
+
 	if t.canSeek() {
 		releasePermit, permitted := t.screen.rendererPermit(false)
 		if !permitted {
@@ -196,6 +214,27 @@ func (t *tappedSlider) Tapped(p *fyne.PointEvent) {
 
 		t.seekDLNAAsync()
 	}
+}
+
+// seekAirPlay moves the AirPlay cast to the slider position. The seek, maybe
+// an HLS restart, runs off the UI thread.
+func (t *tappedSlider) seekAirPlay() {
+	duration, ok := t.seekDuration()
+	if !ok || t.Max == 0 {
+		return
+	}
+	sec := int(math.Round(duration * t.Value / t.Max))
+	t.screen.CurrentPos.Set(utils.SecondsToClockTime(sec))
+	t.screen.EndPos.Set(utils.SecondsToClockTime(int(math.Round(duration))))
+	release, permitted := t.screen.rendererPermit(false)
+	if !permitted {
+		return
+	}
+	go func() {
+		defer release()
+		// Failures surface through the watcher (lost session, failed restart).
+		_ = airplaySeekTo(t.screen, sec)
+	}()
 }
 
 func (t *tappedSlider) canSeek() bool {
@@ -284,78 +323,92 @@ func sliderUpdate(s *FyneScreen) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	for range t.C {
-		if s.sliderActive {
-			s.sliderActive = false
-			continue
+		sliderUpdateTick(s)
+	}
+}
+
+// sliderUpdateTick mirrors DLNA progress onto the slider and resets it when
+// idle. Cast protocols with their own watcher are left alone.
+func sliderUpdateTick(s *FyneScreen) {
+	if s.sliderActive {
+		s.sliderActive = false
+		return
+	}
+
+	state := s.getScreenState()
+	tvdata := s.tvdata
+	activeTranscode := tvdata != nil && tvdata.Transcode && tvdata.ControlURL != ""
+	if activeTranscode && stopFailedTranscode(s, s.httpserver, tvdata, 0) {
+		return
+	}
+
+	if (state == "Stopped" || state == "") && s.ffmpegSeek == 0 && !activeTranscode {
+		// Don't reset slider for Chromecast - it has its own status watcher
+		if s.chromecastSessionClient() != nil {
+			return
+		}
+		// An AirPlay item is installed before its state turns Playing.
+		if s.airplayOwnsProgress() {
+			return
+		}
+		// A monitored DLNA startup is still "Stopped"; the monitor owns progress.
+		if tvdata != nil && s.dlnaProgressMonitored(tvdata) {
+			return
+		}
+		fyne.Do(func() {
+			s.SlideBar.Disable()
+			s.SlideBar.Slider.SetValue(0)
+			s.CurrentPos.Set("00:00:00")
+			s.EndPos.Set("00:00:00")
+		})
+	}
+
+	if state == "Playing" || state == "Paused" || activeTranscode {
+		// Skip for Chromecast - it has its own status watcher (chromecastStatusWatcher)
+		if s.activeChromecastPlaybackClient() != nil {
+			return
+		}
+		// AirPlay progress comes from airplayStatusWatcher.
+		if s.airplayOwnsProgress() {
+			return
 		}
 
-		state := s.getScreenState()
-		tvdata := s.tvdata
-		activeTranscode := tvdata != nil && tvdata.Transcode && tvdata.ControlURL != ""
-		if activeTranscode && stopFailedTranscode(s, s.httpserver, tvdata, 0) {
-			continue
+		if tvdata == nil {
+			return
 		}
 
-		if (state == "Stopped" || state == "") && s.ffmpegSeek == 0 && !activeTranscode {
-			// Don't reset slider for Chromecast - it has its own status watcher
-			if s.chromecastSessionClient() != nil {
-				continue
-			}
-			// A monitored DLNA startup is still "Stopped"; the monitor owns progress.
-			if tvdata != nil && s.dlnaProgressMonitored(tvdata) {
-				continue
-			}
-			fyne.Do(func() {
-				s.SlideBar.Disable()
-				s.SlideBar.Slider.SetValue(0)
-				s.CurrentPos.Set("00:00:00")
-				s.EndPos.Set("00:00:00")
-			})
+		if s.dlnaProgressMonitored(tvdata) {
+			return
 		}
 
-		if state == "Playing" || state == "Paused" || activeTranscode {
-			// Skip for Chromecast - it has its own status watcher (chromecastStatusWatcher)
-			if s.activeChromecastPlaybackClient() != nil {
-				continue
-			}
-
-			if tvdata == nil {
-				continue
-			}
-
-			if s.dlnaProgressMonitored(tvdata) {
-				continue
-			}
-
-			getPos, err := tvdata.GetPositionInfo()
-			if err != nil {
-				fyne.Do(func() { s.SlideBar.setDLNADuration(tvdata, 0) })
-				continue
-			}
-
-			current, total, end, err := dlnaProgressTimeline(tvdata, getPos)
-			if err != nil {
-				fyne.Do(func() { s.SlideBar.setDLNADuration(tvdata, 0) })
-				continue
-			}
-
-			valueToSet := float64(current) * s.SlideBar.Max / float64(total)
-			payloadSeek := tvdata.FFmpegSeek
-			currentClock := utils.SecondsToClockTime(current)
-			fyne.Do(func() {
-				if s.tvdata != tvdata {
-					return
-				}
-				s.SlideBar.setDLNADuration(tvdata, float64(total))
-				if s.tvdata == tvdata && s.ffmpegSeek == payloadSeek {
-					s.ffmpegSeek = 0
-				}
-				s.SlideBar.SetValue(valueToSet)
-				s.CurrentPos.Set(currentClock)
-				s.EndPos.Set(end)
-				s.refreshMPRISProgress()
-			})
-			s.persistResumeProgress(current, float64(total), false)
+		getPos, err := tvdata.GetPositionInfo()
+		if err != nil {
+			fyne.Do(func() { s.SlideBar.setDLNADuration(tvdata, 0) })
+			return
 		}
+
+		current, total, end, err := dlnaProgressTimeline(tvdata, getPos)
+		if err != nil {
+			fyne.Do(func() { s.SlideBar.setDLNADuration(tvdata, 0) })
+			return
+		}
+
+		valueToSet := float64(current) * s.SlideBar.Max / float64(total)
+		payloadSeek := tvdata.FFmpegSeek
+		currentClock := utils.SecondsToClockTime(current)
+		fyne.Do(func() {
+			if s.tvdata != tvdata {
+				return
+			}
+			s.SlideBar.setDLNADuration(tvdata, float64(total))
+			if s.tvdata == tvdata && s.ffmpegSeek == payloadSeek {
+				s.ffmpegSeek = 0
+			}
+			s.SlideBar.SetValue(valueToSet)
+			s.CurrentPos.Set(currentClock)
+			s.EndPos.Set(end)
+			s.refreshMPRISProgress()
+		})
+		s.persistResumeProgress(current, float64(total), false)
 	}
 }

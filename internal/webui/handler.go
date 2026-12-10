@@ -43,6 +43,7 @@ type Handler struct {
 	artworkOrder []string
 	torrents     torrentState
 	radio        radioState
+	pairing      airplayPairState
 }
 
 func New(cfg Config) (*Handler, error) {
@@ -61,11 +62,16 @@ func New(cfg Config) (*Handler, error) {
 	h := &Handler{cfg: cfg, instanceID: hex.EncodeToString(instance), artworkRefs: make(map[string]controller.ArtworkLoader)}
 	h.torrents.ctx, h.torrents.cancel = context.WithCancel(context.Background())
 	h.initRadio()
-	h.hub = newHub(cfg.Controller, h.command)
+	h.initAirPlayPairing()
+	hubCfg := defaultHubConfig()
+	hubCfg.project, hubCfg.greet = h.snapshotDTO, h.airplayPairGreeting
+	h.hub = newHubWithConfig(cfg.Controller, h.command, hubCfg)
 	return h, nil
 }
 
 func (h *Handler) Close() {
+	// Pairing workers broadcast; stop them before the hub.
+	h.closeAirPlayPairing()
 	h.hub.close()
 	h.closeTorrents()
 	h.closeRadio()
@@ -158,7 +164,7 @@ func (h *Handler) bootstrap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	roots := h.cfg.Library.Roots()
-	result := bootstrapDTO{ServerVersion: h.cfg.Version, ProtocolVersion: ProtocolVersion, AssetsHash: assetsHash, InstanceID: h.instanceID, ManagedByGUI: h.cfg.ManagedByGUI, Snapshot: safeSnapshot(snapshot), Limits: map[string]int{"ws_message_bytes": maxMessageBytes, "ws_clients": maxClients, "ws_clients_per_ip": maxClientsPerIP, "queue_items": controller.MaxQueueItems, "library_page": library.MaxLimit, "torrent_bytes": maxTorrentBytes}, Features: map[string]bool{"websocket": true, "artwork": true, "transcode": h.cfg.TranscodeAvailable, "gapless": true, "torrent": true, "radio": true, "relaxed_discovery": h.cfg.RelaxedDiscovery}, Torrent: h.torrentSnapshot(), Radio: h.radio.library()}
+	result := bootstrapDTO{ServerVersion: h.cfg.Version, ProtocolVersion: ProtocolVersion, AssetsHash: assetsHash, InstanceID: h.instanceID, ManagedByGUI: h.cfg.ManagedByGUI, Snapshot: h.snapshotDTO(snapshot), Limits: map[string]int{"ws_message_bytes": maxMessageBytes, "ws_clients": maxClients, "ws_clients_per_ip": maxClientsPerIP, "queue_items": controller.MaxQueueItems, "library_page": library.MaxLimit, "torrent_bytes": maxTorrentBytes}, Features: map[string]bool{"websocket": true, "artwork": true, "transcode": h.cfg.TranscodeAvailable, "gapless": true, "torrent": true, "radio": true, "relaxed_discovery": h.cfg.RelaxedDiscovery, "airplay": h.cfg.AirPlayStore != nil}, Torrent: h.torrentSnapshot(), Radio: h.radio.library(), AirPlayPairing: h.airplayPairSnapshot()}
 	for _, root := range roots {
 		result.Roots = append(result.Roots, rootDTO{ID: root.ID, Name: root.Name})
 	}
@@ -325,7 +331,17 @@ func (h *Handler) loadArtwork(ctx context.Context, id string) ([]byte, error) {
 	return value.Data, err
 }
 
+// snapshotDTO projects s with pairing-aware device capabilities.
+func (h *Handler) snapshotDTO(s controller.Snapshot) snapshotDTO {
+	return projectSnapshot(s, h.deviceCapabilities)
+}
+
+// safeSnapshot projects s without store-backed capabilities.
 func safeSnapshot(s controller.Snapshot) snapshotDTO {
+	return projectSnapshot(s, baseCapabilities)
+}
+
+func projectSnapshot(s controller.Snapshot, capabilities func(playback.Device) []string) snapshotDTO {
 	result := snapshotDTO{Revision: s.Revision, SelectedDeviceID: s.SelectedDeviceID, ActiveDeviceID: s.ActiveDeviceID, SelectedMedia: s.SelectedMedia != "", SelectedMediaName: s.SelectedMedia, ActiveMediaName: s.ActiveMediaName, SelectedSubtitle: s.SelectedSubtitle != "", SelectedSubtitleName: s.SelectedSubtitle, Transcode: s.Transcode, HasSession: s.HasSession, PlaybackState: s.PlaybackState, Position: s.Position, Duration: s.Duration, Volume: s.Volume, Muted: s.Muted, MediaType: string(s.MediaType), ArtworkID: s.ArtworkID, Policy: s.Policy, SelectedLive: s.SelectedLive, ActiveLive: s.ActiveLive, StreamTitle: s.StreamTitle}
 	result.AudioTracks, result.AudioTrack = make([]audioTrackDTO, 0, len(s.AudioTracks)), s.SelectedAudioTrack
 	for _, track := range s.AudioTracks {
@@ -339,11 +355,7 @@ func safeSnapshot(s controller.Snapshot) snapshotDTO {
 	}
 	result.Devices = make([]deviceDTO, 0, len(s.Devices))
 	for _, d := range s.Devices {
-		caps := []string{}
-		if d.AudioOnly {
-			caps = append(caps, "audio_only")
-		}
-		result.Devices = append(result.Devices, deviceDTO{ID: d.ID, Label: d.Name, Protocol: d.Protocol, Capabilities: caps})
+		result.Devices = append(result.Devices, deviceDTO{ID: d.ID, Label: d.Name, Protocol: d.Protocol, Capabilities: capabilities(d)})
 	}
 	result.Queue = make([]queueDTO, 0, len(s.Queue))
 	for _, q := range s.Queue {
@@ -407,6 +419,8 @@ func (h *Handler) command(ctx context.Context, message envelope) (controller.Res
 		result = h.torrentCommand(ctx, message)
 	case "radio.play", "radio.favorite":
 		result = h.radioCommand(ctx, message)
+	case "airplay.pair_start", "airplay.pair_pin", "airplay.pair_cancel":
+		result = h.airplayCommand(ctx, message)
 	case "queue.add_many":
 		result, extra = h.queueAddMany(ctx, message)
 	default:

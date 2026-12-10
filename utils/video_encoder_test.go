@@ -129,6 +129,8 @@ func TestTranscodeHardwareCodecArgs(t *testing.T) {
 			{videoEncoderProfileDLNA, tc.dlna},
 			{videoEncoderProfileChromecastRaw, tc.raw},
 			{videoEncoderProfileChromecastFile, tc.file},
+			// AirPlay HLS: file bitrates plus 2s IDRs for exact segments.
+			{videoEncoderProfileAirPlay, tc.file + " -force_key_frames expr:gte(t,n_forced*2)"},
 		} {
 			t.Run(tc.codec+"/"+string(profile.name), func(t *testing.T) {
 				want := append([]string{"-c:v", tc.codec}, strings.Fields(profile.want)...)

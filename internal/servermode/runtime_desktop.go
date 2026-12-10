@@ -5,15 +5,20 @@ package servermode
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	"go2tv.app/go2tv/v2/internal/airplaycreds"
+	"go2tv.app/go2tv/v2/internal/airplaymedia"
 	"go2tv.app/go2tv/v2/internal/controller"
 	"go2tv.app/go2tv/v2/internal/library"
 	"go2tv.app/go2tv/v2/internal/mediaserver"
@@ -28,6 +33,7 @@ type runtime struct {
 	controller *controller.Controller
 	callbacks  *playbackadapter.CallbackBridge
 	web        *webui.Handler
+	media      *runtimeMediaServer
 }
 
 // newRuntime builds the server runtime. A nil discovery keeps the standalone
@@ -56,7 +62,8 @@ func newRuntime(cfg Config, log *serverLogger, discovery playback.Discovery) (*r
 		}
 	}
 	base := mediaserver.New(mediaserver.Config{Callback: callbacks, Transcode: transcodeFunc})
-	media := &runtimeMediaServer{Server: base, ffmpeg: ffmpeg}
+	media := &runtimeMediaServer{Server: base, ffmpeg: ffmpeg, logOutput: log.protocolOutput(), log: log}
+	airplayStore := airplayStore(log)
 	artwork := controller.NewArtworkCache(controller.ArtworkCacheBytes)
 	var durationProbe func(context.Context, playback.SourceOpener) (float64, error)
 	if ffmpeg != "" {
@@ -80,15 +87,28 @@ func newRuntime(cfg Config, log *serverLogger, discovery playback.Discovery) (*r
 			return utils.AudioTracksReaderContext(ctx, ffmpeg, media)
 		}
 	}
-	control := controller.New(controller.NewRuntimeConfig(controller.RuntimeConfig{MediaServer: media, Callbacks: callbacks, LogOutput: log.protocolOutput(), Logger: log, Artwork: artwork, DurationProbe: durationProbe, AudioTracksProbe: audioTracksProbe, Discovery: discovery}))
-	web, err := webui.New(webui.Config{Version: cfg.Version, Controller: control, Library: lib, Artwork: artwork, FFmpegPath: ffmpeg, TranscodeAvailable: ffmpeg != "", Logger: log, ManagedByGUI: cfg.ManagedChild, RelaxedDiscovery: cfg.RelaxedDiscovery, RadioStorePath: radioStorePath()})
+	control := controller.New(controller.NewRuntimeConfig(controller.RuntimeConfig{MediaServer: media, Callbacks: callbacks, LogOutput: log.protocolOutput(), Logger: log, Artwork: artwork, DurationProbe: durationProbe, AudioTracksProbe: audioTracksProbe, Discovery: discovery, AirPlayStore: airplayStore}))
+	web, err := webui.New(webui.Config{Version: cfg.Version, Controller: control, Library: lib, Artwork: artwork, FFmpegPath: ffmpeg, TranscodeAvailable: ffmpeg != "", Logger: log, ManagedByGUI: cfg.ManagedChild, RelaxedDiscovery: cfg.RelaxedDiscovery, RadioStorePath: radioStorePath(), AirPlayStore: airplayStore})
 	if err != nil {
 		control.Close()
+		_ = media.Stop(context.Background())
 		callbacks.Close()
 		_ = lib.Close()
 		return nil, err
 	}
-	return &runtime{library: lib, controller: control, callbacks: callbacks, web: web}, nil
+	return &runtime{library: lib, controller: control, callbacks: callbacks, web: web, media: media}, nil
+}
+
+// airplayStore opens the AirPlay pairing file shared with the GUI and CLI.
+// Without a config directory, receivers that need a PIN report
+// pairing_required.
+func airplayStore(log *serverLogger) airplaycreds.Store {
+	path, err := airplaycreds.DefaultPath()
+	if err != nil {
+		log.Warning("AirPlay pairings unavailable: " + err.Error())
+		return nil
+	}
+	return airplaycreds.NewFileStore(path)
 }
 
 // radioStorePath keeps Web radio favorites with the user's configuration;
@@ -121,26 +141,85 @@ func verifiedFFmpegPath(preferred string) (string, error) {
 func (r *runtime) Close() {
 	r.web.Close()
 	r.controller.Close()
+	// Stops AirPlay FFmpeg jobs and removes their work dirs.
+	_ = r.media.Stop(context.Background())
 	r.callbacks.Close()
 	_ = r.library.Close()
 }
 
 type runtimeMediaServer struct {
 	*mediaserver.Server
-	ffmpeg string
+	ffmpeg    string
+	logOutput io.Writer
+	log       runtimeLogger
+
+	// airplay holds produced AirPlay items until Stop or Remove.
+	mu      sync.Mutex
+	airplay []*airplayItem
+}
+
+type runtimeLogger interface {
+	Info(string)
+	Warning(string)
 }
 
 func (s *runtimeMediaServer) Start(ctx context.Context, request playback.ServerRequest) (playback.MediaRoute, error) {
 	request = s.prepareRequest(request)
+	if request.Target.Protocol == protocolAirPlay {
+		return s.startAirPlay(ctx, request, true)
+	}
 	return s.Server.Start(ctx, request)
 }
 
 func (s *runtimeMediaServer) AddMedia(ctx context.Context, request playback.ServerRequest) (playback.MediaRoute, error) {
 	request = s.prepareRequest(request)
+	if request.Target.Protocol == protocolAirPlay {
+		return s.startAirPlay(ctx, request, false)
+	}
 	return s.Server.AddMedia(ctx, request)
 }
 
+// Stop also ends AirPlay producers and removes their output.
+func (s *runtimeMediaServer) Stop(ctx context.Context) error {
+	err := s.Server.Stop(ctx)
+	s.mu.Lock()
+	items := s.airplay
+	s.airplay = nil
+	s.mu.Unlock()
+	for _, item := range items {
+		item.cleanup()
+	}
+	return err
+}
+
+// Remove also cleans up the AirPlay item served by route id.
+func (s *runtimeMediaServer) Remove(ctx context.Context, id string) error {
+	err := s.Server.Remove(ctx, id)
+	if id == "" {
+		return err
+	}
+	s.mu.Lock()
+	var removed *airplayItem
+	s.airplay = slices.DeleteFunc(s.airplay, func(item *airplayItem) bool {
+		if item.routeID == id {
+			removed = item
+			return true
+		}
+		return false
+	})
+	s.mu.Unlock()
+	if removed != nil {
+		removed.cleanup()
+	}
+	return err
+}
+
 func (s *runtimeMediaServer) prepareRequest(request playback.ServerRequest) playback.ServerRequest {
+	// AirPlay shows text subtitles as a WebVTT HLS rendition and burns them
+	// on request even without a transcode: airplaymedia decides.
+	if request.Target.Protocol == protocolAirPlay {
+		return request
+	}
 	if (request.Subtitle != nil || request.TorrentSource != nil) && request.Transcode && request.Target.Protocol == "DLNA" {
 		request.BurnSubtitle = true
 	}
@@ -249,4 +328,238 @@ func transcode(ctx context.Context, w http.ResponseWriter, input io.ReadCloser, 
 		return utils.ServeChromecastTranscodedStream(ctx, w, input, &command, opts)
 	}
 	return utils.ServeDLNATranscodedStream(ctx, w, input, &command, opts)
+}
+
+const protocolAirPlay = "AirPlay"
+
+// prepareAirPlayMedia and newAirPlayWorkDir are test seams.
+var (
+	prepareAirPlayMedia = airplaymedia.Prepare
+	newAirPlayWorkDir   = airplaymedia.NewWorkDir
+)
+
+// airplayItem is one prepared AirPlay item and its private work dir.
+type airplayItem struct {
+	prepared *airplaymedia.Prepared
+	routeID  string
+	dir      string
+	release  func()
+	cancel   context.CancelFunc
+	once     sync.Once
+}
+
+// cleanup stops the producer, releases source readers and removes all
+// output. Idempotent.
+func (i *airplayItem) cleanup() {
+	i.once.Do(func() {
+		if i.prepared != nil {
+			i.prepared.Cleanup()
+		}
+		i.cancel()
+		if i.release != nil {
+			i.release()
+		}
+	})
+}
+
+// startAirPlay runs the shared AirPlay decision (direct, remux, transcode,
+// still, audio file, live HLS) and serves its output. listen starts the
+// listener; AddMedia reuses a running one.
+func (s *runtimeMediaServer) startAirPlay(ctx context.Context, request playback.ServerRequest, listen bool) (playback.MediaRoute, error) {
+	if request.Media == nil && request.Live == nil {
+		return playback.MediaRoute{}, mediaserver.ErrOpenRequired
+	}
+	if listen {
+		if err := s.Server.Listen(ctx, request.Target); err != nil {
+			return playback.MediaRoute{}, fmt.Errorf("runtimeMediaServer.startAirPlay: %w", err)
+		}
+	}
+	fail := func(item *airplayItem, err error) (playback.MediaRoute, error) {
+		if item != nil {
+			item.cleanup()
+		}
+		if listen {
+			_ = s.Server.Stop(context.Background())
+		}
+		return playback.MediaRoute{}, fmt.Errorf("runtimeMediaServer.startAirPlay: %w", err)
+	}
+	item, err := s.prepareAirPlay(ctx, request)
+	if err != nil {
+		return fail(nil, err)
+	}
+	route, err := s.serveAirPlay(ctx, request, item)
+	if err != nil {
+		return fail(item, err)
+	}
+	s.mu.Lock()
+	s.airplay = append(s.airplay, item)
+	s.mu.Unlock()
+	return route, nil
+}
+
+func (s *runtimeMediaServer) prepareAirPlay(ctx context.Context, request playback.ServerRequest) (*airplayItem, error) {
+	// Disk-backed and locked: a remux would fill a tmpfs /tmp, and the
+	// sweep removes it if this process dies.
+	dir, release, err := newAirPlayWorkDir()
+	if err != nil {
+		return nil, fmt.Errorf("work dir: %w", err)
+	}
+	// Readers outlive the request: an HLS job reads its source until Stop.
+	itemCtx, cancel := context.WithCancel(context.Background())
+	item := &airplayItem{dir: dir, release: release, cancel: cancel}
+	req := airplaymedia.Request{
+		MediaType:        request.MediaType,
+		EmbeddedSubtitle: -1,
+		BurnSubtitles:    request.BurnSubtitle,
+		ForceTranscode:   request.Transcode,
+		SubtitleSize:     utils.SubtitleSizeMedium,
+		AudioTrack:       request.AudioTrack,
+		SeekSeconds:      request.SeekOffset,
+		FFmpegPath:       s.ffmpeg,
+		WorkDir:          dir,
+		TorrentSource:    request.TorrentSource,
+		ImageDuration:    request.ImageDuration,
+		LogOutput:        s.logOutput,
+	}
+	switch live := request.Live; {
+	case live != nil:
+		req.Media, req.External, req.Live, req.OnTitle = live.URL, true, true, live.OnTitle
+	default:
+		// Media only names the source; the confined opener reads it.
+		req.Media = "media" + strings.ToLower(filepath.Ext("x"+request.MediaExt))
+		open := request.Media
+		req.Open = func() (io.ReadSeekCloser, error) {
+			reader, _, err := open(itemCtx)
+			return reader, err
+		}
+		if request.Subtitle != nil {
+			req.SubtitlePath, err = writeAirPlaySubtitle(ctx, request.Subtitle, request.SubtitleExt, dir)
+			if err != nil {
+				item.cleanup()
+				return nil, err
+			}
+		}
+	}
+	prepared, err := prepareAirPlayMedia(ctx, req)
+	if err != nil {
+		item.cleanup()
+		if errors.Is(err, airplaymedia.ErrFFmpegRequired) || errors.Is(err, airplaymedia.ErrImageNeedsFFmpeg) {
+			s.warn(err.Error())
+			return nil, fmt.Errorf("%w: %w: %w", playback.ErrUnsupported, playback.ErrFFmpegRequired, err)
+		}
+		return nil, err
+	}
+	item.prepared = prepared
+	if prepared.Reason != "" {
+		s.info("AirPlay: " + prepared.Reason)
+	}
+	return item, nil
+}
+
+// serveAirPlay mounts the prepared output and describes it to the controller.
+func (s *runtimeMediaServer) serveAirPlay(ctx context.Context, request playback.ServerRequest, item *airplayItem) (playback.MediaRoute, error) {
+	p := item.prepared
+	result := playback.MediaRoute{MediaType: p.MediaType, Seekable: p.Seekable, Transcoded: p.Transcoded()}
+	if !p.Image {
+		// The receiver reports 0 while an EVENT playlist grows.
+		result.Duration = p.Duration
+	}
+	switch p.Form {
+	case airplaymedia.FormDirectURL:
+		// The receiver fetches the remote URL itself.
+		result.URL = p.URL
+		if result.MediaType == "" {
+			result.MediaType = request.MediaType
+		}
+	case airplaymedia.FormHLS, airplaymedia.FormLiveHLS:
+		if p.Job == nil {
+			return playback.MediaRoute{}, airplaymedia.ErrNoMedia
+		}
+		route, err := s.Server.AddDirectory(ctx, p.Job.Dir())
+		if err != nil {
+			return playback.MediaRoute{}, err
+		}
+		item.routeID, result.ID = route.ID, route.ID
+		result.URL = route.URL + p.Job.Master()
+		result.Offset = p.Offset
+		if p.SubtitleTrack >= 0 {
+			// Signals the rendition to select; the master references it.
+			result.SubtitleURL = route.URL + airplaySubtitlePlaylist
+		}
+	default:
+		open, ext := request.Media, request.MediaExt
+		if p.Form == airplaymedia.FormFile || open == nil {
+			if p.Path == "" {
+				return playback.MediaRoute{}, airplaymedia.ErrNoMedia
+			}
+			open, ext = fileOpener(p.Path), filepath.Ext(p.Path)
+		}
+		route, err := s.Server.AddMedia(ctx, playback.ServerRequest{Media: open, MediaExt: ext, MediaType: p.MediaType, Target: request.Target})
+		if err != nil {
+			return playback.MediaRoute{}, err
+		}
+		item.routeID, result.ID, result.URL = route.ID, route.ID, route.URL
+	}
+	if result.MediaType == "" {
+		result.MediaType = "application/octet-stream"
+	}
+	return result, nil
+}
+
+// airplaySubtitlePlaylist is the WebVTT rendition of utils.StartAirPlayHLS.
+const airplaySubtitlePlaylist = "subs.m3u8"
+
+// writeAirPlaySubtitle copies the confined subtitle into dir for FFmpeg.
+func writeAirPlaySubtitle(ctx context.Context, open playback.SourceOpener, extension, dir string) (string, error) {
+	source, _, err := open(ctx)
+	if err != nil {
+		return "", fmt.Errorf("open subtitle: %w", err)
+	}
+	defer source.Close()
+	extension = strings.ToLower(extension)
+	switch extension {
+	case ".srt", ".vtt", ".ass", ".ssa":
+	default:
+		extension = ".srt"
+	}
+	path := filepath.Join(dir, "subtitle"+extension)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("create subtitle: %w", err)
+	}
+	_, err = io.Copy(file, source)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return "", fmt.Errorf("copy subtitle: %w", err)
+	}
+	return path, nil
+}
+
+func fileOpener(path string) playback.SourceOpener {
+	return func(context.Context) (io.ReadSeekCloser, time.Time, error) {
+		file, err := os.Open(path)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		info, err := file.Stat()
+		if err != nil {
+			_ = file.Close()
+			return nil, time.Time{}, err
+		}
+		return file, info.ModTime(), nil
+	}
+}
+
+func (s *runtimeMediaServer) info(message string) {
+	if s.log != nil {
+		s.log.Info(message)
+	}
+}
+
+func (s *runtimeMediaServer) warn(message string) {
+	if s.log != nil {
+		s.log.Warning(message)
+	}
 }
