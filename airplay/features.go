@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -226,6 +227,15 @@ func (r ReceiverInfo) Family() Family {
 // compatibility but have no screen (HomePod, AirPort Express).
 func audioOnlyModel(model string) bool {
 	return strings.HasPrefix(model, "AudioAccessory") || strings.HasPrefix(model, "AirPort")
+}
+
+// appleModels prefix the model names Apple receivers announce.
+var appleModels = []string{"AppleTV", "AudioAccessory", "HomeAccessory", "AirPort", "Mac", "iMac", "iPad", "iPhone"}
+
+// appleModel reports an Apple receiver. Only Apple receivers hold a session
+// SETUP behind an accept prompt; others refuse one they cannot serve.
+func appleModel(model string) bool {
+	return slices.ContainsFunc(appleModels, func(p string) bool { return strings.HasPrefix(model, p) })
 }
 
 // PairingMode says how to authenticate when no stored credentials exist.

@@ -19,6 +19,8 @@ import (
 )
 
 const (
+	// ntpRefusalProbeTimeout bounds the /info lookup after a refused SETUP.
+	ntpRefusalProbeTimeout = 3 * time.Second
 	// audioStreamType is a realtime audio stream; audioFormatALAC is ALAC
 	// 44100 Hz, 16 bit, stereo.
 	audioStreamType = 96
@@ -47,8 +49,8 @@ var (
 	// open or decode the media. It comes wrapped with ErrCouldNotPlay
 	// when it fails before playback starts.
 	ErrAudioSource = errors.New("airplay: audio source failed")
-	// ErrNeedsPTP reports a speaker that never asked for NTP timing: it only
-	// syncs with PTP and plays nothing.
+	// ErrNeedsPTP reports a speaker that only syncs with PTP: it refuses an
+	// NTP session, or never asks for NTP timing and plays nothing.
 	ErrNeedsPTP = errors.New("airplay: this speaker needs PTP timing, which go2tv does not support")
 	// ErrNoAudioPorts reports a stream SETUP reply without data or control port.
 	ErrNoAudioPorts = errors.New("airplay setup reply has no audio ports")
@@ -145,9 +147,31 @@ func DialAudio(ctx context.Context, addr string, auth Auth, opts Options) (*Audi
 			// The socket watcher only starts with the stream.
 			a.ctrl.Close()
 		}
+		if errors.Is(err, ErrNotAccepted) {
+			err = ntpRefusal(ctx, addr, err)
+		}
 		return nil, fmt.Errorf("DialAudio: %w", err)
 	}
 	return a, nil
+}
+
+// probeModel is the receiver lookup seam for ntpRefusal.
+var probeModel = func(ctx context.Context, addr string) (string, error) {
+	info, err := Probe(ctx, addr)
+	return info.Model, err
+}
+
+// ntpRefusal turns a refused SETUP from a non-Apple speaker into ErrNeedsPTP:
+// PTP-only speakers (shairport-sync, Sonos) refuse NTP with 400, which Apple
+// receivers only send when the user declines the accept prompt.
+func ntpRefusal(ctx context.Context, addr string, err error) error {
+	ctx, cancel := context.WithTimeout(ctx, ntpRefusalProbeTimeout)
+	defer cancel()
+	model, perr := probeModel(ctx, addr)
+	if perr != nil || model == "" || appleModel(model) {
+		return err
+	}
+	return fmt.Errorf("%w: %v", ErrNeedsPTP, err)
 }
 
 func newAudioSession(s *Session) *AudioSession {

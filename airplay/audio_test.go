@@ -735,3 +735,32 @@ func TestAudioWaitStartedNeedsNTPTiming(t *testing.T) {
 		})
 	}
 }
+
+// A refused session SETUP means "needs PTP" only for non-Apple speakers;
+// Apple receivers refuse it when the user declines the accept prompt.
+func TestRefusedSetupNeedsPTP(t *testing.T) {
+	refused := fmt.Errorf("setupRequest: %w", ErrNotAccepted)
+	tt := []struct {
+		name     string
+		model    string
+		probeErr error
+		wantPTP  bool
+	}{
+		{name: "shairport-sync", model: "ShairportSync", wantPTP: true},
+		{name: "third-party speaker", model: "Era 300", wantPTP: true},
+		{name: "Mac declined", model: "iMac19,1"},
+		{name: "HomePod declined", model: "AudioAccessory5,1"},
+		{name: "receiver unreachable", probeErr: errors.New("dial: refused")},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			old := probeModel
+			t.Cleanup(func() { probeModel = old })
+			probeModel = func(context.Context, string) (string, error) { return tc.model, tc.probeErr }
+			err := ntpRefusal(t.Context(), "192.0.2.1:7000", refused)
+			if errors.Is(err, ErrNeedsPTP) != tc.wantPTP || errors.Is(err, ErrNotAccepted) == tc.wantPTP {
+				t.Fatalf("err = %v, want needs-PTP %v", err, tc.wantPTP)
+			}
+		})
+	}
+}

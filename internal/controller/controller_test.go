@@ -1702,7 +1702,10 @@ func TestAirPlayUnplayableRetriesTranscoded(t *testing.T) {
 				}
 				playing, _ := a.c.Snapshot(context.Background())
 				a.c.HandleMonitorEvent(context.Background(), playback.MonitorEvent{Generation: playing.Generation, Terminal: playback.TerminalError, Err: tc.monitorErr})
-				awaitSnapshotState(t, a.c, func(s Snapshot) bool { return s.Generation > playing.Generation && s.HasSession })
+				// The retry bumps the generation before it opens; wait for the open.
+				awaitSnapshotState(t, a.c, func(s Snapshot) bool {
+					return s.Generation > playing.Generation && s.HasSession && a.factory.openedCount() == 2
+				})
 			}
 			snapshot, _ := a.c.Snapshot(context.Background())
 			if opened := a.factory.openedCount(); opened != 2 || !a.serverRequest().Transcode {
