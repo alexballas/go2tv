@@ -1032,9 +1032,11 @@ func (f *Factory) Open(ctx context.Context, device playback.Device) (playback.Tr
 // openAirPlay connects with stored or transient credentials; a receiver that
 // needs a PIN pairing fails with playback.ErrPairingRequired.
 func (f *Factory) openAirPlay(ctx context.Context, device playback.Device) (*AirPlay, error) {
+	info, mode := airplayReceiver(device)
 	cfg := airplaycast.Config{
 		Addr: device.Endpoint, PairingID: device.PairingID, Name: device.Name,
-		Mode: airplayPairingMode(device), Store: f.AirPlayStore,
+		DeviceID: info.DeviceID, Model: info.Model,
+		Mode: mode, Store: f.AirPlayStore,
 		Dial: f.airplayDial, Probe: f.airplayProbe,
 		// Speakers stream the served media's audio, decoded here.
 		AudioOnly: device.AudioOnly, FFmpegPath: f.FFmpegPath, DialAudio: f.airplayDialAudio,
@@ -1053,14 +1055,14 @@ func (f *Factory) openAirPlay(ctx context.Context, device playback.Device) (*Air
 	return ap, nil
 }
 
-// airplayPairingMode is the mode discovery announced; unknown makes the
+// airplayReceiver is what discovery announced and its mode; unknown makes the
 // facade probe the receiver.
-func airplayPairingMode(device playback.Device) airplay.PairingMode {
+func airplayReceiver(device playback.Device) (airplay.ReceiverInfo, airplay.PairingMode) {
 	if info, ok := devices.AirPlayReceiverFor(device.PairingID, device.Endpoint); ok {
-		return info.PairingMode()
+		return info, info.PairingMode()
 	}
-	// A GUI-managed child runs no discovery; the parent sends the mode.
-	return airplay.ParsePairingMode(device.PairingMode)
+	// A GUI-managed child runs no discovery; the parent sends what it saw.
+	return airplay.ReceiverInfo{DeviceID: device.DeviceID, Model: device.Model}, airplay.ParsePairingMode(device.PairingMode)
 }
 
 func RunMonitor(ctx context.Context, cfg playback.MonitorConfig, device playback.Device, transport playback.Transport) {

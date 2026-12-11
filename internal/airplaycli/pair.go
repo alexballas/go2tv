@@ -59,7 +59,9 @@ func (keepOpen) Close() error { return nil }
 // Pair pairs with the receiver at target (airplay://host:port), reading the
 // PIN from the terminal, and saves the credentials in store. A receiver that
 // requires its AirPlay password gets the password instead, read from stdin:
-// without echo on a terminal, else one line, so scripts can pipe it.
+// without echo on a terminal, else one line, so scripts can pipe it. A
+// receiver that takes a PIN-less session is not paired: casts need none,
+// and it may show no PIN (shairport-sync).
 func Pair(ctx context.Context, target string, store airplaycreds.Store, w io.Writer) error {
 	return pairTarget(ctx, target, store, w, defaultDeps())
 }
@@ -75,7 +77,20 @@ func pairTarget(ctx context.Context, target string, store airplaycreds.Store, w 
 	// The announced name and pairing mode: macOS refuses /info before
 	// pairing, so the record would otherwise be listed by address.
 	info := d.receiverInfo(ctx, addr)
-	password := info.PairingMode() == airplay.PairingPassword
+	mode := info.PairingMode()
+	if mode == airplay.PairingTransient {
+		name := cmp.Or(info.Name, hostOf(addr))
+		ok, err := d.pinLess(ctx, addr, info, w)
+		switch {
+		case err != nil:
+			return fmt.Errorf("Pair: %w", err)
+		case ok:
+			fmt.Fprintf(w, "%s needs no pairing: it accepts PIN-less AirPlay sessions\n", name)
+			return nil
+		}
+		fmt.Fprintf(w, "%s refused a PIN-less session: pairing with a PIN\n", name)
+	}
+	password := mode == airplay.PairingPassword
 	open := d.openTTY
 	if password {
 		open = d.openStdin
@@ -85,11 +100,41 @@ func pairTarget(ctx context.Context, target string, store airplaycreds.Store, w 
 		return fmt.Errorf("Pair: %w", err)
 	}
 	defer in.Close()
-	cfg := airplaycast.PairConfig{Addr: addr, Name: info.Name, PairingID: info.PairingID, Store: store, Password: password}
+	cfg := airplaycast.PairConfig{
+		Addr: addr, Name: info.Name, PairingID: info.PairingID, DeviceID: info.DeviceID,
+		Store: store, Password: password,
+	}
 	if _, err := pairOn(ctx, d.pair, cfg, in, w); err != nil {
 		return fmt.Errorf("Pair: %w", err)
 	}
 	return nil
+}
+
+// pinLess reports whether the receiver takes a PIN-less session the way a
+// cast opens one: some announce it yet refuse it, and then need a PIN.
+func (d deps) pinLess(ctx context.Context, addr string, info airplay.ReceiverInfo, w io.Writer) (bool, error) {
+	name := cmp.Or(info.Name, hostOf(addr))
+	newClient := d.newClient
+	if newClient == nil {
+		newClient = airplaycast.New
+	}
+	c := newClient(airplaycast.Config{
+		Addr: addr, Name: name, PairingID: info.PairingID, DeviceID: info.DeviceID, Model: info.Model,
+		Mode: airplay.PairingTransient, AudioOnly: devices.AirPlayAudioOnly(info),
+		OnAcceptPrompt: func() { fmt.Fprintln(w, "Accept the AirPlay request on "+name) },
+	})
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(ctx, pairTimeout)
+	defer cancel()
+	fmt.Fprintf(w, "Trying a PIN-less session with %s…\n", name)
+	err := c.Connect(ctx)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, airplaycast.ErrPairingRequired):
+		return false, nil
+	}
+	return false, fmt.Errorf("pinLess: %w", err)
 }
 
 // receiverInfo is what mDNS announced for addr, else its /info when readable.

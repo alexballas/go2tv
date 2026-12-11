@@ -139,7 +139,11 @@ type Options struct {
 	// PTP makes DialAudio time the speaker with PTP instead of NTP, for
 	// speakers that fail with ErrNeedsPTP. go2tv then serves its clock on
 	// UDP 319 and 320 (see ErrPTPPorts). Dial ignores it.
-	PTP    bool
+	PTP bool
+	// Model is the receiver's announced model (TXT model), when known: it
+	// spares DialAudio an /info read to tell a speaker refusing NTP from
+	// an Apple receiver whose accept prompt was declined.
+	Model  string
 	Logger *slog.Logger
 }
 

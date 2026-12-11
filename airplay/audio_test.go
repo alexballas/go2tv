@@ -787,24 +787,41 @@ func TestAudioWaitStartedNeedsTiming(t *testing.T) {
 // Apple receivers refuse it when the user declines the accept prompt.
 func TestRefusedSetupNeedsPTP(t *testing.T) {
 	refused := fmt.Errorf("setupRequest: %w", ErrNotAccepted)
+	unreachable := errors.New("dial: refused")
 	tt := []struct {
-		name     string
-		model    string
-		probeErr error
-		wantPTP  bool
+		name string
+		// knownModel is what the session read from /info before the
+		// refusal, or discovery announced (Options.Model).
+		knownModel string
+		model      string
+		// probeErrs answer the /info lookups in turn; later ones succeed.
+		probeErrs []error
+		wantPTP   bool
 	}{
 		{name: "shairport-sync", model: "ShairportSync", wantPTP: true},
 		{name: "third-party speaker", model: "Era 300", wantPTP: true},
 		{name: "Mac declined", model: "iMac19,1"},
 		{name: "HomePod declined", model: "AudioAccessory5,1"},
-		{name: "receiver unreachable", probeErr: errors.New("dial: refused")},
+		// ~1 in 50 casts to a PTP-only Pi: its /info missed one lookup.
+		{name: "speaker misses a lookup", model: "ShairportSync", probeErrs: []error{unreachable}, wantPTP: true},
+		{name: "receiver unreachable", probeErrs: []error{unreachable, unreachable, unreachable}},
+		{name: "model already known", knownModel: "ShairportSync", probeErrs: []error{unreachable}, wantPTP: true},
+		{name: "Apple model already known", knownModel: "AudioAccessory5,1", model: "ShairportSync"},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			old := probeModel
-			t.Cleanup(func() { probeModel = old })
-			probeModel = func(context.Context, string) (string, error) { return tc.model, tc.probeErr }
-			err := ntpRefusal(t.Context(), "192.0.2.1:7000", refused)
+			oldProbe, oldRetry := probeModel, ntpRefusalProbeRetry
+			t.Cleanup(func() { probeModel, ntpRefusalProbeRetry = oldProbe, oldRetry })
+			ntpRefusalProbeRetry = 0
+			probes := 0
+			probeModel = func(context.Context, string) (string, error) {
+				probes++
+				if probes <= len(tc.probeErrs) {
+					return "", tc.probeErrs[probes-1]
+				}
+				return tc.model, nil
+			}
+			err := ntpRefusal(t.Context(), "192.0.2.1:7000", tc.knownModel, refused)
 			if errors.Is(err, ErrNeedsPTP) != tc.wantPTP || errors.Is(err, ErrNotAccepted) == tc.wantPTP {
 				t.Fatalf("err = %v, want needs-PTP %v", err, tc.wantPTP)
 			}

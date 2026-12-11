@@ -188,6 +188,11 @@ func TestAirPlayDevicesOnTheWire(t *testing.T) {
 		{"AirPlay transient pairing mode", Device{Name: "LG C2", Protocol: "AirPlay", Endpoint: "http://192.168.1.33:7000", PairingMode: PairingModeTransient}, true},
 		{"unknown pairing mode", Device{Name: "Mac", Protocol: "AirPlay", Endpoint: "http://192.168.1.30:7000", PairingMode: "unknown"}, false},
 		{"pairing mode on DLNA", Device{Name: "TV", Protocol: "DLNA", Endpoint: "http://192.168.1.34:1400", PairingMode: PairingModePIN}, false},
+		{"AirPlay deviceid and model", Device{Name: "Pi", Protocol: "AirPlay", Endpoint: "http://192.168.1.35:7000", PairingID: "57c6e3da-870a-4db1-a199-c3c1a9c7bf7b", DeviceID: "B8:27:EB:52:99:F0", Model: "Era 300"}, true},
+		{"model with control bytes", Device{Name: "Pi", Protocol: "AirPlay", Endpoint: "http://192.168.1.35:7000", Model: "x\n{}"}, false},
+		{"oversized model", Device{Name: "Pi", Protocol: "AirPlay", Endpoint: "http://192.168.1.35:7000", Model: strings.Repeat("a", MaxModelBytes+1)}, false},
+		{"deviceid with spaces", Device{Name: "Pi", Protocol: "AirPlay", Endpoint: "http://192.168.1.35:7000", DeviceID: "B8 27"}, false},
+		{"model on DLNA", Device{Name: "TV", Protocol: "DLNA", Endpoint: "http://192.168.1.34:1400", Model: "TV"}, false},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {

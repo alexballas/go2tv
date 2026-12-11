@@ -196,6 +196,7 @@ func (d *managedDiscovery) applyLocked(revision uint64, devices []managedsession
 			mapped.PairingID = device.PairingID
 			// The wire values are the playback.AirPlayPairing* spellings.
 			mapped.PairingMode = device.PairingMode
+			mapped.DeviceID, mapped.Model = device.DeviceID, device.Model
 		}
 		next = append(next, mapped)
 	}

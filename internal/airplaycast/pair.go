@@ -90,6 +90,8 @@ type PairConfig struct {
 	SenderName string
 	// PairingID is the receiver's TXT psi, when known.
 	PairingID string
+	// DeviceID is the receiver's TXT deviceid, when known; /info wins.
+	DeviceID string
 	// Store receives the new record; nil skips saving.
 	Store airplaycreds.Store
 	// Stage, when set, is called on each stage, from Pair's goroutine.
@@ -270,7 +272,7 @@ func pairRecord(ctx context.Context, cfg PairConfig, addr string, creds airplay.
 	}
 	rec := airplaycreds.Record{
 		ReceiverID:  cmp.Or(id, cfg.PairingID, info.PairingID),
-		DeviceID:    info.DeviceID,
+		DeviceID:    cmp.Or(info.DeviceID, cfg.DeviceID),
 		Addr:        addr,
 		Name:        cmp.Or(cfg.Name, info.Name),
 		Credentials: creds.String(),

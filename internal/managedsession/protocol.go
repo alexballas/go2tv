@@ -28,8 +28,11 @@ const (
 	MaxFrameBytes = 256 * 1024
 	// MaxDevices bounds the device count in one discovery frame.
 	MaxDevices = 128
-	// MaxPairingIDBytes bounds an AirPlay receiver identity.
+	// MaxPairingIDBytes bounds an AirPlay receiver identity (pairing id or
+	// deviceid).
 	MaxPairingIDBytes = 128
+	// MaxModelBytes bounds an AirPlay receiver model.
+	MaxModelBytes = 64
 )
 
 // Device protocols allowed on the wire.
@@ -88,6 +91,11 @@ type Device struct {
 	// PairingMode is the announced AirPlay pairing mode (a PairingMode*
 	// value), empty when unknown. AirPlay only.
 	PairingMode string `json:"pairing_mode,omitempty"`
+	// DeviceID and Model are the announced AirPlay TXT deviceid and model,
+	// empty when unknown. DeviceID finds pairings of receivers that pair as
+	// their deviceid; Model tells a speaker that needs PTP. AirPlay only.
+	DeviceID string `json:"device_id,omitempty"`
+	Model    string `json:"model,omitempty"`
 }
 
 // AirPlay pairing modes allowed in Device.PairingMode.
@@ -146,6 +154,15 @@ func ValidateDevices(devices []Device) error {
 		if !validPairingMode(device.Protocol, device.PairingMode) {
 			return fmt.Errorf("%w: bad pairing mode", ErrInvalidDevice)
 		}
+		if (device.DeviceID != "" || device.Model != "") && device.Protocol != ProtocolAirPlay {
+			return fmt.Errorf("%w: AirPlay fields on %s", ErrInvalidDevice, device.Protocol)
+		}
+		if !validPairingID(device.DeviceID) {
+			return fmt.Errorf("%w: bad device id", ErrInvalidDevice)
+		}
+		if !validModel(device.Model) {
+			return fmt.Errorf("%w: bad model", ErrInvalidDevice)
+		}
 		if device.Name == "" {
 			return fmt.Errorf("%w: empty name", ErrInvalidDevice)
 		}
@@ -169,6 +186,20 @@ func validPairingID(id string) bool {
 	}
 	for i := 0; i < len(id); i++ {
 		if id[i] < 0x21 || id[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// validModel accepts empty or short printable ASCII models; models may hold
+// spaces ("Era 300").
+func validModel(model string) bool {
+	if len(model) > MaxModelBytes {
+		return false
+	}
+	for i := 0; i < len(model); i++ {
+		if model[i] < 0x20 || model[i] > 0x7e {
 			return false
 		}
 	}

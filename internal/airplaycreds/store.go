@@ -27,7 +27,9 @@ const (
 
 // Record is one paired receiver.
 type Record struct {
-	// ReceiverID is the pairing identity (TXT psi == Credentials.ReceiverID).
+	// ReceiverID is the pairing identity (Credentials.ReceiverID). Apple
+	// receivers announce it as TXT psi; shairport-sync pairs as its
+	// deviceid and announces an unrelated psi (see pairsAsDevice).
 	ReceiverID string `json:"receiver_id,omitempty"`
 	// DeviceID is the TXT deviceid (MAC-like).
 	DeviceID string `json:"device_id,omitempty"`
@@ -141,9 +143,18 @@ func differs(a, b string) bool {
 	return a != "" && b != "" && !strings.EqualFold(a, b)
 }
 
+// pairsAsDevice reports a receiver whose pairing identity is its deviceid
+// (shairport-sync): its ReceiverID says nothing about the psi it announces.
+func (r Record) pairsAsDevice() bool {
+	return sameID(r.ReceiverID, r.DeviceID)
+}
+
 // lookup applies the ReceiverID > DeviceID > Addr precedence. A fallback
 // match whose stronger id contradicts k belongs to another receiver (reused
-// addr, reset identity) and is skipped; among matches the newest wins.
+// addr, reset identity) and is skipped; among matches the newest wins. A
+// record that pairs as its deviceid matches that deviceid whatever psi k
+// has only at its addr: one host may run several receivers sharing the MAC
+// (shairport-sync and UxPlay on a Pi, a Mac and shairport-sync).
 func lookup(recs []Record, k Key) (Record, bool) {
 	match := func(pred func(Record) bool) (Record, bool) {
 		var best Record
@@ -165,7 +176,10 @@ func lookup(recs []Record, k Key) (Record, bool) {
 	}
 	if k.DeviceID != "" {
 		if r, ok := match(func(r Record) bool {
-			return sameID(r.DeviceID, k.DeviceID) && !differs(r.ReceiverID, k.ReceiverID)
+			if !sameID(r.DeviceID, k.DeviceID) {
+				return false
+			}
+			return !differs(r.ReceiverID, k.ReceiverID) || (r.pairsAsDevice() && k.Addr != "" && r.Addr == k.Addr)
 		}); ok {
 			return r, true
 		}

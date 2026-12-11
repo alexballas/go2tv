@@ -66,15 +66,22 @@ func TestReadPINCancelWhileReading(t *testing.T) {
 
 func TestPairTarget(t *testing.T) {
 	tt := []struct {
-		name     string
-		target   string
-		noTTY    bool
-		wantErr  error
-		wantAddr string
+		name   string
+		target string
+		noTTY  bool
+		// transient: the receiver announces PIN-less sessions (shairport-sync
+		// has no screen; its fixed PIN is not shown); refused: yet it
+		// refuses them, so it needs a PIN after all.
+		transient, refused bool
+		wantErr            error
+		wantAddr           string
 	}{
 		{name: "http target rejected", target: "http://192.0.2.1:7000", wantErr: devices.ErrAirPlayTarget},
 		{name: "no terminal for the PIN", target: "airplay://192.0.2.1:7000", noTTY: true, wantErr: ErrNoTTY},
 		{name: "pairs and saves", target: "airplay://192.0.2.1:7000", wantAddr: "http://192.0.2.1:7000"},
+		{name: "PIN-less receiver needs no pairing", target: "airplay://192.0.2.1:7000", noTTY: true, transient: true},
+		{name: "announced PIN-less but refused: PIN pairing", target: "airplay://192.0.2.1:7000", transient: true, refused: true,
+			wantAddr: "http://192.0.2.1:7000"},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -96,7 +103,19 @@ func TestPairTarget(t *testing.T) {
 				},
 				// macOS refuses /info before pairing: only mDNS names it.
 				receiver: func(string) (airplay.ReceiverInfo, bool) {
-					return airplay.ReceiverInfo{Name: "Living Room", PairingID: "PSI-1"}, true
+					info := airplay.ReceiverInfo{Name: "Living Room", PairingID: "PSI-1"}
+					if tc.transient {
+						info.Features[0] = 1 << airplay.FeatureSystemPairing
+					}
+					return info, true
+				},
+				newClient: func(cfg airplaycast.Config) *airplaycast.Client {
+					rcv := &fakeReceiver{}
+					if tc.refused {
+						rcv.password = "secret" // takes no PIN-less session
+					}
+					cfg.Dial = rcv.dial
+					return airplaycast.New(cfg)
 				},
 			}
 			var out bytes.Buffer
@@ -104,9 +123,12 @@ func TestPairTarget(t *testing.T) {
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("Pair error = %v, want %v", err, tc.wantErr)
 			}
-			if tc.wantErr != nil {
+			if tc.wantErr != nil || (tc.transient && !tc.refused) {
 				if paired {
 					t.Fatal("Pair contacted the receiver despite the error")
+				}
+				if tc.transient && !strings.Contains(out.String(), "Living Room needs no pairing") {
+					t.Fatalf("output %q does not say no pairing is needed", out.String())
 				}
 				return
 			}

@@ -225,7 +225,7 @@ the receiver for a PIN, prompts for the 4 digits it shows, and exits. A cast to
 an unpaired receiver from a terminal runs the same prompt first. With no terminal
 (for example under a service manager), it fails with a hint to run `-pair`. `-l`
 marks receivers that need pairing with `(not paired: …)`; receivers that accept
-PIN-less sessions need none.
+PIN-less sessions need none, and `-pair` says so instead of asking for a PIN.
 
 A receiver with a password (on a Mac, **Require password** in the AirPlay
 Receiver settings) asks for that password instead of a PIN, once. Go2TV checks it

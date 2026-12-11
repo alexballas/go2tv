@@ -695,6 +695,8 @@ func wireDevicesWith(snapshot []devices.Device, receiver func(devices.Device) (a
 				if mode := info.PairingMode(); mode != airplay.PairingUnknown {
 					wire.PairingMode = mode.String()
 				}
+				// For the stored pairing lookup and the PTP decision.
+				wire.DeviceID, wire.Model = info.DeviceID, info.Model
 			}
 		}
 		key := wire.Protocol + "\x00" + wire.Endpoint
@@ -702,12 +704,13 @@ func wireDevicesWith(snapshot []devices.Device, receiver func(devices.Device) (a
 			continue
 		}
 		if managedsession.ValidateDevices([]managedsession.Device{wire}) != nil {
-			if wire.PairingID == "" {
+			identity := managedsession.Device{Name: wire.Name, Protocol: wire.Protocol, Endpoint: wire.Endpoint, AudioOnly: wire.AudioOnly}
+			if wire == identity {
 				continue
 			}
-			// Bad id or mode only: keep the receiver, the child falls back to
-			// its address and probes the mode.
-			wire.PairingID, wire.PairingMode = "", ""
+			// Bad AirPlay identity only: keep the receiver, the child falls
+			// back to its address and probes the mode.
+			wire = identity
 			if managedsession.ValidateDevices([]managedsession.Device{wire}) != nil {
 				continue
 			}

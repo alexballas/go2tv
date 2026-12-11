@@ -15,6 +15,7 @@ import (
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/widget"
 	"go2tv.app/go2tv/v2/airplay"
+	"go2tv.app/go2tv/v2/devices"
 	"go2tv.app/go2tv/v2/internal/airplaycast"
 	"go2tv.app/go2tv/v2/internal/airplaycreds"
 	"go2tv.app/go2tv/v2/internal/logging"
@@ -315,10 +316,12 @@ func runAirPlayPairing(ctx context.Context, screen *FyneScreen, device devType, 
 	stop := context.AfterFunc(ctx, func() { fyne.Do(ui.close) })
 	defer stop()
 
+	info, _ := devices.AirPlayReceiverFor(device.id, device.addr)
 	_, err := flow.run(ctx, airplaycast.PairConfig{
 		Addr:      device.addr,
 		Name:      device.name,
 		PairingID: device.id,
+		DeviceID:  info.DeviceID,
 		Store:     airplayCredentialStore(screen),
 		Logger:    logging.NewJSON(screen.Debug),
 		Probe:     airplayProbe,

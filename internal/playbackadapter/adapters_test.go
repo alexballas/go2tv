@@ -1080,7 +1080,7 @@ func TestAirPlayPairingModeFromManagedParent(t *testing.T) {
 	for _, mode := range tt {
 		t.Run(mode.String(), func(t *testing.T) {
 			device := playback.Device{Protocol: devices.DeviceTypeAirPlay, Endpoint: "http://192.0.2.200:7000", PairingID: "child-only", PairingMode: mode.String()}
-			if got := airplayPairingMode(device); got != mode {
+			if _, got := airplayReceiver(device); got != mode {
 				t.Fatalf("mode = %v, want %v", got, mode)
 			}
 		})

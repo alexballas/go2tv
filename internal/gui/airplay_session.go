@@ -220,12 +220,15 @@ func (p *FyneScreen) clearAirPlayStatus(actionID uint64) {
 // newAirPlayClient builds a facade client for device; it does no I/O.
 func newAirPlayClient(screen *FyneScreen, device devType, onAcceptPrompt func()) *airplaycast.Client {
 	mode := airplay.PairingUnknown
-	if info, ok := devices.AirPlayReceiverFor(device.id, device.addr); ok {
+	info, ok := devices.AirPlayReceiverFor(device.id, device.addr)
+	if ok {
 		mode = info.PairingMode()
 	}
 	return airplaycast.New(airplaycast.Config{
 		Addr:           device.addr,
 		PairingID:      device.id,
+		DeviceID:       info.DeviceID,
+		Model:          info.Model,
 		Name:           device.name,
 		Mode:           mode,
 		Store:          airplayCredentialStore(screen),
