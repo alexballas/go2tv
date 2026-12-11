@@ -225,7 +225,8 @@ the receiver for a PIN, prompts for the 4 digits it shows, and exits. A cast to
 an unpaired receiver from a terminal runs the same prompt first. With no terminal
 (for example under a service manager), it fails with a hint to run `-pair`. `-l`
 marks receivers that need pairing with `(not paired: …)`; receivers that accept
-PIN-less sessions need none, and `-pair` says so instead of asking for a PIN.
+PIN-less sessions need none, and `-pair` says so instead of asking for a PIN (for
+a PTP speaker it also prints why PTP timing failed, if it did).
 
 A receiver with a password (on a Mac, **Require password** in the AirPlay
 Receiver settings) asks for that password instead of a PIN, once. Go2TV checks it
@@ -262,7 +263,8 @@ exits when the media ends.
 
 AirPlay 2 speakers (HomePod, AirPort Express 2, other AirPlay 2 speakers) play
 audio only: Go2TV decodes the file, URL, torrent, radio station or stdin with
-FFmpeg (required) and streams it to the speaker. Video and images are refused.
+FFmpeg (required) and streams it to the speaker. Video and images (GIF and WebP
+included) are refused.
 Pause, resume, seek and volume work; live streams cannot be seeked. Speakers
 start, resume and seek about 2 seconds late: that is the buffer Go2TV keeps on
 the speaker.
@@ -297,13 +299,15 @@ Known AirPlay limitations:
 
 - Receivers report no error for media they cannot play; they just never start.
   Go2TV gives up after about 20 seconds with "could not play" (and retries once
-  with a transcode when FFmpeg can convert the file).
+  with a transcode when FFmpeg can convert the file). A local file FFmpeg cannot
+  read fails at once with "not a playable media file".
 - While a remuxed or transcoded stream is still being produced the receiver reports
   no duration, so Go2TV shows FFmpeg's. Seeking past the produced part restarts
   production at the new position (a short rebuffer, landing on the nearest keyframe).
-- Volume is set-only: Go2TV cannot read the receiver's level, so it starts from
-  its own last value (50% by default). Mute sets the lowest level, because AirPlay
-  has no mute flag. Receivers that ignore volume get their volume buttons disabled.
+- AirPlay has no mute flag: mute sets the receiver's lowest level, which stays
+  after Go2TV stops. Go2TV reads the receiver's level once a cast plays, so a
+  receiver left muted shows as muted; unmute restores the last level (50% if
+  unknown). Receivers that ignore volume get their volume buttons disabled.
 - No title or artwork is shown on the receiver (radio song titles still show in Go2TV).
 - Subtitles inside MP4 files (mov_text) are never shown; Go2TV needs FFmpeg to send
   subtitles as a WebVTT track.
