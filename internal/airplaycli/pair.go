@@ -59,7 +59,9 @@ func (keepOpen) Close() error { return nil }
 // Pair pairs with the receiver at target (airplay://host:port), reading the
 // PIN from the terminal, and saves the credentials in store. A receiver that
 // requires its AirPlay password gets the password instead, read from stdin:
-// without echo on a terminal, else one line, so scripts can pipe it.
+// without echo on a terminal, else one line, so scripts can pipe it. A
+// receiver that accepts PIN-less sessions is not paired: casts need none,
+// and it may show no PIN (shairport-sync).
 func Pair(ctx context.Context, target string, store airplaycreds.Store, w io.Writer) error {
 	return pairTarget(ctx, target, store, w, defaultDeps())
 }
@@ -75,7 +77,12 @@ func pairTarget(ctx context.Context, target string, store airplaycreds.Store, w 
 	// The announced name and pairing mode: macOS refuses /info before
 	// pairing, so the record would otherwise be listed by address.
 	info := d.receiverInfo(ctx, addr)
-	password := info.PairingMode() == airplay.PairingPassword
+	mode := info.PairingMode()
+	if mode == airplay.PairingTransient {
+		fmt.Fprintf(w, "%s needs no pairing: it accepts PIN-less AirPlay sessions\n", cmp.Or(info.Name, hostOf(addr)))
+		return nil
+	}
+	password := mode == airplay.PairingPassword
 	open := d.openTTY
 	if password {
 		open = d.openStdin
@@ -85,7 +92,10 @@ func pairTarget(ctx context.Context, target string, store airplaycreds.Store, w 
 		return fmt.Errorf("Pair: %w", err)
 	}
 	defer in.Close()
-	cfg := airplaycast.PairConfig{Addr: addr, Name: info.Name, PairingID: info.PairingID, Store: store, Password: password}
+	cfg := airplaycast.PairConfig{
+		Addr: addr, Name: info.Name, PairingID: info.PairingID, DeviceID: info.DeviceID,
+		Store: store, Password: password,
+	}
 	if _, err := pairOn(ctx, d.pair, cfg, in, w); err != nil {
 		return fmt.Errorf("Pair: %w", err)
 	}
