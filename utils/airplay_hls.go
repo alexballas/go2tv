@@ -444,7 +444,10 @@ func downloadDecoder(hw string) string {
 
 const (
 	// airPlayToneMapFilter maps PQ/HLG to BT.709 SDR (verified on macOS).
-	airPlayToneMapFilter = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+	// PQ and HLG are BT.2020 (BT.2100): its primaries and matrix are set
+	// for sources that tag only the transfer, which zscale cannot convert
+	// otherwise. Tagged sources map the same.
+	airPlayToneMapFilter = "zscale=t=linear:npl=100:pin=bt2020:p=bt2020:min=bt2020nc,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
 	// airPlaySDRTagFilter only relabels HDR frames as BT.709: colors wash
 	// out, but receivers start it. Encoders take color tags from frames.
 	airPlaySDRTagFilter = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"

@@ -541,12 +541,12 @@ func TestStartAirPlayHLSHDRWithFFmpeg(t *testing.T) {
 		name string
 		in   AirPlayDecisionInput
 		// brokenHDR makes the HDR encoder fail to start; pipe feeds a
-		// reader FFmpeg cannot seek.
-		brokenHDR, pipe bool
-		needEncoder     bool
-		playlist        string
-		codec           string
-		transfer        string
+		// reader FFmpeg cannot seek; trcOnly tags only the PQ transfer.
+		brokenHDR, pipe, trcOnly bool
+		needEncoder              bool
+		playlist                 string
+		codec                    string
+		transfer                 string
 	}{
 		{name: "remux keeps HDR", playlist: "stream.m3u8", codec: "hevc", transfer: "smpte2084"},
 		{name: "transcode without HDR encoder tone-maps", in: AirPlayDecisionInput{ForceTranscode: true}, playlist: "master.m3u8", codec: "h264", transfer: "bt709"},
@@ -556,6 +556,9 @@ func TestStartAirPlayHLSHDRWithFFmpeg(t *testing.T) {
 			playlist: "master.m3u8", codec: "h264", transfer: "bt709"},
 		// A pipe cannot replay a failed HDR encode as SDR.
 		{name: "pipe input transcode tone-maps", in: AirPlayDecisionInput{ForceTranscode: true, HDREncoder: true}, pipe: true,
+			playlist: "master.m3u8", codec: "h264", transfer: "bt709"},
+		// zscale finds no path from unknown primaries.
+		{name: "HDR without primaries tag tone-maps", in: AirPlayDecisionInput{ForceTranscode: true}, trcOnly: true,
 			playlist: "master.m3u8", codec: "h264", transfer: "bt709"},
 	}
 	for _, tc := range tt {
@@ -573,6 +576,15 @@ func TestStartAirPlayHLSHDRWithFFmpeg(t *testing.T) {
 						transcodeVideoEncoderCache.Store(key, old)
 					}
 				})
+			}
+			source, streams := source, streams
+			if tc.trcOnly {
+				source = renderTestMedia(t, ffmpeg, "pq-only.mkv", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=4",
+					"-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error:transfer=smpte2084", "-color_trc", "smpte2084")
+				var err error
+				if streams, err = GetMediaStreamsContext(t.Context(), ffmpeg, source); err != nil || !streams.Video.HDR() {
+					t.Fatalf("PQ-only source probed %+v, %v", streams.Video, err)
+				}
 			}
 			in := tc.in
 			in.Streams, in.Ext = streams, "mkv"
