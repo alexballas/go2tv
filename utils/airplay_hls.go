@@ -313,7 +313,11 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 
 	var plan videoEncoderPlan
 	var hw string
-	if transcode && d.HDR != "" {
+	switch {
+	case transcode && d.HDR != "" && in == "pipe:0":
+		// A pipe cannot replay a failed HDR encode as SDR.
+		a.d = d.SDR()
+	case transcode && d.HDR != "":
 		if plan, err = selectAirPlayHDREncoder(opts.FFmpegPath); err != nil {
 			logger.WarnContext(ctx, "HDR encoder unavailable: tone-mapping to SDR", "function", "StartAirPlayHLS", "error", err)
 			a.d = d.SDR()
@@ -362,7 +366,7 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 			return runWithEncoderFallback(ctx, in, plan, videoEncoderProfileAirPlay, hw, a.build, logger, attempt)
 		}
 		err := runWithEncoderFallback(ctx, in, plan, videoEncoderProfileAirPlayHDR, hw, a.build, logger, attempt)
-		if err == nil || ctx.Err() != nil || in == "pipe:0" || hlsSegmentWritten(dir) {
+		if err == nil || ctx.Err() != nil || hlsSegmentWritten(dir) {
 			return err
 		}
 		// Nothing reached a receiver yet: tone-map to SDR instead.
@@ -658,8 +662,14 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 			// The mov muxer writes the dvcC record AVPlayer needs only then.
 			args = append(args, "-strict", "unofficial")
 		}
+	case overlay && a.toneMap != "":
+		// Tone-map at 1080p (float RGB at 4K runs below realtime); the
+		// subtitle canvas follows the scaled video.
+		pre := joinVideoFilters(a.deint, softwareTranscodeScaleFilter, a.toneMap)
+		args = append(args, a.burn.videoArgs(pre, "", plan.filterTail, a.track)...)
+		args = append(args, plan.codecArgs...)
 	case overlay:
-		args = append(args, a.burn.videoArgs(joinVideoFilters(a.deint, a.toneMap), softwareTranscodeScaleFilter, plan.filterTail, a.track)...)
+		args = append(args, a.burn.videoArgs(a.deint, softwareTranscodeScaleFilter, plan.filterTail, a.track)...)
 		args = append(args, plan.codecArgs...)
 	default:
 		var vf string

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -127,18 +128,31 @@ func AirPlayHDREncoderAvailable(ffmpegPath string) bool {
 	return err == nil
 }
 
-// selectAirPlayHDREncoder picks the HDR encoder; a zero plan caches "none".
+// selectAirPlayHDREncoder picks the HDR encoder. Only definitive results
+// are cached: a working encoder, or FFmpeg built without any candidate. A
+// failed probe (timeout, busy GPU) is retried by the next item.
 func selectAirPlayHDREncoder(ffmpegPath string) (videoEncoderPlan, error) {
 	key := transcodeEncoderCacheKey(ffmpegPath, videoEncoderProfileAirPlayHDR)
-	cached, ok := transcodeVideoEncoderCache.Load(key)
-	if !ok {
-		plan, _, err := firstUsableEncoder(ffmpegPath, airPlayHDREncoderCandidates(runtime.GOOS))
-		if err != nil {
-			return videoEncoderPlan{}, fmt.Errorf("selectAirPlayHDREncoder: %w", err)
-		}
-		cached, _ = transcodeVideoEncoderCache.LoadOrStore(key, plan)
+	if cached, ok := transcodeVideoEncoderCache.Load(key); ok {
+		return hdrEncoderResult(cached.(videoEncoderPlan))
 	}
-	plan := cached.(videoEncoderPlan)
+	candidates := airPlayHDREncoderCandidates(runtime.GOOS)
+	plan, available, err := firstUsableEncoder(ffmpegPath, candidates)
+	if err != nil {
+		return videoEncoderPlan{}, fmt.Errorf("selectAirPlayHDREncoder: %w", err)
+	}
+	built := slices.ContainsFunc(candidates, func(c videoEncoderPlan) bool {
+		_, ok := available[c.codec]
+		return ok
+	})
+	if plan.codec != "" || !built {
+		transcodeVideoEncoderCache.Store(key, plan)
+	}
+	return hdrEncoderResult(plan)
+}
+
+// hdrEncoderResult reports a zero plan as ErrNoHDREncoder.
+func hdrEncoderResult(plan videoEncoderPlan) (videoEncoderPlan, error) {
 	if plan.codec == "" {
 		return videoEncoderPlan{}, fmt.Errorf("selectAirPlayHDREncoder: %w", ErrNoHDREncoder)
 	}

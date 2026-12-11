@@ -187,6 +187,24 @@ func TestSelectTranscodeEncoderFallsBackOnProbeFailure(t *testing.T) {
 	}
 }
 
+// A failed probe (busy GPU, timeout) must not disable HDR output for the
+// rest of the process.
+func TestSelectAirPlayHDREncoderRetriesFailedProbe(t *testing.T) {
+	if len(airPlayHDREncoderCandidates(runtime.GOOS)) == 0 {
+		t.Skip("no HDR encoder candidates for this platform")
+	}
+	ffmpegPath := writeFakeTranscodeFFmpeg(t)
+	t.Setenv("FAKE_SUPPORTED_CODEC", "")
+	if _, err := selectAirPlayHDREncoder(ffmpegPath); !errors.Is(err, ErrNoHDREncoder) {
+		t.Fatalf("failed probe: err %v, want ErrNoHDREncoder", err)
+	}
+	t.Setenv("FAKE_SUPPORTED_CODEC", "hevc_nvenc")
+	plan, err := selectAirPlayHDREncoder(ffmpegPath)
+	if err != nil || plan.codec != "hevc_nvenc" {
+		t.Fatalf("probe after recovery: plan %q err %v, want hevc_nvenc", plan.codec, err)
+	}
+}
+
 func writeFakeTranscodeFFmpeg(t *testing.T) string {
 	t.Helper()
 
@@ -203,6 +221,7 @@ if [ "$1" = "-hide_banner" ] && [ "$2" = "-encoders" ]; then
   echo " V..... h264_qsv             fake"
   echo " V..... h264_vaapi           fake"
   echo " V..... h264_videotoolbox    fake"
+  echo " V..... hevc_nvenc           fake"
   exit 0
 fi
 supported="$FAKE_SUPPORTED_CODEC"
@@ -234,6 +253,7 @@ if "%1"=="-hide_banner" if "%2"=="-encoders" (
   echo  V..... h264_qsv             fake
   echo  V..... h264_vaapi           fake
   echo  V..... h264_videotoolbox    fake
+  echo  V..... hevc_nvenc           fake
   exit /b 0
 )
 set "supported=%FAKE_SUPPORTED_CODEC%"

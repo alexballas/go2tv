@@ -152,11 +152,12 @@ func TestAirPlayHLSArgs(t *testing.T) {
 			absent: []string{"-color_trc", "-tag:v"},
 		},
 		{
-			name: "tone-map before a bitmap overlay",
-			args: airPlayHLSArgs{d: AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", ToneMap: true, Burn: true}, toneMap: airPlaySDRTagFilter,
+			// Float RGB at 4K runs below realtime: scale, then tone-map.
+			name: "bitmap overlay tone-maps at 1080p, before the overlay",
+			args: airPlayHLSArgs{d: AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", ToneMap: true, Burn: true}, toneMap: airPlayToneMapFilter,
 				burn: &subtitleBurn{bitmap: &EmbeddedSubtitle{Track: 0, Bitmap: true}, cleanup: func() {}}},
 			plan: software,
-			want: [][]string{{"-filter_complex", "[0:v:0]" + airPlaySDRTagFilter + "[pre];[0:s:0][pre]scale2ref[sub][video];[video][sub]overlay=eof_action=pass," + softwareTranscodeScaleFilter + ",format=yuv420p[out]"}},
+			want: [][]string{{"-filter_complex", "[0:v:0]" + softwareTranscodeScaleFilter + "," + airPlayToneMapFilter + "[pre];[0:s:0][pre]scale2ref[sub][video];[video][sub]overlay=eof_action=pass,format=yuv420p[out]"}},
 		},
 		{
 			// A -copyts offset would become an initial empty edit in fMP4.
@@ -532,8 +533,9 @@ func TestStartAirPlayHLSHDRWithFFmpeg(t *testing.T) {
 	tt := []struct {
 		name string
 		in   AirPlayDecisionInput
-		// brokenHDR makes the HDR encoder fail to start.
-		brokenHDR   bool
+		// brokenHDR makes the HDR encoder fail to start; pipe feeds a
+		// reader FFmpeg cannot seek.
+		brokenHDR, pipe bool
 		needEncoder bool
 		playlist    string
 		codec       string
@@ -544,6 +546,9 @@ func TestStartAirPlayHLSHDRWithFFmpeg(t *testing.T) {
 		{name: "transcode keeps HDR on HEVC Main 10", in: AirPlayDecisionInput{ForceTranscode: true, HDREncoder: true}, needEncoder: true,
 			playlist: "stream.m3u8", codec: "hevc", transfer: "smpte2084"},
 		{name: "failed HDR encoder falls back to tone-mapped SDR", in: AirPlayDecisionInput{ForceTranscode: true, HDREncoder: true}, brokenHDR: true,
+			playlist: "master.m3u8", codec: "h264", transfer: "bt709"},
+		// A pipe cannot replay a failed HDR encode as SDR.
+		{name: "pipe input transcode tone-maps", in: AirPlayDecisionInput{ForceTranscode: true, HDREncoder: true}, pipe: true,
 			playlist: "master.m3u8", codec: "h264", transfer: "bt709"},
 	}
 	for _, tc := range tt {
@@ -566,7 +571,16 @@ func TestStartAirPlayHLSHDRWithFFmpeg(t *testing.T) {
 			in.Streams, in.Ext = streams, "mkv"
 			d := AirPlayDecide(in)
 			dir := filepath.Join(t.TempDir(), "job")
-			job, err := StartAirPlayHLS(t.Context(), source, &TranscodeOptions{FFmpegPath: ffmpeg}, d, dir)
+			var input any = source
+			if tc.pipe {
+				f, err := os.Open(source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = f.Close() })
+				input = io.MultiReader(f)
+			}
+			job, err := StartAirPlayHLS(t.Context(), input, &TranscodeOptions{FFmpegPath: ffmpeg}, d, dir)
 			if err != nil {
 				t.Fatalf("StartAirPlayHLS: %v", err)
 			}
