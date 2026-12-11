@@ -19,8 +19,10 @@ import (
 )
 
 const (
-	// ntpRefusalProbeTimeout bounds the /info lookup after a refused SETUP.
+	// ntpRefusalProbeTimeout bounds one /info lookup after a refused SETUP;
+	// ntpRefusalProbes lookups are tried, ntpRefusalProbeRetry apart.
 	ntpRefusalProbeTimeout = 3 * time.Second
+	ntpRefusalProbes       = 3
 	// audioStreamType is a realtime audio stream; audioFormatALAC is ALAC
 	// 44100 Hz, 16 bit, stereo.
 	audioStreamType = 96
@@ -177,7 +179,7 @@ func DialAudio(ctx context.Context, addr string, auth Auth, opts Options) (*Audi
 			a.ctrl.Close()
 		}
 		if errors.Is(err, ErrNotAccepted) && !opts.PTP {
-			err = ntpRefusal(ctx, addr, err)
+			err = ntpRefusal(ctx, addr, a.s.Info().Model, err)
 		}
 		return nil, fmt.Errorf("DialAudio: %w", err)
 	}
@@ -189,7 +191,7 @@ func DialAudio(ctx context.Context, addr string, auth Auth, opts Options) (*Audi
 // (ErrNeedsPTP). Apple speakers always use NTP; WaitStarted reports one
 // that stays silent.
 func (a *AudioSession) awaitNTP(ctx context.Context) error {
-	if appleModel(a.s.Info().Model) {
+	if AppleModel(a.s.Info().Model) {
 		return nil
 	}
 	t := time.NewTimer(a.timingWait)
@@ -212,17 +214,46 @@ var probeModel = func(ctx context.Context, addr string) (string, error) {
 	return info.Model, err
 }
 
+// ntpRefusalProbeRetry is the pause between ntpRefusal's /info lookups.
+var ntpRefusalProbeRetry = 500 * time.Millisecond
+
 // ntpRefusal turns a refused SETUP from a non-Apple speaker into ErrNeedsPTP:
 // PTP-only speakers (shairport-sync, Sonos) refuse NTP with 400, which Apple
-// receivers only send when the user declines the accept prompt.
-func ntpRefusal(ctx context.Context, addr string, err error) error {
-	ctx, cancel := context.WithTimeout(ctx, ntpRefusalProbeTimeout)
-	defer cancel()
-	model, perr := probeModel(ctx, addr)
-	if perr != nil || model == "" || appleModel(model) {
+// receivers only send when the user declines the accept prompt. model is
+// what the session read from /info, else /info is looked up.
+func ntpRefusal(ctx context.Context, addr, model string, err error) error {
+	if model == "" {
+		model = refusalModel(ctx, addr)
+	}
+	if model == "" || AppleModel(model) {
 		return err
 	}
 	return fmt.Errorf("%w: %v", ErrNeedsPTP, err)
+}
+
+// refusalModel reads the model from /info, retrying a failed lookup: a
+// speaker that just refused a stream may miss one, and the refusal would
+// then pass for a declined accept prompt. Empty when /info stays unread.
+func refusalModel(ctx context.Context, addr string) string {
+	for attempt := range ntpRefusalProbes {
+		if attempt > 0 {
+			select {
+			case <-time.After(ntpRefusalProbeRetry):
+			case <-ctx.Done():
+				return ""
+			}
+		}
+		pctx, cancel := context.WithTimeout(ctx, ntpRefusalProbeTimeout)
+		model, err := probeModel(pctx, addr)
+		cancel()
+		switch {
+		case err == nil:
+			return model
+		case errors.Is(err, ErrInfoRestricted):
+			return "" // macOS: asking again does not help
+		}
+	}
+	return ""
 }
 
 func newAudioSession(s *Session) *AudioSession {
