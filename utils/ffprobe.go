@@ -439,6 +439,15 @@ type VideoStream struct {
 	FPS       float64
 }
 
+// HDR reports a PQ (HDR10) or HLG transfer.
+func (v *VideoStream) HDR() bool {
+	return v != nil && hdrTransfer(v.ColorTransfer)
+}
+
+func hdrTransfer(trc string) bool {
+	return trc == "smpte2084" || trc == "arib-std-b67"
+}
+
 // AudioStream is one source audio stream. Index is the absolute stream index.
 type AudioStream struct {
 	Index      int

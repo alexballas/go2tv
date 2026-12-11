@@ -221,7 +221,9 @@ func (s *fakeServer) Start(_ context.Context, request playback.ServerRequest) (p
 	if startErr != nil {
 		return playback.MediaRoute{}, startErr
 	}
-	return playback.MediaRoute{URL: "http://127.0.0.1/media", ID: id, MediaType: form.MediaType, Duration: form.Duration, Seekable: form.Seekable}, nil
+	// Like the AirPlay server, a tone-mapped retry is no longer HDR.
+	hdr := form.HDR && !request.ForceSDR
+	return playback.MediaRoute{URL: "http://127.0.0.1/media", ID: id, MediaType: form.MediaType, Duration: form.Duration, Seekable: form.Seekable, HDR: hdr}, nil
 }
 func (s *fakeServer) Stop(context.Context) error { s.log.add("server:stop"); return nil }
 func (s *fakeServer) Add(context.Context, playback.RouteRequest) (playback.MediaRoute, error) {
@@ -1687,22 +1689,32 @@ func TestAirPlayUnplayableRetriesTranscoded(t *testing.T) {
 		name       string
 		loadErrs   []error
 		monitorErr error
-		wantCode   ErrorCode
+		// hdr: the server keeps HDR; transcode is the user's toggle.
+		hdr, transcode bool
+		wantCode       ErrorCode
 	}{
-		{"load verdict retries transcoded", []error{notStarted}, nil, ""},
-		{"monitor verdict retries transcoded", nil, notStarted, ""},
-		{"transcoded failure is final", []error{notStarted, notStarted}, nil, CodeUnplayable},
+		{name: "load verdict retries transcoded", loadErrs: []error{notStarted}},
+		{name: "monitor verdict retries transcoded", monitorErr: notStarted},
+		{name: "transcoded failure is final", loadErrs: []error{notStarted, notStarted}, wantCode: CodeUnplayable},
+		{name: "HDR load verdict retries tone-mapped", loadErrs: []error{notStarted}, hdr: true},
+		{name: "HDR monitor verdict retries tone-mapped", monitorErr: notStarted, hdr: true},
+		{name: "transcoded HDR retries tone-mapped", loadErrs: []error{notStarted}, hdr: true, transcode: true},
+		{name: "tone-mapped failure is final", loadErrs: []error{notStarted, notStarted}, hdr: true, wantCode: CodeUnplayable},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			a := newAirPlayTest(t, func(f *airplayFactory, _ *fakeServer, _ *Config) { f.loadErrs = tc.loadErrs })
+			a := newAirPlayTest(t, func(f *airplayFactory, server *fakeServer, _ *Config) {
+				f.loadErrs = tc.loadErrs
+				server.form.HDR = tc.hdr
+			})
+			a.c.SetTranscode(context.Background(), Mutation{}, tc.transcode)
 			a.c.SelectMedia(context.Background(), Mutation{}, testMedia("movie.avi", mediamodel.MediaKindVideo))
 			result := a.c.Play(context.Background(), PlayRequest{})
 			if result.Code != tc.wantCode {
 				t.Fatalf("result = %#v", result)
 			}
 			if tc.monitorErr != nil {
-				if request := a.serverRequest(); request.Transcode {
+				if request := a.serverRequest(); request.Transcode || request.ForceSDR {
 					t.Fatalf("first attempt transcoded: %+v", request)
 				}
 				playing, _ := a.c.Snapshot(context.Background())
@@ -1713,8 +1725,8 @@ func TestAirPlayUnplayableRetriesTranscoded(t *testing.T) {
 				})
 			}
 			snapshot, _ := a.c.Snapshot(context.Background())
-			if opened := a.factory.openedCount(); opened != 2 || !a.serverRequest().Transcode {
-				t.Fatalf("opened=%d server=%+v", opened, a.serverRequest())
+			if request := a.serverRequest(); a.factory.openedCount() != 2 || !request.Transcode || request.ForceSDR != tc.hdr {
+				t.Fatalf("opened=%d server=%+v, want transcoded, ForceSDR %v", a.factory.openedCount(), request, tc.hdr)
 			}
 			if tc.wantCode != "" {
 				if snapshot.HasSession || snapshot.LastError != "device could not play this media" {
@@ -1722,8 +1734,8 @@ func TestAirPlayUnplayableRetriesTranscoded(t *testing.T) {
 				}
 				return
 			}
-			// The retry is per item; the user's toggle stays off.
-			if !snapshot.HasSession || snapshot.LastError != "" || snapshot.Transcode {
+			// The retry is per item; the user's toggle stays as set.
+			if !snapshot.HasSession || snapshot.LastError != "" || snapshot.Transcode != tc.transcode {
 				t.Fatalf("retry did not play: %#v", snapshot)
 			}
 		})

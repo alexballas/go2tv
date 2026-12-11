@@ -224,7 +224,8 @@ type fakeAirPlayJob struct {
 }
 
 func (j *fakeAirPlayJob) Dir() string               { return j.dir }
-func (*fakeAirPlayJob) Master() string              { return "master.m3u8" }
+func (*fakeAirPlayJob) Playlist() string            { return "master.m3u8" }
+func (*fakeAirPlayJob) HDR() bool                   { return false }
 func (*fakeAirPlayJob) Ready(context.Context) error { return nil }
 func (*fakeAirPlayJob) Done() <-chan struct{}       { return nil }
 func (*fakeAirPlayJob) Err() error                  { return nil }
@@ -362,6 +363,35 @@ func TestAirPlayServerRoutesPreparedMedia(t *testing.T) {
 				response, body := httpGet(t, route.URL, "")
 				if response.StatusCode != http.StatusOK || !strings.Contains(body, "stream.m3u8") {
 					t.Fatalf("master status=%d headers=%v body=%q", response.StatusCode, response.Header, body)
+				}
+			},
+		},
+		{
+			name:    "HDR output is reported for an SDR retry",
+			request: playback.ServerRequest{Media: subtitleTestOpener("mkv"), MediaExt: ".mkv", MediaType: "video/x-matroska", Target: airplayTarget},
+			prepare: func(t *testing.T, req airplaymedia.Request) (*airplaymedia.Prepared, error) {
+				p := fakeAirPlayHLS(t, req, false)
+				p.SDRFallback = true
+				return p, nil
+			},
+			check: func(t *testing.T, route playback.MediaRoute) {
+				if !route.HDR {
+					t.Fatalf("route = %+v, want HDR", route)
+				}
+			},
+		},
+		{
+			name:    "SDR retry tone-maps",
+			request: playback.ServerRequest{Media: subtitleTestOpener("mkv"), MediaExt: ".mkv", MediaType: "video/x-matroska", Target: airplayTarget, Transcode: true, ForceSDR: true},
+			prepare: func(t *testing.T, req airplaymedia.Request) (*airplaymedia.Prepared, error) {
+				if !req.ForceSDR || !req.ForceTranscode {
+					t.Errorf("request = %+v", req)
+				}
+				return fakeAirPlayHLS(t, req, false), nil
+			},
+			check: func(t *testing.T, route playback.MediaRoute) {
+				if route.HDR {
+					t.Fatalf("route = %+v, want SDR", route)
 				}
 			},
 		},

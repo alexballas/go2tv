@@ -183,7 +183,7 @@ func TestStartAirPlayLiveAudioHLSWithFFmpeg(t *testing.T) {
 	if err := job.Ready(ctx); err != nil {
 		t.Fatalf("Ready: %v", err)
 	}
-	master, err := os.ReadFile(filepath.Join(dir, job.Master()))
+	master, err := os.ReadFile(filepath.Join(dir, job.Playlist()))
 	if err != nil || !strings.Contains(string(master), `CODECS="mp4a.40.2"`) {
 		t.Fatalf("master.m3u8 = %q, %v; want AAC-LC CODECS", master, err)
 	}

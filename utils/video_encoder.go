@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,7 +17,11 @@ import (
 
 const transcodeEncoderProbeTimeout = 5 * time.Second
 
-var ErrNoVideoEncoder = errors.New("no usable H.264 encoder: hardware encoding unavailable and FFmpeg lacks libx264")
+var (
+	ErrNoVideoEncoder = errors.New("no usable H.264 encoder: hardware encoding unavailable and FFmpeg lacks libx264")
+	// ErrNoHDREncoder reports no hardware HEVC Main 10 encoder for HDR output.
+	ErrNoHDREncoder = errors.New("no hardware HEVC Main 10 encoder")
+)
 
 // Transcoding policy reference (target/max/buffer values are Mbps):
 //
@@ -31,6 +36,7 @@ var ErrNoVideoEncoder = errors.New("no usable H.264 encoder: hardware encoding u
 // Chromecast raw        5 max/1 buffer; NVENC 10/20/40
 // Chromecast file       10/20/40 for NVENC/AMF/VAAPI/QSV; 5/10/20 otherwise
 // AirPlay HLS           as Chromecast file; IDR every 2s for 6s segments
+// AirPlay HDR           NVENC HEVC Main 10, p4, VBR 10/20/40; no software
 // DLNA                  NVENC 10/20/40; MediaCodec/V4L2 5/10/20; others default
 // Software              CRF 23; raw 5/1 max/buffer; file/AirPlay 10/20 max/buffer; DLNA uncapped
 type videoEncoderProfile string
@@ -41,6 +47,9 @@ const (
 	videoEncoderProfileChromecastRaw  videoEncoderProfile = "chromecast_raw"
 	// videoEncoderProfileAirPlay: H.264 High 4.1 for fMP4 HLS segments.
 	videoEncoderProfileAirPlay videoEncoderProfile = "airplay"
+	// videoEncoderProfileAirPlayHDR: hardware HEVC Main 10 keeping PQ/HLG.
+	// It has no software fallback: HDR output falls back to tone-mapped SDR.
+	videoEncoderProfileAirPlayHDR videoEncoderProfile = "airplay_hdr"
 )
 
 // airPlayKeyframeArgs force an IDR every 2s so 6s HLS segments cut exactly.
@@ -80,25 +89,100 @@ func selectTranscodeEncoderNoCache(ffmpegPath string, profile videoEncoderProfil
 }
 
 func selectTranscodeEncoderCandidates(ffmpegPath string, profile videoEncoderProfile, candidates []videoEncoderPlan) (videoEncoderPlan, error) {
-	if _, err := exec.LookPath(ffmpegPath); err != nil {
+	plan, available, err := firstUsableEncoder(ffmpegPath, candidates)
+	switch {
+	case err != nil:
 		return videoEncoderPlan{}, fmt.Errorf("selectTranscodeVideoEncoder: %w", err)
+	case plan.codec != "":
+		return plan, nil
 	}
+	return transcodeSoftwareEncoderIfAvailable(profile, available)
+}
 
+// firstUsableEncoder returns the first candidate FFmpeg has and that encodes
+// a probe, or a zero plan, with FFmpeg's encoder set.
+func firstUsableEncoder(ffmpegPath string, candidates []videoEncoderPlan) (videoEncoderPlan, map[string]struct{}, error) {
+	if _, err := exec.LookPath(ffmpegPath); err != nil {
+		return videoEncoderPlan{}, nil, err
+	}
 	available, err := ffmpegVideoEncoderSet(ffmpegPath)
 	if err != nil {
-		return videoEncoderPlan{}, fmt.Errorf("selectTranscodeVideoEncoder: %w", err)
+		return videoEncoderPlan{}, nil, err
 	}
-
 	for _, candidate := range candidates {
 		if _, ok := available[candidate.codec]; !ok {
 			continue
 		}
 		if err := probeTranscodeVideoEncoder(ffmpegPath, candidate); err == nil {
-			return candidate, nil
+			return candidate, available, nil
 		}
 	}
+	return videoEncoderPlan{}, available, nil
+}
 
-	return transcodeSoftwareEncoderIfAvailable(profile, available)
+// AirPlayHDREncoderAvailable reports a hardware HEVC Main 10 encoder that
+// keeps HDR in AirPlay transcodes (AirPlayDecisionInput.HDREncoder).
+// Probed once per FFmpeg path.
+func AirPlayHDREncoderAvailable(ffmpegPath string) bool {
+	_, err := selectAirPlayHDREncoder(ffmpegPath)
+	return err == nil
+}
+
+// selectAirPlayHDREncoder picks the HDR encoder. Only definitive results
+// are cached: a working encoder, or FFmpeg built without any candidate. A
+// failed probe (timeout, busy GPU) is retried by the next item.
+func selectAirPlayHDREncoder(ffmpegPath string) (videoEncoderPlan, error) {
+	key := transcodeEncoderCacheKey(ffmpegPath, videoEncoderProfileAirPlayHDR)
+	if cached, ok := transcodeVideoEncoderCache.Load(key); ok {
+		return hdrEncoderResult(cached.(videoEncoderPlan))
+	}
+	candidates := airPlayHDREncoderCandidates(runtime.GOOS)
+	plan, available, err := firstUsableEncoder(ffmpegPath, candidates)
+	if err != nil {
+		return videoEncoderPlan{}, fmt.Errorf("selectAirPlayHDREncoder: %w", err)
+	}
+	built := slices.ContainsFunc(candidates, func(c videoEncoderPlan) bool {
+		_, ok := available[c.codec]
+		return ok
+	})
+	if plan.codec != "" || !built {
+		transcodeVideoEncoderCache.Store(key, plan)
+	}
+	return hdrEncoderResult(plan)
+}
+
+// hdrEncoderResult reports a zero plan as ErrNoHDREncoder.
+func hdrEncoderResult(plan videoEncoderPlan) (videoEncoderPlan, error) {
+	if plan.codec == "" {
+		return videoEncoderPlan{}, fmt.Errorf("selectAirPlayHDREncoder: %w", ErrNoHDREncoder)
+	}
+	return plan, nil
+}
+
+// airPlayHDREncoderCandidates are the HEVC Main 10 encoders of HDR output.
+// Only NVENC is verified with receivers; VAAPI, QSV and VideoToolbox are not
+// wired, so their hosts tone-map to SDR.
+func airPlayHDREncoderCandidates(goos string) []videoEncoderPlan {
+	switch goos {
+	case "linux", "windows":
+		return []videoEncoderPlan{{
+			codec:      "hevc_nvenc",
+			hardware:   true,
+			filterTail: "format=p010le",
+			codecArgs: append([]string{
+				"-c:v", "hevc_nvenc",
+				"-profile:v", "main10",
+				"-preset", "p4",
+				"-g", "30",
+				"-rc", "vbr",
+				"-b:v", "10M",
+				"-maxrate", "20M",
+				"-bufsize", "40M",
+			}, airPlayKeyframeArgs...),
+		}}
+	default:
+		return nil
+	}
 }
 
 func transcodeSoftwareEncoderIfAvailable(profile videoEncoderProfile, available map[string]struct{}) (videoEncoderPlan, error) {

@@ -141,7 +141,8 @@ type fakeJob struct {
 }
 
 func (j *fakeJob) Dir() string                 { return j.dir }
-func (j *fakeJob) Master() string              { return "master.m3u8" }
+func (j *fakeJob) Playlist() string            { return "master.m3u8" }
+func (j *fakeJob) HDR() bool                   { return false }
 func (j *fakeJob) Ready(context.Context) error { return nil }
 func (j *fakeJob) Done() <-chan struct{}       { return nil }
 func (j *fakeJob) Err() error                  { return nil }
@@ -343,16 +344,19 @@ func TestRunRefusedDirectPlayTranscodes(t *testing.T) {
 	tt := []struct {
 		name        string
 		fallback    bool
+		hdr         bool
 		wantErr     error
 		wantPrepare int
 	}{
 		{name: "fallback retries as transcode", fallback: true, wantPrepare: 2},
+		{name: "hdr retries tone-mapped to SDR", fallback: true, hdr: true, wantPrepare: 2},
 		{name: "no fallback reports the refusal", wantErr: airplay.ErrCouldNotPlay, wantPrepare: 1},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			rcv := &fakeReceiver{startErrs: []error{refused}}
 			direct, transcoded := fileMedia(t, tc.fallback), fileMedia(t, false)
+			direct.SDRFallback = tc.hdr
 			media := &fakeMedia{out: []*airplaymedia.Prepared{direct, transcoded}}
 			store := newStore(t)
 			if err := store.Save(airplaycreds.Record{ReceiverID: "psi-1", Addr: "192.0.2.1:7000", Credentials: testCreds()}); err != nil {
@@ -369,8 +373,9 @@ func TestRunRefusedDirectPlayTranscodes(t *testing.T) {
 				t.Fatalf("Prepare called %d times, want %d", len(media.requests), tc.wantPrepare)
 			}
 			if tc.fallback {
-				if !media.requests[1].ForceTranscode || playing != transcoded {
-					t.Fatalf("retry ForceTranscode=%v, UI media is transcoded: %v", media.requests[1].ForceTranscode, playing == transcoded)
+				retry := media.requests[1]
+				if retry.ForceSDR != tc.hdr || retry.ForceTranscode == tc.hdr || playing != transcoded {
+					t.Fatalf("retry ForceSDR=%v ForceTranscode=%v, UI media is the retry: %v", retry.ForceSDR, retry.ForceTranscode, playing == transcoded)
 				}
 				if !cleanedUp(transcoded) {
 					t.Fatal("transcoded media not cleaned up after Run")

@@ -186,7 +186,7 @@ func runWithEncoderFallback(
 		case hw != "":
 			hw = ""
 			nextAction = "software_decode"
-		case plan.hardware:
+		case plan.hardware && profile != videoEncoderProfileAirPlayHDR:
 			available, checkErr := ffmpegVideoEncoderSet(args[0])
 			if checkErr != nil {
 				return fmt.Errorf("software encoder fallback: %w", checkErr)

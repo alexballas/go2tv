@@ -62,6 +62,8 @@ type airplayPlayInput struct {
 	// Burn renders the subtitle into the video.
 	Burn      bool
 	Transcode bool
+	// SDR tone-maps HDR video to SDR: the receiver refused it as HDR.
+	SDR bool
 	// AudioTrack is the one-based audio track override, 0 = default.
 	AudioTrack int
 	// Start is the source position to start from (resume or seek restart).
@@ -119,6 +121,7 @@ func airplayBaseRequest(screen *FyneScreen, in airplayPlayInput) airplaymedia.Re
 		EmbeddedSubtitle: in.EmbeddedSubtitle - 1,
 		BurnSubtitles:    in.Burn,
 		ForceTranscode:   in.Transcode,
+		ForceSDR:         in.SDR,
 		SubtitleSize:     utils.SubtitleSizeMedium,
 		AudioTrack:       in.AudioTrack,
 		SeekSeconds:      max(int(in.Start/time.Second), 0),
@@ -239,12 +242,10 @@ func airplayRunItem(ctx context.Context, screen *FyneScreen, actionID uint64, de
 		loading += " · " + dev.name
 	}
 	screen.setAirPlayStatus(actionID, loading)
-	p, transcoded, err := airplayStartItem(ctx, screen, actionID, dev, client, in)
+	p, req, err := airplayStartItem(ctx, screen, actionID, dev, client, in)
 	screen.clearAirPlayStatus(actionID)
-	if transcoded {
-		// Seek restarts must not repeat the refused start.
-		in.Transcode = true
-	}
+	// Seek restarts must not repeat a refused start.
+	in.Transcode, in.SDR = req.ForceTranscode, req.ForceSDR
 	if ctx.Err() != nil || !screen.isChromecastActionCurrent(actionID) {
 		// Stopped or replaced while loading: this item must not play on.
 		airplayEndLoad(screen, actionID)
@@ -292,31 +293,32 @@ func airplayRunItem(ctx context.Context, screen *FyneScreen, actionID uint64, de
 	airplayStartWatcher(screen, actionID, client)
 }
 
-// airplayStartItem prepares in and loads it. A refused start of media with a
-// transcode path is retried once transcoded (the receiver reports no error
-// for media it cannot play, only a start timeout); transcoded reports that.
-func airplayStartItem(ctx context.Context, screen *FyneScreen, actionID uint64, dev devType, client *airplaycast.Client, in airplayPlayInput) (p *airplaymedia.Prepared, transcoded bool, err error) {
-	req := airplayMediaRequest(screen, in)
+// airplayStartItem prepares in and loads it. A refused start is retried once
+// (Prepared.Retry: HDR tone-mapped to SDR, else transcoded), since the
+// receiver reports no error for media it cannot play, only a start timeout.
+// req is the request that played.
+func airplayStartItem(ctx context.Context, screen *FyneScreen, actionID uint64, dev devType, client *airplaycast.Client, in airplayPlayInput) (p *airplaymedia.Prepared, req airplaymedia.Request, err error) {
+	req = airplayMediaRequest(screen, in)
 	req.Speaker = dev.isAudioOnly
 	p, err = airplayPrepare(ctx, req)
 	if err != nil {
-		return nil, false, fmt.Errorf("airplayStartItem: %w", err)
+		return nil, req, fmt.Errorf("airplayStartItem: %w", err)
 	}
 	err = airplayLoadPrepared(ctx, screen, actionID, dev, client, p)
-	if err != nil && errors.Is(err, airplay.ErrCouldNotPlay) && p.TranscodeFallback &&
+	if retry, ok := p.Retry(req); ok && err != nil && errors.Is(err, airplay.ErrCouldNotPlay) &&
 		ctx.Err() == nil && screen.isChromecastActionCurrent(actionID) {
 		p.Cleanup()
-		req.ForceTranscode, transcoded = true, true
+		req = retry
 		if p, err = airplayPrepare(ctx, req); err != nil {
-			return nil, false, fmt.Errorf("airplayStartItem: transcode: %w", err)
+			return nil, req, fmt.Errorf("airplayStartItem: retry: %w", err)
 		}
 		err = airplayLoadPrepared(ctx, screen, actionID, dev, client, p)
 	}
 	if err != nil {
 		p.Cleanup()
-		return nil, false, fmt.Errorf("airplayStartItem: %w", err)
+		return nil, req, fmt.Errorf("airplayStartItem: %w", err)
 	}
-	return p, transcoded, nil
+	return p, req, nil
 }
 
 // airplayLoadPrepared serves p (unless it is a remote URL) and queues it.

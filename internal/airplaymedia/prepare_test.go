@@ -27,13 +27,15 @@ type fakeJob struct {
 	input  any
 	done   chan struct{}
 	ready  error
+	hdr    bool
 
 	mu     sync.Mutex
 	closed bool
 }
 
 func (j *fakeJob) Dir() string                 { return j.dir }
-func (j *fakeJob) Master() string              { return "master.m3u8" }
+func (j *fakeJob) Playlist() string            { return "master.m3u8" }
+func (j *fakeJob) HDR() bool                   { return j.hdr }
 func (j *fakeJob) Ready(context.Context) error { return j.ready }
 func (j *fakeJob) Done() <-chan struct{}       { return j.done }
 func (j *fakeJob) Err() error                  { return nil }
@@ -63,6 +65,9 @@ type fakeEnv struct {
 	probeErr  error
 	burn      *utils.EmbeddedSubtitle
 	readyErr  error
+	// hdrEncoder: a hardware HEVC Main 10 encoder exists; hdrFails makes
+	// the job tone-map instead, as when it fails to start.
+	hdrEncoder, hdrFails bool
 
 	probed    []string
 	hlsOpts   *utils.TranscodeOptions
@@ -82,12 +87,13 @@ func (e *fakeEnv) install(t *testing.T) {
 	swap := func(restore func()) { saved = append(saved, restore) }
 	oldFind, oldProbe, oldProbeReader, oldDV := findFFmpeg, probe, probeReader, keepsDolbyVision
 	oldHLS, oldLive, oldStill, oldAudio := startHLS, startLiveHLS, renderStill, transcodeAudio
-	oldExtract, oldExtractReader, oldBurn := extractSub, extractSubReader, burnSubtitle
+	oldExtract, oldExtractReader, oldBurn, oldHDR := extractSub, extractSubReader, burnSubtitle, hdrEncoder
 	swap(func() {
 		findFFmpeg, probe, probeReader, keepsDolbyVision = oldFind, oldProbe, oldProbeReader, oldDV
 		startHLS, startLiveHLS, renderStill, transcodeAudio = oldHLS, oldLive, oldStill, oldAudio
-		extractSub, extractSubReader, burnSubtitle = oldExtract, oldExtractReader, oldBurn
+		extractSub, extractSubReader, burnSubtitle, hdrEncoder = oldExtract, oldExtractReader, oldBurn, oldHDR
 	})
+	hdrEncoder = func(string) bool { return e.hdrEncoder }
 	t.Cleanup(func() {
 		for _, f := range saved {
 			f()
@@ -135,6 +141,7 @@ func (e *fakeEnv) install(t *testing.T) {
 			return nil, err
 		}
 		j.subs = d.WebVTT && opts.SubsPath != ""
+		j.hdr = d.HDR != "" && !(e.hdrFails && d.Mode == utils.AirPlayTranscode)
 		if opts.SeekSeconds > 0 {
 			// Stream copies start at the keyframe before the seek.
 			j.origin = float64(opts.SeekSeconds) - 1
@@ -214,6 +221,22 @@ func TestPrepare(t *testing.T) {
 		return s
 	}
 	ogg := &utils.MediaStreams{FormatNames: []string{"ogg"}, Duration: 200, Audio: []utils.AudioStream{{Codec: "vorbis", Channels: 2, Default: true}}}
+	hdr10 := func(formats ...string) *utils.MediaStreams {
+		s := h264AAC(formats...)
+		s.Video = &utils.VideoStream{Codec: "hevc", Tag: "hvc1", Profile: "Main 10", PixFmt: "yuv420p10le", ColorTransfer: "smpte2084", BitDepth: 10, Width: 3840, Height: 2160, FPS: 24}
+		return s
+	}
+	// retries checks the request a refused start is retried with.
+	retries := func(t *testing.T, p *Prepared, req Request, sdr, transcode bool) {
+		t.Helper()
+		retry, ok := p.Retry(req)
+		switch {
+		case ok != (sdr || transcode):
+			t.Fatalf("Retry ok = %v, want %v", ok, sdr || transcode)
+		case ok && (retry.ForceSDR != sdr || retry.ForceTranscode != (transcode || req.ForceTranscode)):
+			t.Fatalf("Retry = ForceSDR %v ForceTranscode %v; want %v %v", retry.ForceSDR, retry.ForceTranscode, sdr, transcode)
+		}
+	}
 
 	const torrentPath = "/torrents/abc/movie.mkv"
 	t.Cleanup(mediasource.Register(torrentPath, fakeSource{}))
@@ -357,6 +380,74 @@ func TestPrepare(t *testing.T) {
 			req:      Request{Media: "/m/movie.mp4", EmbeddedSubtitle: -1},
 			env:      fakeEnv{have: true, oldFFmpeg: true, streams: dv5("mov", "mp4")},
 			wantForm: FormDirectFile, wantPlay: airplay.MediaTypeFile, wantSubTrack: -1, wantSeekable: true,
+		},
+		{
+			name:     "hdr10 mkv remuxes keeping HDR, retried as SDR",
+			req:      Request{Media: "/m/movie.mkv", EmbeddedSubtitle: -1},
+			env:      fakeEnv{have: true, streams: hdr10("matroska", "webm")},
+			wantForm: FormHLS, wantPlay: airplay.MediaTypeFile, wantSubTrack: -1, wantSeekable: true,
+			check: func(t *testing.T, p *Prepared, e *fakeEnv) {
+				if e.hlsD.Mode != utils.AirPlayRemux || e.hlsD.HDR != "smpte2084" || !strings.Contains(p.Reason, "keeping HDR") {
+					t.Fatalf("decision %+v reason %q; want an HDR remux", e.hlsD, p.Reason)
+				}
+				retries(t, p, Request{}, true, false)
+			},
+		},
+		{
+			name:     "hdr10 mp4 plays directly, retried as SDR",
+			req:      Request{Media: "/m/movie.mp4", EmbeddedSubtitle: -1},
+			env:      fakeEnv{have: true, streams: hdr10("mov", "mp4")},
+			wantForm: FormDirectFile, wantPlay: airplay.MediaTypeFile, wantSubTrack: -1, wantSeekable: true,
+			check: func(t *testing.T, p *Prepared, _ *fakeEnv) {
+				retries(t, p, Request{}, true, false)
+			},
+		},
+		{
+			name:     "hdr10 SDR retry tone-maps and is final",
+			req:      Request{Media: "/m/movie.mkv", EmbeddedSubtitle: -1, ForceSDR: true},
+			env:      fakeEnv{have: true, hdrEncoder: true, streams: hdr10("matroska", "webm")},
+			wantForm: FormHLS, wantPlay: airplay.MediaTypeFile, wantSubTrack: -1, wantSeekable: true,
+			check: func(t *testing.T, p *Prepared, e *fakeEnv) {
+				if e.hlsD.Mode != utils.AirPlayTranscode || !e.hlsD.ToneMap || e.hlsD.HDR != "" {
+					t.Fatalf("decision %+v; want a tone-mapped transcode", e.hlsD)
+				}
+				retries(t, p, Request{ForceSDR: true}, false, false)
+			},
+		},
+		{
+			name:     "hdr10 transcode keeps HDR with an HEVC 10-bit encoder",
+			req:      Request{Media: "/m/movie.mkv", EmbeddedSubtitle: -1, ForceTranscode: true},
+			env:      fakeEnv{have: true, hdrEncoder: true, streams: hdr10("matroska", "webm")},
+			wantForm: FormHLS, wantPlay: airplay.MediaTypeFile, wantSubTrack: -1, wantSeekable: true,
+			check: func(t *testing.T, p *Prepared, e *fakeEnv) {
+				if e.hlsD.HDR != "smpte2084" || e.hlsD.VideoTag != "hvc1" {
+					t.Fatalf("decision %+v; want HEVC keeping PQ", e.hlsD)
+				}
+				retries(t, p, Request{ForceTranscode: true}, true, false)
+			},
+		},
+		{
+			name:     "hdr10 transcode whose HDR encoder fails says it tone-maps",
+			req:      Request{Media: "/m/movie.mkv", EmbeddedSubtitle: -1, ForceTranscode: true},
+			env:      fakeEnv{have: true, hdrEncoder: true, hdrFails: true, streams: hdr10("matroska", "webm")},
+			wantForm: FormHLS, wantPlay: airplay.MediaTypeFile, wantSubTrack: -1, wantSeekable: true,
+			check: func(t *testing.T, p *Prepared, _ *fakeEnv) {
+				if !p.Decision.ToneMap || p.Decision.HDR != "" || !strings.Contains(p.Reason, "tone-mapping HDR to SDR") {
+					t.Fatalf("decision %+v reason %q; want tone-mapped SDR", p.Decision, p.Reason)
+				}
+				retries(t, p, Request{ForceTranscode: true}, false, false)
+			},
+		},
+		{
+			name:     "hdr10 with srt tone-maps for the webvtt rendition",
+			req:      Request{Media: "/m/movie.mkv", SubtitlePath: "/m/movie.srt", EmbeddedSubtitle: -1},
+			env:      fakeEnv{have: true, hdrEncoder: true, streams: hdr10("matroska", "webm")},
+			wantForm: FormHLS, wantPlay: airplay.MediaTypeFile, wantSubTrack: 0, wantSeekable: true,
+			check: func(t *testing.T, p *Prepared, e *fakeEnv) {
+				if !e.hlsD.ToneMap || !e.hlsD.WebVTT || e.hlsD.HDR != "" {
+					t.Fatalf("decision %+v; want tone-mapped SDR with WebVTT", e.hlsD)
+				}
+			},
 		},
 		{
 			name:     "mp4 with srt and no ffmpeg still plays",
