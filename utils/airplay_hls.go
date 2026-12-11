@@ -44,6 +44,14 @@ const (
 	// (verified live).
 	hlsCopyReadRate  = "4"
 	hlsCopyReadBurst = "30"
+	// FFmpeg with -readrate_catchup reads the burst at that rate (readrate
+	// x 1.05 by default, verified on 8.0): this reads it at once.
+	hlsCopyReadCatchup = "1000"
+	// hlsStartTargets target durations are listed past a receiver start
+	// inside the output before Ready, as HLS clients avoid starting near
+	// the live edge: macOS started 8s into one or two 8.3s segments sits
+	// black until its next reload a target duration later (verified live).
+	hlsStartTargets = 3
 )
 
 // HLSJob is an FFmpeg process writing fMP4 HLS into a job-owned directory.
@@ -282,6 +290,7 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 		a.seek = max(opts.SeekSeconds, 0)
 		// Older FFmpeg rejects unknown options: unpaced there.
 		a.pace = ffmpegOptionAvailable(opts.FFmpegPath, "readrate_initial_burst")
+		a.catchup = a.pace && ffmpegOptionAvailable(opts.FFmpegPath, "readrate_catchup")
 	}
 
 	if transcode && d.Burn {
@@ -386,8 +395,10 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 		hdr.Store(false)
 		return runWithEncoderFallback(ctx, in, sdrPlan, videoEncoderProfileAirPlay, sdrHW, sdr.build, logger, attempt)
 	}
+	// A copy's receiver starts past origin (Prepared.Start, rounded the same).
+	start := max(math.Round(float64(a.seek)-origin), 0)
 	ready := func(j *HLSJob) (bool, error) {
-		return airPlayHLSReady(j, dir, vtt, sourceDuration, origin)
+		return airPlayHLSReady(j, dir, vtt, sourceDuration, origin, start)
 	}
 	cleanup := func() { burn.cleanup() }
 	if owned != nil {
@@ -547,12 +558,17 @@ func hlsSegmentWritten(dir string) bool {
 	return false
 }
 
-// airPlayHLSReady finishes the directory once the first segment is listed:
-// subtitle rendition, then master.m3u8 (written last, it gates Ready).
-func airPlayHLSReady(j *HLSJob, dir string, vtt []byte, sourceDuration, origin float64) (bool, error) {
+// airPlayHLSReady finishes the directory once the first segment is listed
+// and, for a receiver start past 0 (seconds into the output), hlsStartTargets
+// target durations past it. Then it writes the subtitle rendition and
+// master.m3u8 (written last, it gates Ready).
+func airPlayHLSReady(j *HLSJob, dir string, vtt []byte, sourceDuration, origin, start float64) (bool, error) {
 	playlist, err := readMediaPlaylist(filepath.Join(dir, hlsStreamName))
 	if err != nil || len(playlist.segments) == 0 {
 		// Read errors are transient while FFmpeg renames (Windows).
+		return false, nil
+	}
+	if start > 0 && !playlist.endList && playlist.duration() < start+hlsStartTargets*playlist.targetDuration {
 		return false, nil
 	}
 	first := playlist.segments[0]
@@ -628,6 +644,8 @@ type airPlayHLSArgs struct {
 	// after an initial burst (FFmpeg supports it; build decides): unpaced,
 	// a copy writes a second full movie at disk speed.
 	pace bool
+	// catchup sets the rate the burst is read at (FFmpeg supports it).
+	catchup bool
 	// deint is the software deinterlacer of interlaced transcodes, "" for
 	// progressive sources; GPU paths use their own variant.
 	deint string
@@ -656,6 +674,9 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 	}
 	if a.pace && (!transcode || a.d.HDR != "") {
 		args = append(args, "-readrate", hlsCopyReadRate, "-readrate_initial_burst", hlsCopyReadBurst)
+		if a.catchup {
+			args = append(args, "-readrate_catchup", hlsCopyReadCatchup)
+		}
 	}
 	if copyTS {
 		args = append(args, "-copyts")

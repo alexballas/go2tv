@@ -68,6 +68,12 @@ func TestAirPlayHLSArgs(t *testing.T) {
 			want: [][]string{{"-ss", "30", "-readrate", "4", "-readrate_initial_burst", "30", "-i", "movie.mkv"}},
 		},
 		{
+			// FFmpeg 8 otherwise reads the burst at 4.2x: seek restarts wait.
+			name: "paced copy bursts at once where FFmpeg has a catch-up rate",
+			args: airPlayHLSArgs{in: "movie.mkv", pace: true, catchup: true, d: AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, VideoTag: "avc1"}},
+			want: [][]string{{"-readrate", "4", "-readrate_initial_burst", "30", "-readrate_catchup", "1000", "-i", "movie.mkv"}},
+		},
+		{
 			// Unpaced, macOS stops loading the finished media playlist.
 			name: "hdr transcode is paced like a copy",
 			args: airPlayHLSArgs{in: "movie.mkv", pace: true, d: AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "hvc1", HDR: "smpte2084"}},

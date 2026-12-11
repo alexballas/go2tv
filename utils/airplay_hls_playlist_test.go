@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -285,7 +286,7 @@ func TestAirPlayHLSReadyWritesMasterAndSubtitles(t *testing.T) {
 	vtt := []byte("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nBefore\n\n00:00:12.000 --> 00:00:14.000\nAfter\n")
 	j := &HLSJob{dir: dir, ready: make(chan struct{}), done: make(chan struct{})}
 
-	ok, err = airPlayHLSReady(j, dir, vtt, 600, 8)
+	ok, err = airPlayHLSReady(j, dir, vtt, 600, 8, 0)
 	if err != nil || ok {
 		t.Fatalf("ready without segments = %v, %v", ok, err)
 	}
@@ -296,7 +297,7 @@ func TestAirPlayHLSReadyWritesMasterAndSubtitles(t *testing.T) {
 	// Copy seek to 10s landed on the 8s keyframe; output decode starts at 0.5s.
 	write("seg_00000.m4s", string(mp4TestSegment(1, map[uint32]uint64{video.id: uint64(video.timescale) / 2})))
 	write(hlsStreamName, "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:6\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:6.000000,\nseg_00000.m4s\n")
-	ok, err = airPlayHLSReady(j, dir, vtt, 600, 8)
+	ok, err = airPlayHLSReady(j, dir, vtt, 600, 8, 0)
 	if err != nil || !ok {
 		t.Fatalf("ready with a segment = %v, %v", ok, err)
 	}
@@ -323,5 +324,58 @@ func TestAirPlayHLSReadyWritesMasterAndSubtitles(t *testing.T) {
 	}
 	if got := read(hlsSubsPlaylist); !strings.Contains(got, "#EXTINF:592.000,") {
 		t.Fatalf("subtitle playlist must cover the remaining 592s:\n%s", got)
+	}
+}
+
+// A receiver started inside an EVENT playlist needs media listed well past
+// the start: macOS sat black a target duration with two 8.3s segments past
+// a start 8s in (verified live).
+func TestAirPlayHLSReadyWaitsPastReceiverStart(t *testing.T) {
+	initData := readInitFixture(t, "h264_aac.mp4")
+	seg := mp4TestSegment(1, map[uint32]uint64{1: 0})
+	playlist := func(segments int, endList bool) string {
+		var b strings.Builder
+		b.WriteString("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:8\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-MAP:URI=\"init.mp4\"\n")
+		for i := range segments {
+			b.WriteString("#EXTINF:8.333000,\nseg_0000" + strconv.Itoa(i) + ".m4s\n")
+		}
+		if endList {
+			b.WriteString("#EXT-X-ENDLIST\n")
+		}
+		return b.String()
+	}
+	tt := []struct {
+		name     string
+		start    float64
+		segments int
+		endList  bool
+		want     bool
+	}{
+		{name: "start at 0 needs one segment", segments: 1, want: true},
+		{name: "start 8s in waits past two segments", start: 8, segments: 2},
+		{name: "start 8s in with three target durations after it", start: 8, segments: 4, want: true},
+		{name: "finished output starts whatever is listed", start: 8, segments: 1, endList: true, want: true},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{hlsInitName: string(initData), hlsStreamName: playlist(tc.segments, tc.endList)}
+			for i := range tc.segments {
+				files["seg_0000"+strconv.Itoa(i)+".m4s"] = string(seg)
+			}
+			for name, data := range files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o644); err != nil {
+					t.Fatalf("write %s: %v", name, err)
+				}
+			}
+			j := &HLSJob{dir: dir, ready: make(chan struct{}), done: make(chan struct{})}
+			ok, err := airPlayHLSReady(j, dir, nil, 90, 58, tc.start)
+			if err != nil || ok != tc.want {
+				t.Fatalf("airPlayHLSReady = %v, %v; want %v", ok, err, tc.want)
+			}
+			if _, err := os.Stat(filepath.Join(dir, hlsMasterName)); os.IsNotExist(err) == tc.want {
+				t.Fatalf("master written = %v, want %v", !os.IsNotExist(err), tc.want)
+			}
+		})
 	}
 }
