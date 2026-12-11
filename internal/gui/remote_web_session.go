@@ -704,13 +704,9 @@ func wireDevicesWith(snapshot []devices.Device, receiver func(devices.Device) (a
 			continue
 		}
 		if managedsession.ValidateDevices([]managedsession.Device{wire}) != nil {
-			identity := managedsession.Device{Name: wire.Name, Protocol: wire.Protocol, Endpoint: wire.Endpoint, AudioOnly: wire.AudioOnly}
-			if wire == identity {
-				continue
-			}
-			// Bad AirPlay identity only: keep the receiver, the child falls
-			// back to its address and probes the mode.
-			wire = identity
+			// A bad AirPlay field only: keep the receiver and its valid
+			// fields; the child falls back to its address or probes the rest.
+			wire = validAirPlayFields(wire)
 			if managedsession.ValidateDevices([]managedsession.Device{wire}) != nil {
 				continue
 			}
@@ -719,6 +715,25 @@ func wireDevicesWith(snapshot []devices.Device, receiver func(devices.Device) (a
 		result = append(result, wire)
 	}
 	return result
+}
+
+// validAirPlayFields is wire with each AirPlay field that fails validation
+// blanked, so one bad TXT value does not drop the others.
+func validAirPlayFields(wire managedsession.Device) managedsession.Device {
+	kept := managedsession.Device{Name: wire.Name, Protocol: wire.Protocol, Endpoint: wire.Endpoint, AudioOnly: wire.AudioOnly}
+	for _, set := range []func(*managedsession.Device){
+		func(d *managedsession.Device) { d.PairingID = wire.PairingID },
+		func(d *managedsession.Device) { d.PairingMode = wire.PairingMode },
+		func(d *managedsession.Device) { d.DeviceID = wire.DeviceID },
+		func(d *managedsession.Device) { d.Model = wire.Model },
+	} {
+		try := kept
+		set(&try)
+		if managedsession.ValidateDevices([]managedsession.Device{try}) == nil {
+			kept = try
+		}
+	}
+	return kept
 }
 
 // sanitizedFailure keeps user-visible errors free of paths and raw output.

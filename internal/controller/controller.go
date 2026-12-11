@@ -2052,6 +2052,7 @@ func (c *Controller) completePlay(completion playCompletion) {
 		s.pending = nil
 		s.mutation = false
 		s.active, s.state, s.position, s.duration, s.lastError, s.terminal = completion.session, PlaybackStatePlaying, 0, 0, "", ""
+		s.noteLevelSession(completion.session.target, false)
 		if s.mediaQueueID == completion.session.itemID || s.mediaQueueID == "" && sameMediaPath(s.media, completion.session.media) {
 			s.setSelectedMedia(cloneMediaRef(completion.session.media))
 		}
@@ -2480,8 +2481,8 @@ func (c *Controller) deviceControl(ctx context.Context, mutation Mutation, call 
 					response <- fail(mutation.RequestID, s.revision, err)
 					return
 				}
-				commit(s)
 				s.noteLevelSession(target, transient)
+				commit(s)
 				s.commit()
 				s.resumeDeferredMonitor()
 				response <- Result{RequestID: mutation.RequestID, Revision: s.revision}
@@ -2492,13 +2493,19 @@ func (c *Controller) deviceControl(ctx context.Context, mutation Mutation, call 
 	})
 }
 
-// noteLevelSession records whose level volume and muted now hold: an AirPlay
-// session's mute is per session (receivers have no mute flag).
+// noteLevelSession records whose level volume and muted are about to hold: an
+// AirPlay session's mute is per session (receivers have no mute flag). A
+// change of owner drops the mute: it belongs to the previous renderer, and
+// only AirPlay monitors report mute, so it would stick to the new one.
 func (s *actorState) noteLevelSession(target playback.Device, transient bool) {
-	s.levelSession = ""
+	next := ""
 	if !transient && target.Protocol == protocolAirPlay {
-		s.levelSession = target.ID
+		next = target.ID
 	}
+	if s.levelSession != next {
+		s.muted = false
+	}
+	s.levelSession = next
 }
 
 // HandleMonitorEvent accepts adapter monitor updates. Progress events may be
@@ -2570,8 +2577,8 @@ func (s *actorState) monitor(event playback.MonitorEvent) {
 	}
 	if event.VolumeKnown && (s.volume != event.Volume || s.muted != event.Muted) {
 		// Renderer-side changes, e.g. an AirPlay receiver left muted.
-		s.volume, s.muted, changed = event.Volume, event.Muted, true
 		s.noteLevelSession(s.active.target, false)
+		s.volume, s.muted, changed = event.Volume, event.Muted, true
 	}
 	if event.State != "" {
 		previousState := s.state

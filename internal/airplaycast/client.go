@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -153,6 +154,7 @@ type Client struct {
 	muted       bool
 	volumeNo    bool // receiver rejected SET volume
 	readNo      bool // receiver failed a background volume read
+	readLost    bool // a background volume read went with its session
 
 	// bg tracks background volume reads; Close waits for them.
 	bg sync.WaitGroup
@@ -590,8 +592,10 @@ func (c *Client) applyVolume(ctx context.Context, sess Session) {
 // readReceiverVolume reads the receiver level in the background once an
 // item plays, unless a level was set through this client. Receivers keep it
 // across sessions, so one left muted (by go2tv or another sender) starts
-// muted. Load never waits for it, and a receiver that fails it once is not
-// asked again: an unanswered read ends the session.
+// muted. Load never waits for it, and a receiver that rejects it or leaves
+// it unanswered is not asked again: an unanswered read ends the session. A
+// read lost with its session may have ended it (a receiver dropping the
+// connection on it) or not, so it is retried once.
 func (c *Client) readReceiverVolume(sess Session) {
 	c.stateMu.Lock()
 	skip := c.volumeSet || c.volumeNo || c.readNo
@@ -607,12 +611,23 @@ func (c *Client) readReceiverVolume(sess Session) {
 		case c.sess != sess:
 			// Stopped or replaced meanwhile.
 		case err != nil:
-			c.readNo = true
 			c.log.Debug("airplay: read volume", "error", err)
+			lost := !errors.Is(err, ErrVolumeUnsupported) && !timedOut(err) && ended(sess) != nil
+			switch {
+			case lost && !c.readLost:
+				c.readLost = true
+			default:
+				c.readNo = true
+			}
 		default:
 			c.noteReceiverVolume(db)
 		}
 	})
+}
+
+// timedOut reports a request the receiver left unanswered.
+func timedOut(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)
 }
 
 // noteReceiverVolume records a level read from the receiver; a level set
