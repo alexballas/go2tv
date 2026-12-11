@@ -464,7 +464,6 @@ func playMobileAction(screen *FyneScreen, replace bool) {
 		return
 	}
 	if screen.selectedDeviceType == devices.DeviceTypeAirPlay {
-		defer airplayBeginStartup(screen)()
 		airplayMobilePlay(screen, startupCtx)
 		return
 	}
@@ -1289,6 +1288,12 @@ func airplayMuteAction(screen *FyneScreen, muted bool) {
 	setMuteUnmuteView("Mute", screen)
 }
 
+// airplayControlFailed reports a failed AirPlay volume call; fallback is the
+// lang key of other failures.
+func airplayControlFailed(screen *FyneScreen, err error, fallback string) {
+	showAirPlayVolumeError(screen, err, lang.L(fallback))
+}
+
 // showAirPlayVolumeError reports a failed volume command; fallback covers a
 // command sent without a cast. An unsupported receiver also loses its
 // volume controls (airplayNoteVolumeErr).
@@ -1303,6 +1308,7 @@ func showAirPlayVolumeError(screen *FyneScreen, err error, fallback string) {
 // returns once the item plays or failed; ctx is the startup context.
 func airplayMobilePlay(screen *FyneScreen, ctx context.Context) {
 	actionID := screen.nextChromecastActionID()
+	defer airplayBeginStartup(screen, actionID)()
 	device := screen.selectedDevice
 	if screen.mediafile == nil && screen.MediaText.Text == "" {
 		check(screen.Current, errors.New(lang.L("please select a media file or enter a media URL")))

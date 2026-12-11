@@ -429,9 +429,13 @@ func (s *loadingFakeAirPlaySession) Play(context.Context, string, airplay.PlayOp
 	return nil
 }
 
-func (s *loadingFakeAirPlaySession) WaitStarted(context.Context) error {
-	<-s.release
-	return nil
+func (s *loadingFakeAirPlaySession) WaitStarted(ctx context.Context) error {
+	select {
+	case <-s.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (s *loadingFakeAirPlaySession) SetVolume(_ context.Context, level float64) error {
@@ -446,7 +450,8 @@ func (s *loadingFakeAirPlaySession) ReadVolumeDB(context.Context) (float64, erro
 }
 
 // Volume and mute presses while an AirPlay item loads (before Playing) must
-// not raise "No active AirPlay cast"; the item applies them once it plays.
+// not raise "No active AirPlay cast"; the item applies them once it plays,
+// and a stopped startup drops them.
 func TestAirPlayVolumePressWhileLoading(t *testing.T) {
 	app := test.NewApp()
 	t.Cleanup(app.Quit)
@@ -456,6 +461,7 @@ func TestAirPlayVolumePressWhileLoading(t *testing.T) {
 	tt := []struct {
 		name       string
 		presses    []string // "mute" toggles the button, "up" steps the volume
+		stop       bool     // Stop while loading
 		wantLevels []float64
 		wantMuted  bool
 	}{
@@ -464,6 +470,7 @@ func TestAirPlayVolumePressWhileLoading(t *testing.T) {
 		{name: "volume up applies once playing", presses: []string{"up"},
 			wantLevels: []float64{airplayDefaultVolume + airplayVolumeStep}},
 		{name: "unmute takes the held mute back", presses: []string{"mute", "mute"}},
+		{name: "stop while loading drops the held mute", presses: []string{"mute"}, stop: true},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -509,10 +516,14 @@ func TestAirPlayVolumePressWhileLoading(t *testing.T) {
 			t.Cleanup(func() { airplayTeardown(screen, true) })
 
 			actionID := screen.nextChromecastActionID()
+			endStartup := airplayBeginStartup(screen, actionID)
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				airplayPlayAction(screen, actionID, device, context.Background(), airplayPlayInput{MediaPath: "/media/movie.mp4", MediaType: "video/mp4"})
+				defer endStartup()
+				airplayPlayAction(screen, actionID, device, ctx, airplayPlayInput{MediaPath: "/media/movie.mp4", MediaType: "video/mp4"})
 			}()
 			<-sess.loading
 			for _, press := range tc.presses {
@@ -523,11 +534,21 @@ func TestAirPlayVolumePressWhileLoading(t *testing.T) {
 					airplayVolumeAction(screen, true)
 				}
 			}
-			close(sess.release)
+			wantState := "Playing"
+			switch {
+			case tc.stop:
+				// stopPlaybackStartup cancels the startup context.
+				screen.nextChromecastActionID()
+				stop()
+				wantState = ""
+			default:
+				close(sess.release)
+			}
 			<-done
+			fyne.DoAndWait(func() {})
 
-			if state := screen.getScreenState(); state != "Playing" {
-				t.Fatalf("screen state = %q, want Playing", state)
+			if state := screen.getScreenState(); state != wantState {
+				t.Fatalf("screen state = %q, want %q", state, wantState)
 			}
 			var errorShown bool
 			fyne.DoAndWait(func() { errorShown = screen.ErrorVisible })

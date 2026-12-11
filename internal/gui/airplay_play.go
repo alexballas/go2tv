@@ -165,12 +165,11 @@ type airplayRuntime struct {
 	// Compatibility probe results and the running probe.
 	compat      map[airplayCompatKey]utils.AirPlayDecision
 	compatProbe *airplayCompatProbe
-	// startup marks a starting cast (its token), loadAction the action
+	// startupAction is the action of a starting cast, loadAction the one
 	// loading an item; 0 when none. Volume presses meanwhile wait in intent.
-	startup    uint64
-	startupSeq uint64
-	loadAction uint64
-	intent     airplayIntent
+	startupAction uint64
+	loadAction    uint64
+	intent        airplayIntent
 }
 
 // airplayRT returns screen's AirPlay runtime state.
@@ -459,8 +458,12 @@ func airplayClearProgress(screen *FyneScreen) {
 	rt.mu.Lock()
 	rt.item, rt.hasItem = airplayPlayInput{}, false
 	rt.progClient, rt.progAction, rt.duration, rt.seekable = nil, 0, 0, false
-	rt.intent = airplayIntent{}
+	// A load in progress keeps its presses; it settles them itself.
+	dropped := rt.settleIntentLocked()
 	rt.mu.Unlock()
+	if dropped {
+		airplayShowMuted(screen, false)
+	}
 }
 
 // airplayFailItem reports err for a current action and resets the UI. A

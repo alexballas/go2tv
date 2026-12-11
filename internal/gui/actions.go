@@ -897,7 +897,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 	if target.device.deviceType == devices.DeviceTypeAirPlay {
 		// Shares the cast-action generation with Chromecast.
 		actionID := screen.nextChromecastActionID()
-		endAirPlayStartup := airplayBeginStartup(screen)
+		endAirPlayStartup := airplayBeginStartup(screen, actionID)
 		permitHandedOff = true
 		go func() {
 			defer finishStartup()
