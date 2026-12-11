@@ -1138,6 +1138,7 @@ func (s *Session) fail(err error) {
 	default:
 		if s.err == nil {
 			s.err = err
+			s.log.Warn("airplay session lost", "err", err)
 		}
 	}
 	s.errMu.Unlock()
