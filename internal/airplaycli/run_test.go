@@ -76,11 +76,16 @@ type fakeReceiver struct {
 	st        airplay.Status
 	// password, when set, is the only AirPlay password the receiver takes.
 	password string
+	// dialErr, when set, fails every later dial.
+	dialErr error
 }
 
 func (r *fakeReceiver) dial(_ context.Context, _ string, auth airplay.Auth, _ airplay.Options) (airplaycast.Session, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.dialErr != nil {
+		return nil, r.dialErr
+	}
 	if r.password != "" && auth.Password != r.password {
 		return nil, fmt.Errorf("pair-setup: %w: %w", airplay.ErrWrongPIN, airplay.ErrPairingRejected)
 	}
@@ -412,6 +417,56 @@ func TestSessionSkipRestartsBeyondProducedRange(t *testing.T) {
 	}
 	if !job2.isClosed() || !rcv.allClosed() {
 		t.Fatal("restarted job or session left running after Run")
+	}
+}
+
+func TestSessionSkipFailedRestartReportsCause(t *testing.T) {
+	declined := fmt.Errorf("pair-pin-start: %w", airplay.ErrPairingDeclined)
+	tt := []struct {
+		name      string
+		dialErr   error   // the restart's redial fails
+		startErrs []error // per session WaitStarted
+		wantErr   error
+		wantHint  string
+	}{
+		{name: "unanswered accept prompt names it", dialErr: declined, wantErr: airplay.ErrPairingDeclined,
+			wantHint: "accept the AirPlay request on 192.0.2.1"},
+		{name: "refused restart item names it", startErrs: []error{nil, airplay.ErrCouldNotPlay}, wantErr: airplay.ErrCouldNotPlay,
+			wantHint: "format not supported"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			rcv := &fakeReceiver{startErrs: tc.startErrs, st: airplay.Status{State: "playing", Started: true, Rate: 1,
+				Position: 10 * time.Second, Seekable: airplay.TimeRange{End: 20 * time.Second}}}
+			hls := func() *airplaymedia.Prepared {
+				return &airplaymedia.Prepared{Form: airplaymedia.FormHLS, Job: &fakeJob{dir: t.TempDir()},
+					PlayType: airplay.MediaTypeFile, Duration: 600, Seekable: true, SubtitleTrack: -1}
+			}
+			media := &fakeMedia{out: []*airplaymedia.Prepared{hls(), hls()}}
+			store := newStore(t)
+			if err := store.Save(airplaycreds.Record{ReceiverID: "psi-1", Addr: "192.0.2.1:7000", Credentials: testCreds()}); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			ui := uiFunc(func(ctx context.Context, s *Session) error {
+				rcv.mu.Lock()
+				rcv.dialErr = tc.dialErr
+				rcv.mu.Unlock()
+				if _, err := s.Skip(ctx, 30); err == nil {
+					t.Fatal("Skip succeeded, want the restart to fail")
+				}
+				st, err := s.Client.GetStatus(ctx)
+				ended, why := s.Watch.Step(st, err)
+				if !ended {
+					t.Fatal("cast kept running without a session")
+				}
+				return why
+			})
+			err := run(context.Background(), Config{Target: testTarget, MediaPath: "movie.mkv", Store: store, Out: io.Discard},
+				ui, newTestDeps(rcv, media, nil))
+			if !errors.Is(err, tc.wantErr) || errors.Is(err, ErrConnectionLost) || !strings.Contains(err.Error(), tc.wantHint) {
+				t.Fatalf("Run = %v, want %v with hint %q", err, tc.wantErr, tc.wantHint)
+			}
+		})
 	}
 }
 

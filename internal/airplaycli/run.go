@@ -41,6 +41,8 @@ var (
 	ErrPlaybackFailed = errors.New("the receiver stopped playback with an error")
 	// ErrConnectionLost reports a receiver that no longer answers.
 	ErrConnectionLost = errors.New("lost connection to the receiver")
+	// ErrRestartFailed reports a seek restart that ended the cast.
+	ErrRestartFailed = errors.New("could not restart playback at the new position")
 )
 
 // Config describes one CLI cast.
@@ -257,8 +259,8 @@ func (r *runner) connect(ctx context.Context, addr string) error {
 	r.say("Waiting for receiver (accept on the receiver if asked)…")
 	err := r.client.Connect(ctx)
 	switch {
-	case errors.Is(err, airplay.ErrNotAccepted), errors.Is(err, airplay.ErrPairingDeclined):
-		return fmt.Errorf("%w (accept the AirPlay request on %s, then try again)", err, r.name)
+	case notAccepted(err):
+		return r.acceptHint(err)
 	case !errors.Is(err, airplaycast.ErrPairingRequired):
 		return err
 	}
@@ -321,7 +323,7 @@ func (r *runner) start(ctx context.Context, req airplaymedia.Request) (*airplaym
 	}
 	if err != nil {
 		p.Cleanup()
-		return nil, loadError(err)
+		return nil, r.loadError(err)
 	}
 	r.mu.Lock()
 	r.req = req
@@ -368,8 +370,20 @@ func (r *runner) say(msg string) {
 	fmt.Fprintln(r.out, msg)
 }
 
-func loadError(err error) error {
+// notAccepted reports a receiver whose accept prompt went unanswered or was
+// declined; restarts redial and can show it again.
+func notAccepted(err error) bool {
+	return errors.Is(err, airplay.ErrNotAccepted) || errors.Is(err, airplay.ErrPairingDeclined)
+}
+
+func (r *runner) acceptHint(err error) error {
+	return fmt.Errorf("%w (accept the AirPlay request on %s, then try again)", err, r.name)
+}
+
+func (r *runner) loadError(err error) error {
 	switch {
+	case notAccepted(err):
+		return r.acceptHint(err)
 	case errors.Is(err, airplay.ErrCannotFetch):
 		return fmt.Errorf("%w (check that the receiver can reach this computer)", err)
 	case errors.Is(err, airplay.ErrAudioSource):
@@ -472,6 +486,12 @@ func (s *Session) restartAt(ctx context.Context, restart func(context.Context, i
 	s.Watch.BeginLoad()
 	p, err := restart(ctx, sec)
 	if err != nil {
+		err = fmt.Errorf("%w: %w", ErrRestartFailed, err)
+		if !s.Client.IsConnected() {
+			// A failed Load closed the session: end with why, not with
+			// the lost connection the next polls report.
+			s.Watch.Fail(err)
+		}
 		s.Watch.LoadDone(0)
 		return err
 	}
@@ -540,13 +560,22 @@ type EndWatch struct {
 	loading bool
 	errs    int
 	done    bool
+	cause   error // why the session closed, reported by the next failed poll
 }
 
 // BeginLoad marks a restart in progress.
 func (w *EndWatch) BeginLoad() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.loading = true
+	w.loading, w.cause = true, nil
+}
+
+// Fail records why the session closed: the next failed poll ends playback
+// with err instead of ErrConnectionLost.
+func (w *EndWatch) Fail(err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.cause = err
 }
 
 // LoadDone ends a load; item is the client's ItemID after it, 0 when the
@@ -572,6 +601,9 @@ func (w *EndWatch) Step(st airplaycast.Status, err error) (bool, error) {
 		return true, nil
 	case err != nil && w.loading:
 		return false, nil
+	case err != nil && w.cause != nil:
+		w.done = true
+		return true, w.cause
 	case err != nil:
 		w.errs++
 		if w.errs < maxStatusErrors {
