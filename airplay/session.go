@@ -261,7 +261,7 @@ type Session struct {
 	removed  chan struct{}
 	status   Status
 	verdict  *verdict
-	waiting  map[uint64]chan map[string]any
+	waiting  map[uint64]infoWaiter
 
 	done      chan struct{}
 	closeOnce sync.Once
@@ -317,7 +317,7 @@ func newSession(nc net.Conn, opts Options) *Session {
 		rtspSessionID: strconv.FormatUint(randUint(1<<32), 10),
 		feedbackEvery: feedbackInterval,
 		acceptHint:    acceptHintDelay,
-		waiting:       make(map[uint64]chan map[string]any),
+		waiting:       make(map[uint64]infoWaiter),
 		done:          make(chan struct{}),
 	}
 	s.ctl.defaultTimeout = opts.RequestTimeout
@@ -597,6 +597,9 @@ func (s *Session) handleEvent(ev map[string]any) {
 	s.noteRemoval(ev)
 	cur := s.current()
 	id, named := eventItem(target)
+	if kind == "response" && !named && info != nil {
+		id, named = s.answerItem(ev, info)
+	}
 	mine := s.concerns(ev, cur, id, named)
 	before := s.status
 	switch {
@@ -613,8 +616,8 @@ func (s *Session) handleEvent(ev map[string]any) {
 	if kind == "response" {
 		// Route after applying, so the waiter reads the fresh status.
 		msg, _ := number(ev["messageID"])
-		if ch, ok := s.waiting[uint64(msg)]; ok {
-			ch <- info
+		if w, ok := s.waiting[uint64(msg)]; ok {
+			w.reply <- info
 			delete(s.waiting, uint64(msg))
 		}
 	}
@@ -631,6 +634,29 @@ func (s *Session) handleEvent(ev map[string]any) {
 	if after != before {
 		s.changed()
 	}
+}
+
+// infoWaiter is a PlaybackInfo call awaiting its reply; item was queued
+// when it asked.
+type infoWaiter struct {
+	reply chan map[string]any
+	item  string
+}
+
+// answerItem names the item a playbackInfo reply without one is about: the
+// item queued when it was asked, if the reply shows it live. Receivers that
+// never name items so still let a replacing item start. The caller holds
+// s.mu.
+func (s *Session) answerItem(ev, info map[string]any) (string, bool) {
+	msg, _ := number(ev["messageID"])
+	w, ok := s.waiting[uint64(msg)]
+	switch st, _ := info["playbackState"].(string); {
+	case !ok || w.item == "":
+		return "", false
+	case st == "playing", st == "paused", st == "loading":
+		return w.item, true
+	}
+	return "", false
 }
 
 // concerns reports whether an event (naming item id when named) concerns
@@ -955,7 +981,9 @@ var removeAckWait = time.Second
 func (s *Session) Clear(ctx context.Context) error {
 	s.mu.Lock()
 	id, ack := s.item, make(chan struct{})
-	if id != "" {
+	// Receivers drop a failed item themselves: no removal to report.
+	wait := id != "" && !(s.status.ItemID == id && s.status.Failed)
+	if wait {
 		s.removing, s.removed = id, ack
 	}
 	s.mu.Unlock()
@@ -963,7 +991,7 @@ func (s *Session) Clear(ctx context.Context) error {
 		return nil
 	}
 	err := s.command(ctx, map[string]any{"type": "removePlayQueueItem", "item": map[string]any{"uuid": id}})
-	if err == nil {
+	if err == nil && wait {
 		t := time.NewTimer(removeAckWait)
 		select {
 		case <-ack:
@@ -1185,7 +1213,7 @@ func (s *Session) PlaybackInfo(ctx context.Context) (Status, error) {
 	id := s.msgID.Add(1)
 	reply := make(chan map[string]any, 1)
 	s.mu.Lock()
-	s.waiting[id] = reply
+	s.waiting[id] = infoWaiter{reply: reply, item: s.item}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()

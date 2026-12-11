@@ -568,8 +568,8 @@ func (c *Client) loadLocked(ctx context.Context, req LoadRequest) error {
 // clearLocked readies the session for the next item (skip, seek restart,
 // retry); kept reports the session was kept. A new one costs a new pairing,
 // which macOS holds behind its accept prompt again unless the user accepted
-// moments before (verified live). An ended item need not go: Play takes
-// the next one. A receiver refusing the removal gets a new session.
+// moments before (verified live). A failed item need not go: the receiver
+// dropped it. A receiver refusing the removal gets a new session.
 func (c *Client) clearLocked(ctx context.Context) (kept bool, err error) {
 	sess := c.liveSession()
 	if sess == nil {
@@ -580,8 +580,9 @@ func (c *Client) clearLocked(ctx context.Context) (kept bool, err error) {
 	case err == nil:
 	case ctx.Err() != nil:
 		return false, err
-	case c.liveSession() == sess && sess.Status().Ended():
-		c.log.Debug("airplay: ended item not removed", "error", err)
+	case c.liveSession() == sess && sess.Status().Failed:
+		// The receiver dropped it; one played to its end stays queued.
+		c.log.Debug("airplay: failed item not removed", "error", err)
 	default:
 		c.log.Info("airplay: could not remove the queued item, reconnecting", "error", err)
 		return false, c.redialLocked(ctx)

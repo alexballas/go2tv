@@ -695,34 +695,91 @@ func TestClearWaitsForRemoval(t *testing.T) {
 	old := removeAckWait
 	removeAckWait = time.Minute
 	t.Cleanup(func() { removeAckWait = old })
-	var sess atomic.Pointer[Session]
-	var first atomic.Value
-	s, _ := testSession(t, Options{}, func(req *message, w net.Conn) {
-		reply(w, req, 200, "")
-		if cmd, err := decodeEvent(req.body); err == nil && cmd["type"] == "removePlayQueueItem" {
-			// macOS: a stop, then the removed item named as left.
-			go func() {
-				sess.Load().handleEvent(map[string]any{"type": "playbackState", "name": "stopped"})
-				sess.Load().handleEvent(map[string]any{"type": "notification", "name": "currentItemChanged",
-					"reason": "ReasonRemoveFromPlayqueue", "itemBefore": map[string]any{"uuid": first.Load()}})
-			}()
-		}
-	})
-	sess.Store(s)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.Play(ctx, "http://h/a.mp4", PlayOptions{}); err != nil {
-		t.Fatalf("Play: %v", err)
+	tt := []struct {
+		name string
+		acks func(removed string) []map[string]any
+	}{
+		{name: "macOS names the removed item as left", acks: func(removed string) []map[string]any {
+			return []map[string]any{
+				{"type": "playbackState", "name": "loading"},
+				{"type": "notification", "name": "currentItemChanged", "reason": "ReasonRemoveFromPlayqueue",
+					"itemBefore": map[string]any{"uuid": removed}},
+			}
+		}},
+		{name: "LG style item removed", acks: func(removed string) []map[string]any {
+			return []map[string]any{{"type": "notification", "name": "itemRemoved", "item": map[string]any{"uuid": removed}}}
+		}},
+		{name: "unnamed stop", acks: func(string) []map[string]any {
+			return []map[string]any{{"type": "playbackState", "name": "stopped"}}
+		}},
 	}
-	first.Store(s.Status().ItemID)
-	if err := s.Clear(ctx); err != nil {
-		t.Fatalf("Clear = %v, want the removal reported", err)
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			var sess atomic.Pointer[Session]
+			s, _ := testSession(t, Options{}, func(req *message, w net.Conn) {
+				reply(w, req, 200, "")
+				if cmd, err := decodeEvent(req.body); err == nil && cmd["type"] == "removePlayQueueItem" {
+					item, _ := cmd["item"].(map[string]any)
+					removed, _ := item["uuid"].(string)
+					go func() {
+						for _, ev := range tc.acks(removed) {
+							sess.Load().handleEvent(ev)
+						}
+					}()
+				}
+			})
+			sess.Store(s)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := s.Play(ctx, "http://h/a.mp4", PlayOptions{}); err != nil {
+				t.Fatalf("Play: %v", err)
+			}
+			if err := s.Clear(ctx); err != nil {
+				t.Fatalf("Clear = %v, want it to return on the removal report", err)
+			}
+		})
 	}
-	if err := s.Play(ctx, "http://h/b.mp4", PlayOptions{}); err != nil {
-		t.Fatalf("Play: %v", err)
+}
+
+// A receiver that names no item lets a replacing item start through
+// playbackInfo replies to requests sent after it was queued.
+func TestInfoReplyNamesReplacingItem(t *testing.T) {
+	oldPoll, oldAck := startPoll, removeAckWait
+	startPoll, removeAckWait = 10*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { startPoll, removeAckWait = oldPoll, oldAck })
+	tt := []struct {
+		state string
+		want  error
+	}{
+		{state: "playing"},
+		{state: "stopped", want: ErrStartTimeout},
 	}
-	if st := s.Status(); st.Ended() {
-		t.Fatalf("removed item's stop ended the next one: %+v", st)
+	for _, tc := range tt {
+		t.Run(tc.state, func(t *testing.T) {
+			var sess atomic.Pointer[Session]
+			s, _ := testSession(t, Options{StartTimeout: 300 * time.Millisecond}, func(req *message, w net.Conn) {
+				reply(w, req, 200, "")
+				if cmd, err := decodeEvent(req.body); err == nil && cmd["type"] == "playbackInfo" {
+					go sess.Load().handleEvent(map[string]any{"kind": "response", "messageID": cmd["messageID"],
+						"info": map[string]any{"playbackState": tc.state, "rate": 1.0}})
+				}
+			})
+			sess.Store(s)
+			ctx := context.Background()
+			if err := s.Play(ctx, "http://h/a.mp4", PlayOptions{}); err != nil {
+				t.Fatalf("Play: %v", err)
+			}
+			s.handleEvent(map[string]any{"type": "playbackState", "name": "playing"})
+			if err := s.Clear(ctx); err != nil {
+				t.Fatalf("Clear: %v", err)
+			}
+			if err := s.Play(ctx, "http://h/b.mp4", PlayOptions{}); err != nil {
+				t.Fatalf("Play: %v", err)
+			}
+			if err := s.WaitStarted(ctx); !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
+				t.Fatalf("WaitStarted = %v, want %v", err, tc.want)
+			}
+		})
 	}
 }
 
@@ -733,6 +790,7 @@ func TestUnnamedEventsAfterClear(t *testing.T) {
 	old := removeAckWait
 	removeAckWait = 10 * time.Millisecond
 	t.Cleanup(func() { removeAckWait = old })
+	var prev string // the removed item
 	stop := map[string]any{"type": "playbackState", "name": "stopped"}
 	playing := map[string]any{"type": "playbackState", "name": "playing"}
 	info := map[string]any{"kind": "response", "info": map[string]any{"playbackState": "playing", "rate": 1.0}}
@@ -748,6 +806,10 @@ func TestUnnamedEventsAfterClear(t *testing.T) {
 	}{
 		{name: "late stop of the removed item", events: func(next string) []map[string]any {
 			return []map[string]any{stop, named(next), playing}
+		}, started: true},
+		{name: "late end of the removed item, macOS uuid map", events: func(next string) []map[string]any {
+			return []map[string]any{named(next), playing,
+				{"type": "notification", "name": "itemPlayedToEnd", "uuid": map[string]any{"uuid": prev}}}
 		}, started: true},
 		{name: "late playing of the removed item is no start", events: func(string) []map[string]any {
 			return []map[string]any{playing, info}
@@ -770,6 +832,7 @@ func TestUnnamedEventsAfterClear(t *testing.T) {
 				t.Fatalf("Play: %v", err)
 			}
 			s.handleEvent(playing)
+			prev = s.Status().ItemID
 			if err := s.Clear(ctx); err != nil {
 				t.Fatalf("Clear: %v", err)
 			}
@@ -783,8 +846,8 @@ func TestUnnamedEventsAfterClear(t *testing.T) {
 			if !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
 				t.Fatalf("WaitStarted = %v, want %v", err, tc.want)
 			}
-			if s.Status().Started != tc.started {
-				t.Fatalf("started = %v, want %v", s.Status().Started, tc.started)
+			if st := s.Status(); st.Started != tc.started || (tc.started && st.Ended()) {
+				t.Fatalf("status = %+v, want started %v and playing", st, tc.started)
 			}
 		})
 	}

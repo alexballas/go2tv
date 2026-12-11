@@ -24,14 +24,14 @@ const testAddr = "192.168.1.20:7000"
 
 // fakeSession stands in for *airplay.Session.
 type fakeSession struct {
-	mu        sync.Mutex
-	st        airplay.Status
-	playErr   error
-	clearErr  error // fails Clear: a receiver refusing to remove an item
+	mu       sync.Mutex
+	st       airplay.Status
+	playErr  error
+	clearErr error // fails Clear: a receiver refusing to remove an item
 	// dropOnClear ends the session after a removal it accepted.
 	dropOnClear bool
 	// waitErrs answer WaitStarted per item before waitErr does.
-	waitErrs []error
+	waitErrs  []error
 	clears    int
 	waitErr   error
 	waitBlock bool
@@ -602,12 +602,15 @@ func TestLoadReplacesItem(t *testing.T) {
 		name        string
 		clearErr    error
 		dropOnClear bool
-		ended       bool // the first item played to its end
+		st          airplay.Status // the first item's, when set
 		wantDials   int
 	}{
 		{name: "on the same session", wantDials: 1},
 		{name: "on a new session when the receiver keeps the item", clearErr: refused, wantDials: 2},
-		{name: "on the same session when the kept item ended", clearErr: refused, ended: true, wantDials: 1},
+		// Receivers drop a failed item themselves, but keep one played to
+		// its end: the next would queue behind it.
+		{name: "on the same session when the kept item failed", clearErr: refused, st: airplay.Status{State: "loading", Failed: true}, wantDials: 1},
+		{name: "on a new session when the kept item played to its end", clearErr: refused, st: airplay.Status{State: "stopped", Reason: "ended", Started: true}, wantDials: 2},
 		{name: "on a new session when the receiver drops it after the removal", dropOnClear: true, wantDials: 2},
 	}
 	for _, tc := range tt {
@@ -620,8 +623,8 @@ func TestLoadReplacesItem(t *testing.T) {
 				return s, nil
 			}}
 			c := loadedClient(t, d)
-			if tc.ended {
-				d.session(0).setStatus(airplay.Status{State: "stopped", Reason: "ended", Started: true})
+			if tc.st != (airplay.Status{}) {
+				d.session(0).setStatus(tc.st)
 			}
 			first := d.session(0)
 			if err := c.Load(context.Background(), LoadRequest{URL: "http://h/b.mp4", SubtitleTrack: -1}); err != nil {
