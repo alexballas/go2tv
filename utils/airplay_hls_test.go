@@ -536,10 +536,10 @@ func TestStartAirPlayHLSHDRWithFFmpeg(t *testing.T) {
 		// brokenHDR makes the HDR encoder fail to start; pipe feeds a
 		// reader FFmpeg cannot seek.
 		brokenHDR, pipe bool
-		needEncoder bool
-		playlist    string
-		codec       string
-		transfer    string
+		needEncoder     bool
+		playlist        string
+		codec           string
+		transfer        string
 	}{
 		{name: "remux keeps HDR", playlist: "stream.m3u8", codec: "hevc", transfer: "smpte2084"},
 		{name: "transcode without HDR encoder tone-maps", in: AirPlayDecisionInput{ForceTranscode: true}, playlist: "master.m3u8", codec: "h264", transfer: "bt709"},
