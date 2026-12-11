@@ -69,16 +69,19 @@ func TestPairTarget(t *testing.T) {
 		name   string
 		target string
 		noTTY  bool
-		// transient: the receiver takes PIN-less sessions (shairport-sync
-		// has no screen; its fixed PIN is not shown).
-		transient bool
-		wantErr   error
-		wantAddr  string
+		// transient: the receiver announces PIN-less sessions (shairport-sync
+		// has no screen; its fixed PIN is not shown); refused: yet it
+		// refuses them, so it needs a PIN after all.
+		transient, refused bool
+		wantErr            error
+		wantAddr           string
 	}{
 		{name: "http target rejected", target: "http://192.0.2.1:7000", wantErr: devices.ErrAirPlayTarget},
 		{name: "no terminal for the PIN", target: "airplay://192.0.2.1:7000", noTTY: true, wantErr: ErrNoTTY},
 		{name: "pairs and saves", target: "airplay://192.0.2.1:7000", wantAddr: "http://192.0.2.1:7000"},
 		{name: "PIN-less receiver needs no pairing", target: "airplay://192.0.2.1:7000", noTTY: true, transient: true},
+		{name: "announced PIN-less but refused: PIN pairing", target: "airplay://192.0.2.1:7000", transient: true, refused: true,
+			wantAddr: "http://192.0.2.1:7000"},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,13 +109,21 @@ func TestPairTarget(t *testing.T) {
 					}
 					return info, true
 				},
+				newClient: func(cfg airplaycast.Config) *airplaycast.Client {
+					rcv := &fakeReceiver{}
+					if tc.refused {
+						rcv.password = "secret" // takes no PIN-less session
+					}
+					cfg.Dial = rcv.dial
+					return airplaycast.New(cfg)
+				},
 			}
 			var out bytes.Buffer
 			err := pairTarget(context.Background(), tc.target, nil, &out, d)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("Pair error = %v, want %v", err, tc.wantErr)
 			}
-			if tc.wantErr != nil || tc.transient {
+			if tc.wantErr != nil || (tc.transient && !tc.refused) {
 				if paired {
 					t.Fatal("Pair contacted the receiver despite the error")
 				}

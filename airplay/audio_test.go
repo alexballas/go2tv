@@ -790,9 +790,10 @@ func TestRefusedSetupNeedsPTP(t *testing.T) {
 	unreachable := errors.New("dial: refused")
 	tt := []struct {
 		name string
-		// sessionModel is what the session read from /info before the refusal.
-		sessionModel string
-		model        string
+		// knownModel is what the session read from /info before the
+		// refusal, or discovery announced (Options.Model).
+		knownModel string
+		model      string
 		// probeErrs answer the /info lookups in turn; later ones succeed.
 		probeErrs []error
 		wantPTP   bool
@@ -804,8 +805,8 @@ func TestRefusedSetupNeedsPTP(t *testing.T) {
 		// ~1 in 50 casts to a PTP-only Pi: its /info missed one lookup.
 		{name: "speaker misses a lookup", model: "ShairportSync", probeErrs: []error{unreachable}, wantPTP: true},
 		{name: "receiver unreachable", probeErrs: []error{unreachable, unreachable, unreachable}},
-		{name: "model read by the session", sessionModel: "ShairportSync", probeErrs: []error{unreachable}, wantPTP: true},
-		{name: "Apple model read by the session", sessionModel: "AudioAccessory5,1", model: "ShairportSync"},
+		{name: "model already known", knownModel: "ShairportSync", probeErrs: []error{unreachable}, wantPTP: true},
+		{name: "Apple model already known", knownModel: "AudioAccessory5,1", model: "ShairportSync"},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -820,7 +821,7 @@ func TestRefusedSetupNeedsPTP(t *testing.T) {
 				}
 				return tc.model, nil
 			}
-			err := ntpRefusal(t.Context(), "192.0.2.1:7000", tc.sessionModel, refused)
+			err := ntpRefusal(t.Context(), "192.0.2.1:7000", tc.knownModel, refused)
 			if errors.Is(err, ErrNeedsPTP) != tc.wantPTP || errors.Is(err, ErrNotAccepted) == tc.wantPTP {
 				t.Fatalf("err = %v, want needs-PTP %v", err, tc.wantPTP)
 			}

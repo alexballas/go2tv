@@ -242,15 +242,17 @@ func loadedClient(t *testing.T, d *fakeDialer) *Client {
 func TestConnectResolvesAuth(t *testing.T) {
 	busy := fmt.Errorf("/pair-setup: code 0x6: %w: %w", airplay.ErrPairingBusy, airplay.ErrPairingRejected)
 	tt := []struct {
-		name       string
-		cfg        Config
-		stored     []airplaycreds.Record
-		probe      ProbeFunc
-		dialErr    error
-		wantAuth   string // "creds", "transient" or "" (no successful dial)
-		wantErr    error
-		wantDials  int
-		wantForgot bool
+		name    string
+		cfg     Config
+		stored  []airplaycreds.Record
+		probe   ProbeFunc
+		dialErr error
+		// dialErrOnce fails only the first dial with dialErr.
+		dialErrOnce bool
+		wantAuth    string // "creds", "transient" or "" (no successful dial); of the last dial
+		wantErr     error
+		wantDials   int
+		wantForgot  bool
 	}{
 		{
 			name:     "stored credentials by pairing id",
@@ -292,6 +294,15 @@ func TestConnectResolvesAuth(t *testing.T) {
 			stored:  []airplaycreds.Record{testRecord("PSI", "", "")},
 			dialErr: fmt.Errorf("Dial: %w", airplay.ErrReceiverIdentity),
 			wantErr: ErrPairingRequired, wantDials: 1, wantForgot: true,
+		},
+		{
+			// shairport-sync reset: its pairing no longer verifies, but it
+			// takes PIN-less sessions, so the cast needs no PIN dialog.
+			name:    "stale pairing of a PIN-less receiver is forgotten, then PIN-less",
+			cfg:     Config{PairingID: "PSI", Mode: airplay.PairingTransient},
+			stored:  []airplaycreds.Record{testRecord("PSI", "", "")},
+			dialErr: fmt.Errorf("Dial: %w", airplay.ErrReceiverIdentity), dialErrOnce: true,
+			wantAuth: "transient", wantDials: 2, wantForgot: true,
 		},
 		{
 			name:    "address-only match is kept on identity mismatch",
@@ -378,8 +389,8 @@ func TestConnectResolvesAuth(t *testing.T) {
 					t.Fatalf("Save: %v", err)
 				}
 			}
-			d := &fakeDialer{next: func(int) (*fakeSession, error) {
-				if tc.dialErr != nil {
+			d := &fakeDialer{next: func(n int) (*fakeSession, error) {
+				if tc.dialErr != nil && (n == 0 || !tc.dialErrOnce) {
 					return nil, tc.dialErr
 				}
 				return newFakeSession(), nil
@@ -407,7 +418,7 @@ func TestConnectResolvesAuth(t *testing.T) {
 				t.Fatalf("dials = %d, want %d", got, tc.wantDials)
 			}
 			if tc.wantAuth != "" {
-				a := d.auths[0]
+				a := d.auths[len(d.auths)-1]
 				got := "transient"
 				switch {
 				case a.Creds != nil:

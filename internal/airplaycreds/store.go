@@ -153,7 +153,8 @@ func (r Record) pairsAsDevice() bool {
 // match whose stronger id contradicts k belongs to another receiver (reused
 // addr, reset identity) and is skipped; among matches the newest wins. A
 // record that pairs as its deviceid matches that deviceid whatever psi k
-// has, but never by addr alone against a psi.
+// has only at its addr: one host may run several receivers sharing the MAC
+// (shairport-sync and UxPlay on a Pi, a Mac and shairport-sync).
 func lookup(recs []Record, k Key) (Record, bool) {
 	match := func(pred func(Record) bool) (Record, bool) {
 		var best Record
@@ -175,7 +176,10 @@ func lookup(recs []Record, k Key) (Record, bool) {
 	}
 	if k.DeviceID != "" {
 		if r, ok := match(func(r Record) bool {
-			return sameID(r.DeviceID, k.DeviceID) && (r.pairsAsDevice() || !differs(r.ReceiverID, k.ReceiverID))
+			if !sameID(r.DeviceID, k.DeviceID) {
+				return false
+			}
+			return !differs(r.ReceiverID, k.ReceiverID) || (r.pairsAsDevice() && k.Addr != "" && r.Addr == k.Addr)
 		}); ok {
 			return r, true
 		}

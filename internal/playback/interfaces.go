@@ -22,6 +22,10 @@ type Device struct {
 	// process (an AirPlayPairing* value), for a process that runs no
 	// discovery of its own; empty when unknown.
 	PairingMode string
+	// DeviceID and Model are the AirPlay TXT deviceid and model announced
+	// by the discovering process, for one that runs no discovery; empty
+	// when unknown.
+	DeviceID, Model string
 }
 
 // AirPlay pairing modes carried in Device.PairingMode, spelled like

@@ -365,12 +365,12 @@ func baseCapabilities(d playback.Device) []string {
 }
 
 // airplayMode returns what discovery announced for d and its pairing mode.
-// A GUI-managed child runs no discovery; the parent sends the mode.
+// A GUI-managed child runs no discovery; the parent sends what it saw.
 func (h *Handler) airplayMode(d playback.Device) (airplay.ReceiverInfo, airplay.PairingMode) {
 	if info, ok := h.airplayReceiver(d); ok {
 		return info, info.PairingMode()
 	}
-	return airplay.ReceiverInfo{}, airplay.ParsePairingMode(d.PairingMode)
+	return airplay.ReceiverInfo{DeviceID: d.DeviceID, Model: d.Model}, airplay.ParsePairingMode(d.PairingMode)
 }
 
 // airplayNeedsPairing reports an AirPlay device that has no stored pairing or
@@ -392,7 +392,7 @@ func (h *Handler) airplayNeedsPairing(d playback.Device) bool {
 		keys = append(keys, airplaycreds.Key{DeviceID: pairingID})
 	}
 	if info.DeviceID != "" {
-		keys = append(keys, airplaycreds.Key{ReceiverID: pairingID, DeviceID: info.DeviceID})
+		keys = append(keys, airplaycreds.Key{ReceiverID: pairingID, DeviceID: info.DeviceID, Addr: endpointHost(d.Endpoint)})
 	}
 	for _, key := range keys {
 		if _, ok, err := store.Lookup(key); err == nil && ok {

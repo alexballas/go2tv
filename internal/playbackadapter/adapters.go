@@ -1061,8 +1061,8 @@ func airplayReceiver(device playback.Device) (airplay.ReceiverInfo, airplay.Pair
 	if info, ok := devices.AirPlayReceiverFor(device.PairingID, device.Endpoint); ok {
 		return info, info.PairingMode()
 	}
-	// A GUI-managed child runs no discovery; the parent sends the mode.
-	return airplay.ReceiverInfo{}, airplay.ParsePairingMode(device.PairingMode)
+	// A GUI-managed child runs no discovery; the parent sends what it saw.
+	return airplay.ReceiverInfo{DeviceID: device.DeviceID, Model: device.Model}, airplay.ParsePairingMode(device.PairingMode)
 }
 
 func RunMonitor(ctx context.Context, cfg playback.MonitorConfig, device playback.Device, transport playback.Transport) {

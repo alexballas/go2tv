@@ -217,6 +217,7 @@ func (c *Client) options() airplay.Options {
 		OnAcceptPrompt: c.cfg.OnAcceptPrompt,
 		AcceptTimeout:  c.cfg.AcceptTimeout,
 		StartTimeout:   c.cfg.StartTimeout,
+		Model:          c.cfg.Model,
 		Logger:         c.log,
 	}
 }
@@ -271,8 +272,9 @@ func (c *Client) resolveAuth(ctx context.Context) (airplay.Auth, string, error) 
 		keys = append(keys, airplaycreds.Key{DeviceID: c.cfg.PairingID})
 	}
 	if c.cfg.DeviceID != "" {
-		// With the pairing id, so a reset identity's record is not used.
-		keys = append(keys, airplaycreds.Key{ReceiverID: c.cfg.PairingID, DeviceID: c.cfg.DeviceID})
+		// With the pairing id, so a reset identity's record is not used, and
+		// the addr, so another receiver sharing the host's MAC is not.
+		keys = append(keys, airplaycreds.Key{ReceiverID: c.cfg.PairingID, DeviceID: c.cfg.DeviceID, Addr: c.addr})
 	}
 	rec, key, ok, err := c.lookup(keys...)
 	if err != nil {
@@ -372,7 +374,15 @@ func (c *Client) dialLocked(ctx context.Context) error {
 		"stored_credentials", auth.Creds != nil, "transient", auth.Transient, "speaker", c.cfg.AudioOnly)
 	sess, err := c.dialSession(ctx, auth)
 	if err != nil {
-		return c.dialError(auth, err)
+		err = c.dialError(auth, err)
+		if auth.Creds != nil && c.mode == airplay.PairingTransient && ctx.Err() == nil &&
+			(errors.Is(err, airplay.ErrCredentialsRevoked) || errors.Is(err, airplay.ErrReceiverIdentity)) {
+			// The stale pairing is forgotten; a PIN-less receiver needs none.
+			c.log.Info("airplay: stored pairing rejected, connecting PIN-less", "addr", c.addr, "error", err)
+			c.auth, c.recordID = &airplay.Auth{Transient: true}, ""
+			return c.dialLocked(ctx)
+		}
+		return err
 	}
 	c.stateMu.Lock()
 	if c.forced.Load() {

@@ -232,10 +232,9 @@ func audioOnlyModel(model string) bool {
 // appleModels prefix the model names Apple receivers announce.
 var appleModels = []string{"AppleTV", "AudioAccessory", "HomeAccessory", "AirPort", "Mac", "iMac", "iPad", "iPhone"}
 
-// AppleModel reports an Apple receiver by its TXT or /info model. Only Apple
-// receivers hold a session SETUP behind an accept prompt; others refuse one
-// they cannot serve.
-func AppleModel(model string) bool {
+// appleModel reports an Apple receiver. Only Apple receivers hold a session
+// SETUP behind an accept prompt; others refuse one they cannot serve.
+func appleModel(model string) bool {
 	return slices.ContainsFunc(appleModels, func(p string) bool { return strings.HasPrefix(model, p) })
 }
 

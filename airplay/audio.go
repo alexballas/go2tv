@@ -1,6 +1,7 @@
 package airplay
 
 import (
+	"cmp"
 	"context"
 	"crypto/cipher"
 	"errors"
@@ -179,7 +180,7 @@ func DialAudio(ctx context.Context, addr string, auth Auth, opts Options) (*Audi
 			a.ctrl.Close()
 		}
 		if errors.Is(err, ErrNotAccepted) && !opts.PTP {
-			err = ntpRefusal(ctx, addr, a.s.Info().Model, err)
+			err = ntpRefusal(ctx, addr, cmp.Or(a.s.Info().Model, opts.Model), err)
 		}
 		return nil, fmt.Errorf("DialAudio: %w", err)
 	}
@@ -191,7 +192,7 @@ func DialAudio(ctx context.Context, addr string, auth Auth, opts Options) (*Audi
 // (ErrNeedsPTP). Apple speakers always use NTP; WaitStarted reports one
 // that stays silent.
 func (a *AudioSession) awaitNTP(ctx context.Context) error {
-	if AppleModel(a.s.Info().Model) {
+	if appleModel(cmp.Or(a.s.Info().Model, a.s.opts.Model)) {
 		return nil
 	}
 	t := time.NewTimer(a.timingWait)
@@ -220,12 +221,13 @@ var ntpRefusalProbeRetry = 500 * time.Millisecond
 // ntpRefusal turns a refused SETUP from a non-Apple speaker into ErrNeedsPTP:
 // PTP-only speakers (shairport-sync, Sonos) refuse NTP with 400, which Apple
 // receivers only send when the user declines the accept prompt. model is
-// what the session read from /info, else /info is looked up.
+// what the session read from /info or discovery announced, else /info is
+// looked up.
 func ntpRefusal(ctx context.Context, addr, model string, err error) error {
 	if model == "" {
 		model = refusalModel(ctx, addr)
 	}
-	if model == "" || AppleModel(model) {
+	if model == "" || appleModel(model) {
 		return err
 	}
 	return fmt.Errorf("%w: %v", ErrNeedsPTP, err)

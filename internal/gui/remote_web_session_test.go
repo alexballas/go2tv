@@ -619,11 +619,16 @@ func TestWireDevicesCarriesAirPlayIdentity(t *testing.T) {
 		want     bool
 		wantID   string
 		wantMode string
+		// wantDeviceID and wantModel reach the child for pairing lookups
+		// and the PTP decision.
+		wantDeviceID, wantModel string
 	}{
 		{name: "airplay keeps pairing id", in: devices.Device{ID: "AA:BB:CC:DD:EE:FF", Name: "Mac", Addr: "http://192.168.1.40:7000", Type: devices.DeviceTypeAirPlay}, want: true, wantID: "AA:BB:CC:DD:EE:FF"},
 		// The child has no mDNS: without the mode it badges every unpaired
 		// receiver as needing a PIN.
 		{name: "airplay carries announced pairing mode", in: devices.Device{ID: "AA:BB:CC:DD:EE:FF", Name: "TV", Addr: "http://192.168.1.41:7000", Type: devices.DeviceTypeAirPlay}, info: &airplay.ReceiverInfo{Features: airplay.Features{1 << airplay.FeatureSystemPairing}}, want: true, wantID: "AA:BB:CC:DD:EE:FF", wantMode: managedsession.PairingModeTransient},
+		{name: "airplay carries announced deviceid and model", in: devices.Device{ID: "PSI-1", Name: "Pi", Addr: "http://192.168.1.42:7000", Type: devices.DeviceTypeAirPlay}, info: &airplay.ReceiverInfo{DeviceID: "B8:27:EB:52:99:F0", Model: "ShairportSync"}, want: true, wantID: "PSI-1", wantMode: managedsession.PairingModePIN, wantDeviceID: "B8:27:EB:52:99:F0", wantModel: "ShairportSync"},
+		{name: "airplay bad model keeps device", in: devices.Device{ID: "PSI-1", Name: "Pi", Addr: "http://192.168.1.42:7000", Type: devices.DeviceTypeAirPlay}, info: &airplay.ReceiverInfo{Model: "bad\x00model"}, want: true},
 		{name: "airplay bad id keeps device", in: devices.Device{ID: "bad id", Name: "Mac", Addr: "http://192.168.1.40:7000", Type: devices.DeviceTypeAirPlay}, want: true},
 		{name: "airplay bad endpoint dropped", in: devices.Device{ID: "AA:BB", Name: "Mac", Addr: "192.168.1.40:7000", Type: devices.DeviceTypeAirPlay}},
 		{name: "chromecast id not sent", in: devices.Device{ID: "cc-uuid", Name: "Cast", Addr: "http://192.168.1.30:8009", Type: devices.DeviceTypeChromecast}, want: true},
@@ -647,8 +652,10 @@ func TestWireDevicesCarriesAirPlayIdentity(t *testing.T) {
 				t.Fatalf("wire = %+v, want 1 device", wire)
 			}
 			got := wire[0]
-			if got.Protocol != tc.in.Type || got.Endpoint != tc.in.Addr || got.PairingID != tc.wantID || got.PairingMode != tc.wantMode {
-				t.Fatalf("wire = %+v, want protocol %q endpoint %q pairing id %q mode %q", got, tc.in.Type, tc.in.Addr, tc.wantID, tc.wantMode)
+			if got.Protocol != tc.in.Type || got.Endpoint != tc.in.Addr || got.PairingID != tc.wantID || got.PairingMode != tc.wantMode ||
+				got.DeviceID != tc.wantDeviceID || got.Model != tc.wantModel {
+				t.Fatalf("wire = %+v, want protocol %q endpoint %q pairing id %q mode %q deviceid %q model %q",
+					got, tc.in.Type, tc.in.Addr, tc.wantID, tc.wantMode, tc.wantDeviceID, tc.wantModel)
 			}
 			if err := managedsession.ValidateDevices(wire); err != nil {
 				t.Fatalf("ValidateDevices: %v", err)

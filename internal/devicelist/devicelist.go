@@ -94,8 +94,9 @@ func airPlayPairing(store airplaycreds.Store, d devices.Device) (paired, needsPa
 	if info.DeviceID != "" {
 		// With the pairing id, so a record of an older pairing identity
 		// (receiver reset, same MAC) is not taken for a valid pairing:
-		// the cast would reject it too.
-		keys = append(keys, airplaycreds.Key{ReceiverID: id, DeviceID: info.DeviceID})
+		// the cast would reject it too. The addr keeps receivers sharing
+		// one host's MAC apart.
+		keys = append(keys, airplaycreds.Key{ReceiverID: id, DeviceID: info.DeviceID, Addr: hostPort(d.Addr)})
 	}
 	if store != nil {
 		for _, k := range keys {
