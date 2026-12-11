@@ -304,12 +304,15 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		if s.keepsDeviceSelection(data[id]) {
 			return
 		}
+		currentState := s.getScreenState()
+		if airplaySelectionResetsMute(s.selectedDevice, data[id], currentState) {
+			airplayShowMuted(s, false)
+		}
 		s.selectedDevice = data[id]
 		s.selectedDeviceType = data[id].deviceType
 
 		// Reset device state when switching, but preserve active Chromecast session
 		// so user can still control it while browsing other devices
-		currentState := s.getScreenState()
 		isActivePlayback := currentState == "Playing" || currentState == "Paused"
 		if !isActivePlayback && s.shouldCloseChromecastClientOnSelectionChange() {
 			s.chromecastClient.Log().Debug("closing idle Chromecast after device selection", "Method", "DeviceSelection")

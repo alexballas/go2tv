@@ -2547,6 +2547,10 @@ func (s *actorState) monitor(event playback.MonitorEvent) {
 			s.position, s.duration, changed = event.Position, event.Duration, true
 		}
 	}
+	if event.VolumeKnown && (s.volume != event.Volume || s.muted != event.Muted) {
+		// Renderer-side changes, e.g. an AirPlay receiver left muted.
+		s.volume, s.muted, changed = event.Volume, event.Muted, true
+	}
 	if event.State != "" {
 		previousState := s.state
 		s.state = event.State

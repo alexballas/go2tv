@@ -452,6 +452,9 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		// to pause/resume the active session even when browsing other devices.
 		currentState := s.getScreenState()
 		isActivePlayback := currentState == "Playing" || currentState == "Paused"
+		if airplaySelectionResetsMute(s.selectedDevice, data[id], currentState) {
+			airplayShowMuted(s, false)
+		}
 		if s.selectedDevice.addr != "" && s.selectedDevice.addr != data[id].addr && !isActivePlayback {
 			// Clear DLNA-specific state only
 			s.controlURL = ""

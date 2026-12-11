@@ -71,11 +71,14 @@ type Status struct {
 	// SeekableEnd is the end of the seekable range in seconds; 0 when the
 	// item cannot be seeked.
 	SeekableEnd float64
-	// Volume is the last level (0..100) set through this client; valid only
-	// when VolumeKnown.
+	// Volume is the level (0..100) set through this client or read from the
+	// receiver; valid only when VolumeKnown. While Muted it is the level
+	// unmute restores.
 	Volume      int
 	VolumeKnown bool
-	Muted       bool
+	// Muted is set when the receiver sits at its lowest level, muted by this
+	// client or left so by an earlier session.
+	Muted bool
 }
 
 // playerState maps a receiver status. Some receivers report a paused item as

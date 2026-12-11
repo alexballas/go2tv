@@ -1013,6 +1013,20 @@ func TestAirPlayVolumeUnsupported(t *testing.T) {
 	}
 }
 
+// A receiver an earlier session left muted (lowest level) reports Muted, so
+// the Web UI shows it.
+func TestAirPlayStatusReportsReceiverMute(t *testing.T) {
+	sess := newAPSession() // Volume reads 0: muted
+	ap := openTestAirPlay(t, sess)
+	if err := ap.Load(t.Context(), playback.LoadRequest{MediaURL: "http://h/song.mp3", MediaType: "audio/mpeg"}); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	st, err := ap.Status(t.Context())
+	if err != nil || !st.VolumeKnown || !st.Muted {
+		t.Fatalf("status = %+v, %v; want known and muted", st, err)
+	}
+}
+
 type apClock struct{ tick chan time.Time }
 
 func (c apClock) NewTicker(time.Duration) playback.Ticker { return apTicker(c) }

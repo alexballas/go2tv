@@ -548,6 +548,8 @@ func (c *Client) playLocked(ctx context.Context, req LoadRequest, mt airplay.Med
 }
 
 // applyVolume re-applies the level set through this client to a new item.
+// Without one it reads the receiver's level: receivers keep it across
+// sessions, so one left muted (by go2tv or another sender) starts muted.
 func (c *Client) applyVolume(ctx context.Context, sess Session) {
 	c.stateMu.Lock()
 	set, no, level := c.volumeSet, c.volumeNo, c.volume
@@ -555,12 +557,38 @@ func (c *Client) applyVolume(ctx context.Context, sess Session) {
 		level = 0
 	}
 	c.stateMu.Unlock()
-	if !set || no {
+	switch {
+	case no:
+		return
+	case !set:
+		v, err := sess.Volume(ctx)
+		if err != nil {
+			c.log.Debug("airplay: read volume", "error", err)
+			return
+		}
+		c.stateMu.Lock()
+		c.noteReceiverVolume(v)
+		c.stateMu.Unlock()
 		return
 	}
 	if err := c.sendVolume(ctx, sess, level); err != nil {
 		c.log.Debug("airplay: re-apply volume", "error", err)
 	}
+}
+
+// noteReceiverVolume records a level read from the receiver. Receivers have
+// no mute flag: the lowest level counts as muted, keeping the remembered
+// level (else defaultUnmuteLevel) for unmute. The caller holds stateMu.
+func (c *Client) noteReceiverVolume(pct float64) {
+	level := int(pct + 0.5)
+	if level > 0 {
+		c.volume, c.volumeKnown, c.muted = level, true, false
+		return
+	}
+	if !c.volumeKnown || c.volume <= 0 {
+		c.volume = defaultUnmuteLevel
+	}
+	c.volumeKnown, c.muted = true, true
 }
 
 // control runs fn on the live session under mu.
@@ -668,8 +696,11 @@ func (c *Client) SetVolume(ctx context.Context, pct int) error {
 	})
 }
 
-// SetMuted mutes or restores the remembered level. Receivers have no mute
-// flag: mute is the lowest level (silence).
+// SetMuted mutes or restores the remembered level; unmute picks
+// defaultUnmuteLevel when that level is unknown or silent. Receivers have no
+// mute flag: mute is the lowest level (silence), which the receiver keeps
+// after the session ends, like a muted TV. The next session reads it back
+// (applyVolume) and reports Muted.
 func (c *Client) SetMuted(ctx context.Context, muted bool) error {
 	if c.volumeUnsupported() {
 		return fmt.Errorf("SetMuted: %w", ErrVolumeUnsupported)
@@ -677,7 +708,7 @@ func (c *Client) SetMuted(ctx context.Context, muted bool) error {
 	return c.control(ctx, "SetMuted", func(ctx context.Context, sess Session) error {
 		c.stateMu.Lock()
 		level := c.volume
-		if !c.volumeKnown {
+		if !c.volumeKnown || level <= 0 {
 			level = defaultUnmuteLevel
 		}
 		c.stateMu.Unlock()
@@ -696,7 +727,8 @@ func (c *Client) SetMuted(ctx context.Context, muted bool) error {
 }
 
 // Volume returns the level, 0..100: the one set through this client, else
-// the receiver's (not every receiver answers).
+// the receiver's (not every receiver answers). While muted it is the level
+// unmute restores.
 func (c *Client) Volume(ctx context.Context) (int, error) {
 	c.stateMu.Lock()
 	level, known := c.volume, c.volumeKnown
@@ -709,9 +741,9 @@ func (c *Client) Volume(ctx context.Context) (int, error) {
 		if err != nil {
 			return err
 		}
-		level = int(v + 0.5)
 		c.stateMu.Lock()
-		c.volume, c.volumeKnown = level, true
+		c.noteReceiverVolume(v)
+		level = c.volume
 		c.stateMu.Unlock()
 		return nil
 	})

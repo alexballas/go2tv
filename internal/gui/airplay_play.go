@@ -458,6 +458,7 @@ func airplayFailItem(ctx context.Context, screen *FyneScreen, actionID uint64, e
 	if client := screen.reusableAirPlayClientForDevice(screen.getActiveDevice()); client != nil {
 		_ = client.Stop()
 	}
+	airplayShowMuted(screen, false)
 	startAfreshPlayButton(screen)
 }
 
@@ -670,7 +671,7 @@ func airplaySetVolume(screen *FyneScreen, pct int) error {
 		return fmt.Errorf("airplaySetVolume: %w", err)
 	}
 	// SetVolume also unmutes: receivers have no mute flag.
-	airplayShowUnmuted(screen)
+	airplayShowMuted(screen, false)
 	return nil
 }
 
@@ -796,6 +797,9 @@ func airplayDetachFunc(screen *FyneScreen, client *airplaycast.Client, end func(
 	media := screen.swapAirPlayMedia(nil, false)
 	srv := airplayTakeServer(screen)
 	airplayClearProgress(screen)
+	// Without a session the button controls nothing; the next session's
+	// status shows a receiver still muted.
+	airplayShowMuted(screen, false)
 	screen.ffmpegSeek = 0
 	screen.mediaDuration = 0
 	fyne.Do(func() {
