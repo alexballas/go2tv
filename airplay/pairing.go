@@ -93,17 +93,24 @@ func ParseCredentials(s string) (Credentials, error) {
 	return Credentials{ReceiverKey: raw[0], Seed: raw[1], ReceiverID: raw[2], ClientID: raw[3]}, nil
 }
 
-func pairHeaders(hkp string) []header {
-	return []header{
+// pairHeaders names the sender in X-Apple-Client-Name ("" sends none), as
+// owntone and pair_ap do (shairport-sync reads it from AirPlay 2 POSTs):
+// /pair-pin-start raises macOS's accept prompt before SETUP sends a name.
+func pairHeaders(hkp, name string) []header {
+	hdrs := []header{
 		{"User-Agent", "AirPlay/320.20"},
 		{"Connection", "keep-alive"},
 		{"X-Apple-HKP", hkp},
 		{"Content-Type", contentOctet},
 	}
+	if name != "" {
+		hdrs = append(hdrs, header{"X-Apple-Client-Name", name})
+	}
+	return hdrs
 }
 
-func postTLV(ctx context.Context, c *rtspConn, hkp, path string, items ...tlvItem) (map[byte][]byte, error) {
-	req := request{method: "POST", uri: path, proto: protoHTTP, headers: pairHeaders(hkp), body: encodeTLV8(items...)}
+func postTLV(ctx context.Context, c *rtspConn, hkp, name, path string, items ...tlvItem) (map[byte][]byte, error) {
+	req := request{method: "POST", uri: path, proto: protoHTTP, headers: pairHeaders(hkp, name), body: encodeTLV8(items...)}
 	resp, err := c.do(ctx, req)
 	if err != nil {
 		return nil, err
@@ -149,13 +156,13 @@ func tlvFailure(path string, raw []byte) error {
 // pinStart sends /pair-pin-start, which macOS holds behind its accept prompt
 // (~15s unanswered, then 400). Bounded only by ctx, or pairPromptTimeout
 // when ctx has no deadline.
-func pinStart(ctx context.Context, c *rtspConn, hkp string) error {
+func pinStart(ctx context.Context, c *rtspConn, hkp, name string) error {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, pairPromptTimeout)
 		defer cancel()
 	}
-	req := request{method: "POST", uri: "/pair-pin-start", proto: protoHTTP, headers: pairHeaders(hkp)}
+	req := request{method: "POST", uri: "/pair-pin-start", proto: protoHTTP, headers: pairHeaders(hkp, name)}
 	resp, err := c.do(ctx, req)
 	if err != nil {
 		return err
@@ -181,18 +188,19 @@ type Pairing struct {
 
 // StartPairing asks the receiver to show a PIN. macOS receivers first ask the
 // user to accept the sender and hold the request meanwhile, so callers should
-// show "accept on the receiver" while it runs.
-func StartPairing(ctx context.Context, addr string) (*Pairing, error) {
+// show "accept on the receiver" while it runs. name is how the receiver lists
+// this sender, in that prompt too; "" sends none.
+func StartPairing(ctx context.Context, addr, name string) (*Pairing, error) {
 	nc, err := dialReceiver(ctx, addr)
 	if err != nil {
 		return nil, fmt.Errorf("StartPairing: %w", err)
 	}
 	c := newRTSPConn(nc)
-	if err := pinStart(ctx, c, hkpPIN); err != nil {
+	if err := pinStart(ctx, c, hkpPIN, name); err != nil {
 		c.Close()
 		return nil, fmt.Errorf("StartPairing: %w", err)
 	}
-	tlv, err := postTLV(ctx, c, hkpPIN, "/pair-setup", tlvItem{tlvMethod, []byte{0}}, tlvItem{tlvSeqNo, []byte{1}})
+	tlv, err := postTLV(ctx, c, hkpPIN, name, "/pair-setup", tlvItem{tlvMethod, []byte{0}}, tlvItem{tlvSeqNo, []byte{1}})
 	if err != nil {
 		c.Close()
 		return nil, fmt.Errorf("StartPairing: %w", err)
@@ -202,7 +210,7 @@ func StartPairing(ctx context.Context, addr string) (*Pairing, error) {
 		c.Close()
 		return nil, fmt.Errorf("StartPairing: no salt or public key: %w", ErrPairingProtocol)
 	}
-	return &Pairing{Name: DefaultPairingName, conn: c, salt: salt, pubB: pubB}, nil
+	return &Pairing{Name: name, conn: c, salt: salt, pubB: pubB}, nil
 }
 
 // Finish completes pair-setup with the PIN shown on the receiver.
@@ -220,7 +228,7 @@ func (p *Pairing) Finish(ctx context.Context, pin string) (Credentials, error) {
 	if err != nil {
 		return Credentials{}, fmt.Errorf("Finish: %w", err)
 	}
-	tlv, err := postTLV(ctx, p.conn, hkpPIN, "/pair-setup",
+	tlv, err := postTLV(ctx, p.conn, hkpPIN, p.Name, "/pair-setup",
 		tlvItem{tlvSeqNo, []byte{3}}, tlvItem{tlvPublicKey, srp.A.Bytes()}, tlvItem{tlvProof, srp.M1})
 	if err != nil {
 		return Credentials{}, fmt.Errorf("Finish: %w", err)
@@ -248,7 +256,7 @@ func (p *Pairing) Finish(ctx context.Context, pin string) (Credentials, error) {
 	if err != nil {
 		return Credentials{}, fmt.Errorf("Finish: %w", err)
 	}
-	tlv, err = postTLV(ctx, p.conn, hkpPIN, "/pair-setup", tlvItem{tlvSeqNo, []byte{5}}, tlvItem{tlvEncryptedData, sealed})
+	tlv, err = postTLV(ctx, p.conn, hkpPIN, p.Name, "/pair-setup", tlvItem{tlvSeqNo, []byte{5}}, tlvItem{tlvEncryptedData, sealed})
 	if err != nil {
 		return Credentials{}, fmt.Errorf("Finish: %w", err)
 	}
@@ -283,7 +291,7 @@ func pairVerify(ctx context.Context, c *rtspConn, cr Credentials) ([]byte, error
 		return nil, fmt.Errorf("pairVerify: %w", err)
 	}
 	ourPub := eph.PublicKey().Bytes()
-	tlv, err := postTLV(ctx, c, hkpPIN, "/pair-verify", tlvItem{tlvSeqNo, []byte{1}}, tlvItem{tlvPublicKey, ourPub})
+	tlv, err := postTLV(ctx, c, hkpPIN, DefaultPairingName, "/pair-verify", tlvItem{tlvSeqNo, []byte{1}}, tlvItem{tlvPublicKey, ourPub})
 	if err != nil {
 		return nil, fmt.Errorf("pairVerify: %w", err)
 	}
@@ -318,7 +326,7 @@ func pairVerify(ctx context.Context, c *rtspConn, cr Credentials) ([]byte, error
 	if err != nil {
 		return nil, fmt.Errorf("pairVerify: %w", err)
 	}
-	if _, err := postTLV(ctx, c, hkpPIN, "/pair-verify", tlvItem{tlvSeqNo, []byte{3}}, tlvItem{tlvEncryptedData, sealed}); err != nil {
+	if _, err := postTLV(ctx, c, hkpPIN, DefaultPairingName, "/pair-verify", tlvItem{tlvSeqNo, []byte{3}}, tlvItem{tlvEncryptedData, sealed}); err != nil {
 		return nil, fmt.Errorf("pairVerify: %w", err)
 	}
 	return shared, nil
@@ -328,10 +336,11 @@ func pairVerify(ctx context.Context, c *rtspConn, cr Credentials) ([]byte, error
 // session and returns the SRP session key, used in place of the pair-verify
 // secret to derive the channel keys.
 func pairTransient(ctx context.Context, c *rtspConn, password string) ([]byte, error) {
-	if err := pinStart(ctx, c, hkpTransient); err != nil {
+	// session.go passes no name, so Options.Name is not sent here.
+	if err := pinStart(ctx, c, hkpTransient, DefaultPairingName); err != nil {
 		return nil, fmt.Errorf("pairTransient: %w", err)
 	}
-	tlv, err := postTLV(ctx, c, hkpTransient, "/pair-setup",
+	tlv, err := postTLV(ctx, c, hkpTransient, DefaultPairingName, "/pair-setup",
 		tlvItem{tlvMethod, []byte{0}}, tlvItem{tlvSeqNo, []byte{1}}, tlvItem{tlvFlags, []byte{tlvFlagTransient}})
 	if err != nil {
 		return nil, fmt.Errorf("pairTransient: %w", err)
@@ -352,7 +361,7 @@ func pairTransient(ctx context.Context, c *rtspConn, password string) ([]byte, e
 	if err != nil {
 		return nil, fmt.Errorf("pairTransient: %w", err)
 	}
-	tlv, err = postTLV(ctx, c, hkpTransient, "/pair-setup",
+	tlv, err = postTLV(ctx, c, hkpTransient, DefaultPairingName, "/pair-setup",
 		tlvItem{tlvSeqNo, []byte{3}}, tlvItem{tlvPublicKey, srp.A.Bytes()}, tlvItem{tlvProof, srp.M1})
 	if err != nil {
 		return nil, fmt.Errorf("pairTransient: %w", err)

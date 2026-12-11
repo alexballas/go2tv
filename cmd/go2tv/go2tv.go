@@ -139,7 +139,7 @@ func run(crash *crashlog.Session) error {
 		mediaFile = *mediaArg
 	}
 
-	if checkStdin() && *mediaArg == "" {
+	if stdinMedia() {
 		*mediaArg = "-"
 	}
 
@@ -820,7 +820,7 @@ func processflags(ctx context.Context) (*flagResults, error) {
 
 func checkVflag() error {
 	if !*listPtr && *urlArg == "" {
-		if _, err := os.Stat(*mediaArg); os.IsNotExist(err) && !checkStdin() && *mediaArg != "-" {
+		if _, err := os.Stat(*mediaArg); os.IsNotExist(err) && !stdinMedia() {
 			return fmt.Errorf("checkVflags error: %w", err)
 		}
 
@@ -907,6 +907,19 @@ func checkVerflag() bool {
 
 func checkGUI() bool {
 	return *mediaArg == "" && !*listPtr && *urlArg == "" && !checkStdin()
+}
+
+// stdinMedia reports whether stdin is the media: -v -, or piped stdin with no
+// -v or -u. A non-TTY stdin under a pipe or service manager must not shadow
+// -u or a -v file.
+func stdinMedia() bool {
+	switch {
+	case *mediaArg == "-":
+		return true
+	case *mediaArg != "" || *urlArg != "":
+		return false
+	}
+	return checkStdin()
 }
 
 func checkStdin() bool {

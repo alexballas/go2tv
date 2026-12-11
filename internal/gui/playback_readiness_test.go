@@ -190,9 +190,10 @@ func TestPlaybackReadinessAirPlay(t *testing.T) {
 		wantVolume  bool
 		wantStatus  string
 	}{
-		{name: "receiver with volume control", deviceType: devices.DeviceTypeAirPlay, wantVolume: true, wantStatus: "Ready to cast"},
-		{name: "receiver without volume control", deviceType: devices.DeviceTypeAirPlay, unsupported: true, wantStatus: "Ready to cast"},
-		{name: "other protocols keep volume", deviceType: devices.DeviceTypeDLNA, unsupported: true, wantVolume: true, wantStatus: "Ready to cast"},
+		{name: "receiver with volume control", deviceType: devices.DeviceTypeAirPlay, wantVolume: true, wantStatus: "Ready to cast · Den Mac"},
+		{name: "receiver without volume control", deviceType: devices.DeviceTypeAirPlay, unsupported: true, wantStatus: "Ready to cast · Den Mac"},
+		{name: "other protocols keep volume", deviceType: devices.DeviceTypeDLNA, unsupported: true, wantVolume: true, wantStatus: "Ready to cast · Den Mac"},
+		// The hint names the device; it must not be repeated.
 		{name: "approval prompt is shown", deviceType: devices.DeviceTypeAirPlay, hint: "Accept the AirPlay request on Den Mac",
 			wantVolume: true, wantStatus: "Accept the AirPlay request on Den Mac"},
 	}
@@ -214,8 +215,8 @@ func TestPlaybackReadinessAirPlay(t *testing.T) {
 					t.Fatalf("volume button disabled = %v, want %v", button.Disabled(), !tc.wantVolume)
 				}
 			}
-			if want := tc.wantStatus + " · Den Mac"; s.playbackStatus.Text != want {
-				t.Fatalf("status = %q, want %q", s.playbackStatus.Text, want)
+			if s.playbackStatus.Text != tc.wantStatus {
+				t.Fatalf("status = %q, want %q", s.playbackStatus.Text, tc.wantStatus)
 			}
 		})
 	}
