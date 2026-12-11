@@ -112,8 +112,9 @@ func airplayFinishStartup(screen *FyneScreen, actionID uint64) {
 		// The action check takes screen.mu: never nest it inside rt.mu.
 		current := screen.isChromecastActionCurrent(actionID)
 		rt.mu.Lock()
-		// Action IDs grow: a newer startup began after the check above.
-		if !current || rt.startupAction > actionID {
+		// Action IDs grow: a newer startup or load began after the check
+		// above.
+		if !current || rt.startupAction > actionID || rt.loadAction > actionID {
 			rt.mu.Unlock()
 			airplayEndLoad(screen, actionID)
 			return

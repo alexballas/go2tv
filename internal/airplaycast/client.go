@@ -155,10 +155,12 @@ type Client struct {
 	// volumeGuess: a mute picked defaultUnmuteLevel as volume, no level
 	// being known; a late receiver reading still replaces it.
 	volumeGuess bool
-	muted       bool
-	volumeNo    bool // receiver rejected SET volume
-	readNo      bool // receiver failed a background volume read
-	readLost    bool // a background volume read went with its session
+	// guessMuted: a reading during the guess found the receiver muted.
+	guessMuted bool
+	muted      bool
+	volumeNo   bool // receiver rejected SET volume
+	readNo     bool // receiver failed a background volume read
+	readLost   bool // a background volume read went with its session
 
 	// bg tracks background volume reads; Close waits for them.
 	bg sync.WaitGroup
@@ -652,7 +654,9 @@ func (c *Client) noteReceiverVolume(db float64, model string) {
 		// level unmute restores.
 		if audible {
 			c.volume, c.volumeKnown, c.volumeGuess = int(airplay.VolumePercent(db)+0.5), true, false
+			return
 		}
+		c.guessMuted = true
 		return
 	case c.volumeSet:
 		return
@@ -660,6 +664,12 @@ func (c *Client) noteReceiverVolume(db float64, model string) {
 		c.volume, c.volumeKnown, c.muted = int(airplay.VolumePercent(db)+0.5), true, false
 		return
 	}
+	c.noteMuted()
+}
+
+// noteMuted records a receiver read as muted; unmute restores the
+// remembered level, else defaultUnmuteLevel. The caller holds stateMu.
+func (c *Client) noteMuted() {
 	if !c.volumeKnown || c.volume <= 0 {
 		c.volume = defaultUnmuteLevel
 	}
@@ -763,11 +773,12 @@ func (c *Client) SetVolume(ctx context.Context, pct int) error {
 	if c.volumeUnsupported() {
 		return fmt.Errorf("SetVolume: %w", ErrVolumeUnsupported)
 	}
-	c.stateMu.Lock()
-	c.volume, c.volumeKnown, c.volumeSet, c.muted = pct, true, true, false
-	c.volumeGuess = false
-	c.stateMu.Unlock()
 	return c.control(ctx, "SetVolume", func(ctx context.Context, sess Session) error {
+		// Before the send: a reading landing meanwhile loses to it.
+		c.stateMu.Lock()
+		c.volume, c.volumeKnown, c.volumeSet, c.muted = pct, true, true, false
+		c.volumeGuess = false
+		c.stateMu.Unlock()
 		return c.sendVolume(ctx, sess, pct)
 	})
 }
@@ -789,9 +800,9 @@ func (c *Client) SetMuted(ctx context.Context, muted bool) error {
 		if guess || level <= 0 {
 			level = defaultUnmuteLevel
 		}
-		if muted && guess {
+		if muted && !wasGuess && guess {
 			// From now on a receiver reading sets the level.
-			c.volumeGuess = true
+			c.volumeGuess, c.guessMuted = true, false
 		}
 		c.stateMu.Unlock()
 		send := level
@@ -800,8 +811,12 @@ func (c *Client) SetMuted(ctx context.Context, muted bool) error {
 		}
 		if err := c.sendVolume(ctx, sess, send); err != nil {
 			c.stateMu.Lock()
-			if c.volumeGuess {
-				c.volumeGuess = wasGuess
+			if c.volumeGuess && !wasGuess {
+				c.volumeGuess = false
+				if c.guessMuted {
+					// A reading during the send found the receiver muted.
+					c.noteMuted()
+				}
 			}
 			c.stateMu.Unlock()
 			return err

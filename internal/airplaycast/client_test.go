@@ -45,6 +45,7 @@ type fakeSession struct {
 	started   bool // WaitStarted returned nil
 	earlySub  bool // SelectSubtitle arrived before the item started
 	volumes   []float64
+	onVolume  func() // runs in SetVolume, before it returns volErr
 	resumes   int
 	pauses    int
 	done      chan struct{}
@@ -100,9 +101,13 @@ func (f *fakeSession) Seek(context.Context, time.Duration) error { return nil }
 
 func (f *fakeSession) SetVolume(_ context.Context, pct float64) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.volumes = append(f.volumes, pct)
-	return f.volErr
+	on, err := f.onVolume, f.volErr
+	f.mu.Unlock()
+	if on != nil {
+		on()
+	}
+	return err
 }
 
 func (f *fakeSession) ReadVolumeDB(ctx context.Context) (float64, error) {
@@ -971,6 +976,8 @@ func TestReceiverVolumeReadInFlight(t *testing.T) {
 		name       string
 		receiverDB float64
 		press      func(*Client) error
+		// failSend fails the press's send, the reading landing during it.
+		failSend   bool
 		wantMuted  bool
 		wantVolume int
 		// wantNext is the levels sent to the next item: on Load, then unmute.
@@ -991,24 +998,43 @@ func TestReceiverVolumeReadInFlight(t *testing.T) {
 			wantVolume: 20,
 			wantNext:   []float64{0, 20},
 		},
+		{
+			name:       "failed mute keeps the muted reading",
+			receiverDB: airplay.VolumeDB(0),
+			press:      func(c *Client) error { return c.SetMuted(ctx, true) },
+			failSend:   true,
+			wantMuted:  true,
+			wantVolume: defaultUnmuteLevel,
+			wantNext:   []float64{defaultUnmuteLevel},
+		},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			gate, reading := make(chan struct{}), make(chan struct{})
+			var c *Client
 			d := &fakeDialer{next: func(i int) (*fakeSession, error) {
 				s := newFakeSession()
 				s.recvDB, s.recvKnown = tc.receiverDB, true
 				if i == 0 {
 					s.readGate, s.reading = gate, reading
 				}
+				if i == 0 && tc.failSend {
+					s.volErr = errors.New("send lost")
+					s.onVolume = func() {
+						close(gate)
+						c.bg.Wait()
+					}
+				}
 				return s, nil
 			}}
-			c := loadedClient(t, d) // returns with the read still blocked
+			c = loadedClient(t, d) // returns with the read still blocked
 			<-reading
-			if err := tc.press(c); err != nil {
-				t.Fatalf("press: %v", err)
+			if err := tc.press(c); (err != nil) != tc.failSend {
+				t.Fatalf("press err = %v, want failure %v", err, tc.failSend)
 			}
-			close(gate)
+			if !tc.failSend {
+				close(gate)
+			}
 			c.bg.Wait()
 			st, err := c.GetStatus(ctx)
 			if err != nil || st.Muted != tc.wantMuted || st.Volume != tc.wantVolume {
