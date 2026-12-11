@@ -88,7 +88,7 @@ func muteAction(screen *FyneScreen) {
 	selectedDevice := screen.selectedDevice
 
 	if screen.airplayVolumeTarget() {
-		// Receivers report no mute state; the icon is the GUI's own.
+		// The icon follows the session's status (airplayStatusWatcher).
 		muted := screen.MuteUnmute.Icon != theme.VolumeMuteIcon()
 		go airplayMuteAction(screen, muted)
 		return

@@ -1877,6 +1877,45 @@ func TestAirPlayFinishedItemReleasesReceiver(t *testing.T) {
 	}
 }
 
+// AirPlay has no mute flag: a receiver left at its lowest level by an earlier
+// session must show as muted, a later level change as unmuted, and the end of
+// the session clears it.
+func TestAirPlayReceiverVolumeReachesSnapshot(t *testing.T) {
+	a := newAirPlayTest(t, nil)
+	ctx := context.Background()
+	for _, result := range []Result{
+		a.c.SelectMedia(ctx, Mutation{}, testMedia("song.mp3", mediamodel.MediaKindAudio)),
+		a.c.Play(ctx, PlayRequest{}),
+	} {
+		if !result.OK() {
+			t.Fatal(result)
+		}
+	}
+	playing, _ := a.c.Snapshot(ctx)
+	tt := []struct {
+		name   string
+		volume int
+		muted  bool
+	}{
+		{name: "left muted", volume: 50, muted: true},
+		{name: "unmuted elsewhere", volume: 70},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a.c.HandleMonitorEvent(ctx, playback.MonitorEvent{Generation: playing.Generation, State: PlaybackStatePlaying, Volume: tc.volume, VolumeKnown: true, Muted: tc.muted})
+			awaitSnapshotState(t, a.c, func(s Snapshot) bool { return s.Muted == tc.muted && s.Volume == tc.volume })
+		})
+	}
+	// Mute is per session, as in the GUI: it must not outlive it.
+	if result := a.c.SetMute(ctx, Mutation{}, true); !result.OK() {
+		t.Fatal(result)
+	}
+	if result := a.c.Stop(ctx, Mutation{}); !result.OK() {
+		t.Fatal(result)
+	}
+	awaitSnapshotState(t, a.c, func(s Snapshot) bool { return !s.HasSession && !s.Muted })
+}
+
 // Unlike Chromecast, AirPlay burns subtitles on request without transcoding.
 func TestAirPlaySubtitleBurnFollowsPolicy(t *testing.T) {
 	tt := []struct {

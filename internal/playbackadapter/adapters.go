@@ -959,6 +959,7 @@ func (a *AirPlay) Status(ctx context.Context) (playback.AirPlayStatus, error) {
 		PlayerState: st.PlayerState, IdleReason: st.IdleReason,
 		Current: int(st.Current), Duration: int(st.Duration), SeekableEnd: int(st.SeekableEnd),
 		ItemID: st.ItemID, Live: st.Live,
+		Volume: st.Volume, VolumeKnown: st.VolumeKnown, Muted: st.Muted,
 	}, nil
 }
 

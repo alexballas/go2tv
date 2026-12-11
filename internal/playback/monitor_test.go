@@ -576,6 +576,12 @@ func TestAirPlayMonitor(t *testing.T) {
 			wantLast: &MonitorEvent{State: "PLAYING", Position: 65, Duration: 120, PositionValid: true},
 		},
 		{
+			// A receiver left muted by an earlier session.
+			name:     "receiver mute reaches the controller",
+			steps:    []airplayStep{{status: AirPlayStatus{PlayerState: "PLAYING", ItemID: 1, Current: 5, Duration: 100, Volume: 50, VolumeKnown: true, Muted: true}}},
+			wantLast: &MonitorEvent{State: "PLAYING", Position: 5, Duration: 100, PositionValid: true, Volume: 50, VolumeKnown: true, Muted: true},
+		},
+		{
 			name:      "image is ready and ignores end of still video",
 			cfg:       AirPlayMonitorConfig{Image: true},
 			steps:     []airplayStep{buffering, playing(1, 0, 5), idle(1, "FINISHED"), idle(1, "FINISHED")},

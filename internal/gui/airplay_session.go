@@ -151,6 +151,18 @@ func (s *FyneScreen) closeIdleAirPlayClient(state string) {
 	go func() { _ = client.Close() }()
 }
 
+// airplaySelectionResetsMute reports a device switch while nothing plays
+// that involves an AirPlay receiver: its mute button showed a session that
+// is gone (the next session reports its own state).
+func airplaySelectionResetsMute(prev, next devType, state string) bool {
+	switch state {
+	case "Playing", "Paused":
+		return false
+	}
+	return prev.addr != next.addr &&
+		(prev.deviceType == devices.DeviceTypeAirPlay || next.deviceType == devices.DeviceTypeAirPlay)
+}
+
 // swapAirPlayMedia installs media and returns the previous one for Cleanup.
 func (p *FyneScreen) swapAirPlayMedia(media *airplaymedia.Prepared, image bool) *airplaymedia.Prepared {
 	p.airplayMu.Lock()

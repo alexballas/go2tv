@@ -156,6 +156,10 @@ type actorState struct {
 	duration     int
 	volume       int
 	muted        bool
+	// levelSession is the AirPlay device whose session volume and muted
+	// describe; "" for other renderers. Its mute shows only while that
+	// session runs, as in the GUI.
+	levelSession string
 	artworkID    string
 	// streamTitle is the current track of the live stream started by generation.
 	streamTitle string
@@ -434,6 +438,9 @@ func (s *actorState) snapshot() Snapshot {
 		Generation: s.generation, PlaybackState: s.state, Position: s.position, Duration: s.duration,
 		Volume: s.volume, Muted: s.muted, ArtworkID: s.artworkID, Policy: s.policy,
 		LastError: s.lastError, TerminalReason: s.terminal,
+	}
+	if s.levelSession != "" && (s.active == nil || s.active.target.ID != s.levelSession) {
+		result.Muted = false
 	}
 	result.SelectedMediaID, result.SelectedLive = MediaID{RootID: s.media.RootID, ID: s.media.ID}, s.media.Live != nil
 	result.SelectedAudioTrack = s.audioTrack
@@ -2419,7 +2426,7 @@ func (c *Controller) deviceControl(ctx context.Context, mutation Mutation, call 
 		var target playback.Device
 		var transient bool
 		if s.active != nil {
-			transport = s.active.transport
+			transport, target = s.active.transport, s.active.target
 			if transport == nil {
 				response <- fail(mutation.RequestID, s.revision, errAdapterContract)
 				return
@@ -2474,6 +2481,7 @@ func (c *Controller) deviceControl(ctx context.Context, mutation Mutation, call 
 					return
 				}
 				commit(s)
+				s.noteLevelSession(target, transient)
 				s.commit()
 				s.resumeDeferredMonitor()
 				response <- Result{RequestID: mutation.RequestID, Revision: s.revision}
@@ -2482,6 +2490,15 @@ func (c *Controller) deviceControl(ctx context.Context, mutation Mutation, call 
 			}
 		})
 	})
+}
+
+// noteLevelSession records whose level volume and muted now hold: an AirPlay
+// session's mute is per session (receivers have no mute flag).
+func (s *actorState) noteLevelSession(target playback.Device, transient bool) {
+	s.levelSession = ""
+	if !transient && target.Protocol == protocolAirPlay {
+		s.levelSession = target.ID
+	}
 }
 
 // HandleMonitorEvent accepts adapter monitor updates. Progress events may be
@@ -2550,6 +2567,11 @@ func (s *actorState) monitor(event playback.MonitorEvent) {
 		if s.position != event.Position || s.duration != event.Duration {
 			s.position, s.duration, changed = event.Position, event.Duration, true
 		}
+	}
+	if event.VolumeKnown && (s.volume != event.Volume || s.muted != event.Muted) {
+		// Renderer-side changes, e.g. an AirPlay receiver left muted.
+		s.volume, s.muted, changed = event.Volume, event.Muted, true
+		s.noteLevelSession(s.active.target, false)
 	}
 	if event.State != "" {
 		previousState := s.state

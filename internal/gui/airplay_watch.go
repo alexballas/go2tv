@@ -127,6 +127,8 @@ func airplayStatusWatcher(screen *FyneScreen, actionID uint64, client *airplayca
 		return
 	}
 	st := airplayWatchState{itemID: client.ItemID(), image: image}
+	// shownMuted is the last mute state polled; nil before the first.
+	var shownMuted *bool
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for range ticker.C {
@@ -148,6 +150,11 @@ func airplayStatusWatcher(screen *FyneScreen, actionID uint64, client *airplayca
 		switch act {
 		case airplayWatchNone:
 		case airplayWatchProgress, airplayWatchPaused:
+			// The receiver may start muted (left so by an earlier session).
+			if muted := status.Muted; shownMuted == nil || *shownMuted != muted {
+				shownMuted = &muted
+				airplayShowMuted(screen, muted)
+			}
 			airplayShowProgress(screen, actionID, client, media, status, act)
 		case airplayWatchStale:
 			return
@@ -259,6 +266,7 @@ func airplayEndItem(screen *FyneScreen, actionID uint64, client *airplaycast.Cli
 			if client != nil {
 				_ = client.Stop()
 			}
+			airplayShowMuted(screen, false)
 			startAfreshPlayButton(screen)
 		}
 		return
@@ -286,6 +294,7 @@ func airplayEndItem(screen *FyneScreen, actionID uint64, client *airplaycast.Cli
 	if err != nil {
 		screen.showPlaybackError(airplayUserError(err))
 	}
+	airplayShowMuted(screen, false)
 	startAfreshPlayButton(screen)
 }
 

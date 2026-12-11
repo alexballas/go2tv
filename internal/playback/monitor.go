@@ -59,6 +59,11 @@ type MonitorEvent struct {
 	// DLNAStopped is proof from a successful transport-state poll. Cleanup can
 	// release subscriptions without sending another remote Stop.
 	DLNAStopped bool
+	// Volume (0..100) and Muted, when VolumeKnown, are the renderer's level
+	// as last polled.
+	Volume      int
+	VolumeKnown bool
+	Muted       bool
 	Terminal    TerminalReason
 	Err         error
 }
@@ -736,6 +741,7 @@ func (m *airplayMonitor) step(status AirPlayStatus, err error) (*MonitorEvent, b
 		m.started, m.idle = true, 0
 		m.imageReady = m.imageReady || m.cfg.Image
 		event := &MonitorEvent{State: status.PlayerState, ImageReady: m.imageReady}
+		event.Volume, event.VolumeKnown, event.Muted = status.Volume, status.VolumeKnown, status.Muted
 		if m.cfg.Image {
 			return event, false
 		}

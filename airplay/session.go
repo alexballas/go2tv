@@ -984,11 +984,24 @@ func (s *Session) SetVolume(ctx context.Context, pct float64) error {
 	return nil
 }
 
+// MutedDB reports a level below the receiver range: muted (VolumeDB(0)),
+// not merely the lowest audible level.
+func MutedDB(db float64) bool { return db < minVolumeDB }
+
 // Volume reads the receiver volume, 0..100.
 func (s *Session) Volume(ctx context.Context) (float64, error) {
-	resp, err := s.volumeRequest(ctx, "GET_PARAMETER", []byte("volume\r\n"))
+	db, err := s.ReadVolumeDB(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("Volume: %w", err)
+	}
+	return VolumePercent(db), nil
+}
+
+// ReadVolumeDB reads the receiver volume in dB (see MutedDB).
+func (s *Session) ReadVolumeDB(ctx context.Context) (float64, error) {
+	resp, err := s.volumeRequest(ctx, "GET_PARAMETER", []byte("volume\r\n"))
+	if err != nil {
+		return 0, fmt.Errorf("ReadVolumeDB: %w", err)
 	}
 	for line := range strings.SplitSeq(string(resp.body), "\n") {
 		k, v, ok := strings.Cut(line, ":")
@@ -999,9 +1012,9 @@ func (s *Session) Volume(ctx context.Context) (float64, error) {
 		if err != nil {
 			break
 		}
-		return VolumePercent(db), nil
+		return db, nil
 	}
-	return 0, fmt.Errorf("Volume: reply %q: %w", resp.body, ErrBadMessage)
+	return 0, fmt.Errorf("ReadVolumeDB: reply %q: %w", resp.body, ErrBadMessage)
 }
 
 func (s *Session) volumeRequest(ctx context.Context, method string, body []byte) (*message, error) {

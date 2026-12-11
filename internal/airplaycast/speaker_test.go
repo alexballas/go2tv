@@ -49,8 +49,8 @@ func (f *fakeAudio) Resume(context.Context) error {
 	return nil
 }
 
-func (f *fakeAudio) SetVolume(context.Context, float64) error { return nil }
-func (f *fakeAudio) Volume(context.Context) (float64, error)  { return 0, nil }
+func (f *fakeAudio) SetVolume(context.Context, float64) error      { return nil }
+func (f *fakeAudio) ReadVolumeDB(context.Context) (float64, error) { return 0, nil }
 
 func (f *fakeAudio) Status() airplay.Status {
 	f.mu.Lock()

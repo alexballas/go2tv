@@ -171,6 +171,11 @@ type AirPlayStatus struct {
 	SeekableEnd int
 	ItemID      uint64
 	Live        bool
+	// Volume (0..100) and Muted are valid when VolumeKnown; a receiver left
+	// at its lowest level reports Muted.
+	Volume      int
+	VolumeKnown bool
+	Muted       bool
 }
 
 type LoadRequest struct {

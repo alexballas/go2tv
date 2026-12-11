@@ -81,11 +81,11 @@ func airplayCompatMediaKey(screen *FyneScreen) string {
 	return screen.mediafile
 }
 
-// airplayShowUnmuted resets the mute button after a level change, which
-// unmutes the receiver.
-func airplayShowUnmuted(screen *FyneScreen) {
-	if screen.MuteUnmute == nil || !screen.isMuted() {
+// airplayShowMuted sets the mute button when it differs: after a level change
+// (which unmutes the receiver), a poll or the end of the session.
+func airplayShowMuted(screen *FyneScreen, muted bool) {
+	if screen.MuteUnmute == nil || screen.isMuted() == muted {
 		return
 	}
-	setMuteUnmuteView(false, screen)
+	setMuteUnmuteView(muted, screen)
 }

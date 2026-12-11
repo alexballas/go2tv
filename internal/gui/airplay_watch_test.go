@@ -179,7 +179,9 @@ type volumeFakeAirPlaySession struct {
 	set   atomic.Int64
 }
 
-func (s *volumeFakeAirPlaySession) Volume(context.Context) (float64, error) { return s.level, s.err }
+func (s *volumeFakeAirPlaySession) ReadVolumeDB(context.Context) (float64, error) {
+	return airplay.VolumeDB(s.level), s.err
+}
 func (s *volumeFakeAirPlaySession) SetVolume(_ context.Context, pct float64) error {
 	s.set.Store(int64(pct))
 	return nil

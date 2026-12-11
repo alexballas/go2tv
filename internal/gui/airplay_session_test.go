@@ -33,7 +33,7 @@ func (s *fakeAirPlaySession) Pause(context.Context) error                       
 func (s *fakeAirPlaySession) Resume(context.Context) error                            { return nil }
 func (s *fakeAirPlaySession) Seek(context.Context, time.Duration) error               { return nil }
 func (s *fakeAirPlaySession) SetVolume(context.Context, float64) error                { return nil }
-func (s *fakeAirPlaySession) Volume(context.Context) (float64, error)                 { return 0, nil }
+func (s *fakeAirPlaySession) ReadVolumeDB(context.Context) (float64, error)           { return 0, nil }
 func (s *fakeAirPlaySession) SelectSubtitle(context.Context, int) error               { return nil }
 func (s *fakeAirPlaySession) PlaybackInfo(context.Context) (airplay.Status, error) {
 	return airplay.Status{}, nil
@@ -284,5 +284,34 @@ func TestInstallAirPlayClientForAction(t *testing.T) {
 	}
 	if screen.airplayClientForStop() != nil {
 		t.Fatal("client handed to two teardowns")
+	}
+}
+
+// A muted AirPlay session's red Unmute button must not outlive it when
+// another device is chosen; a cast still playing keeps its state.
+func TestAirPlaySelectionResetsMute(t *testing.T) {
+	pi := devType{addr: "http://192.0.2.1:7000", deviceType: devices.DeviceTypeAirPlay}
+	imac := devType{addr: "http://192.0.2.2:7000", deviceType: devices.DeviceTypeAirPlay}
+	tv := devType{addr: "http://192.0.2.3:8080/dmr.xml", deviceType: devices.DeviceTypeDLNA}
+	tv2 := devType{addr: "http://192.0.2.4:8080/dmr.xml", deviceType: devices.DeviceTypeDLNA}
+	tt := []struct {
+		name       string
+		prev, next devType
+		state      string
+		want       bool
+	}{
+		{name: "AirPlay to AirPlay after the session", prev: pi, next: imac, state: "Stopped", want: true},
+		{name: "AirPlay to DLNA", prev: pi, next: tv, state: "", want: true},
+		{name: "browsing while AirPlay plays", prev: pi, next: imac, state: "Playing"},
+		{name: "browsing while AirPlay is paused", prev: pi, next: tv, state: "Paused"},
+		{name: "same receiver", prev: pi, next: pi, state: "Stopped"},
+		{name: "DLNA only", prev: tv, next: tv2, state: "Stopped"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := airplaySelectionResetsMute(tc.prev, tc.next, tc.state); got != tc.want {
+				t.Fatalf("airplaySelectionResetsMute = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
