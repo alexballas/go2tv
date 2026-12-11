@@ -16,13 +16,14 @@ const skipSettle = 400 * time.Millisecond
 
 const skipHelp = `"←" "→" (Back 10s / Forward 30s)`
 
-// skipper accumulates relative skips and runs them one at a time.
+// skipper accumulates relative skips and runs them one at a time. Presses
+// during a running seek (a restart can take seconds) become one seek after it.
 type skipper struct {
-	mu    sync.Mutex
-	run   sync.Mutex
-	delta int
-	timer *time.Timer
-	seek  func(delta int)
+	mu      sync.Mutex
+	running bool
+	delta   int
+	timer   *time.Timer
+	seek    func(delta int)
 }
 
 func (s *skipper) add(delta int) {
@@ -44,15 +45,24 @@ func (s *skipper) pending() int {
 
 func (s *skipper) fire() {
 	s.mu.Lock()
-	delta := s.delta
-	s.delta, s.timer = 0, nil
-	s.mu.Unlock()
-	if delta == 0 {
+	s.timer = nil
+	if s.running || s.delta == 0 {
+		s.mu.Unlock() // a running seek fires the rest when done
 		return
 	}
-	s.run.Lock()
-	defer s.run.Unlock()
+	delta := s.delta
+	s.delta, s.running = 0, true
+	s.mu.Unlock()
+
 	s.seek(delta)
+
+	s.mu.Lock()
+	s.running = false
+	again := s.delta != 0 && s.timer == nil
+	s.mu.Unlock()
+	if again {
+		s.fire()
+	}
 }
 
 // skipDelta maps arrow keys to the shared skip steps.

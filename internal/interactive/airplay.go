@@ -18,8 +18,8 @@ import (
 const (
 	// airplayVolumeStep is one Page Up/Down step, in percent.
 	airplayVolumeStep = 5
-	// airplayDefaultVolume is assumed before any level is known: reading
-	// the receiver's level is not reliable.
+	// airplayDefaultVolume is assumed when the receiver's level is unknown
+	// and reading it fails.
 	airplayDefaultVolume = 50
 	// airplayControlTimeout bounds one key action.
 	airplayControlTimeout = 15 * time.Second
@@ -279,6 +279,17 @@ func (p *AirPlayScreen) togglePause() {
 		if p.sess.Client.Play(ctx) == nil {
 			p.EmitMsg("Playing")
 		}
+	case airplaycast.StateBuffering:
+		// Waits for a restart that is loading, then pauses the new item.
+		if err := p.sess.Client.Pause(ctx); err != nil {
+			p.note.set("Pause unavailable while buffering")
+			p.EmitMsg(p.getLastAction())
+			return
+		}
+		p.EmitMsg("Paused")
+	default:
+		p.note.set("Nothing playing yet")
+		p.EmitMsg(p.getLastAction())
 	}
 }
 
@@ -291,12 +302,16 @@ func (p *AirPlayScreen) changeVolume(delta int) {
 		p.EmitMsg(p.getLastAction())
 		return
 	}
-	if !known {
-		level = airplayDefaultVolume
-	}
-	level = min(max(level+delta, 0), 100)
 	ctx, cancel := p.control()
 	defer cancel()
+	if !known {
+		// Step from the receiver's level: a guess can step the wrong way.
+		level = airplayDefaultVolume
+		if v, err := p.sess.Client.Volume(ctx); err == nil {
+			level = v
+		}
+	}
+	level = min(max(level+delta, 0), 100)
 	err := p.sess.Client.SetVolume(ctx, level)
 	if p.volumeResult(err) {
 		p.mu.Lock()
@@ -357,9 +372,16 @@ func (p *AirPlayScreen) queueSkip(delta int) {
 
 func (p *AirPlayScreen) skip(delta int) {
 	target, err := p.sess.Skip(p.ctx, delta)
+	p.mu.RLock()
+	buffering := p.last.PlayerState == airplaycast.StateBuffering
+	p.mu.RUnlock()
 	switch {
 	case errors.Is(err, airplaycli.ErrLiveSeek):
 		p.note.set("Seeking unavailable for live")
+	case errors.Is(err, airplaycli.ErrRestartFailed):
+		p.note.set("Seek failed")
+	case err != nil && buffering:
+		p.note.set("Seek unavailable while buffering, try again")
 	case err != nil:
 		p.note.set("Seek unavailable")
 	default:

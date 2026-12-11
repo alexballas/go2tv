@@ -1,15 +1,118 @@
 package interactive
 
 import (
+	"context"
+	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 
+	"go2tv.app/go2tv/v2/airplay"
 	"go2tv.app/go2tv/v2/internal/airplaycast"
 	"go2tv.app/go2tv/v2/internal/airplaycli"
 )
+
+// fakeAirPlay is a receiver session that answers volume reads with level.
+type fakeAirPlay struct {
+	mu       sync.Mutex
+	level    float64
+	levelErr error
+	set      []float64
+	pauses   int
+	done     chan struct{}
+}
+
+func (f *fakeAirPlay) Play(context.Context, string, airplay.PlayOptions) error { return nil }
+func (f *fakeAirPlay) WaitStarted(context.Context) error                       { return nil }
+func (f *fakeAirPlay) Pause(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pauses++
+	return nil
+}
+func (f *fakeAirPlay) Resume(context.Context) error              { return nil }
+func (f *fakeAirPlay) Seek(context.Context, time.Duration) error { return nil }
+func (f *fakeAirPlay) SetVolume(_ context.Context, pct float64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.set = append(f.set, pct)
+	return nil
+}
+func (f *fakeAirPlay) Volume(context.Context) (float64, error) { return f.level, f.levelErr }
+func (f *fakeAirPlay) SelectSubtitle(context.Context, int) error {
+	return nil
+}
+func (f *fakeAirPlay) PlaybackInfo(context.Context) (airplay.Status, error) {
+	return airplay.Status{}, nil
+}
+func (f *fakeAirPlay) Status() airplay.Status     { return airplay.Status{} }
+func (f *fakeAirPlay) Info() airplay.ReceiverInfo { return airplay.ReceiverInfo{} }
+func (f *fakeAirPlay) Done() <-chan struct{}      { return f.done }
+func (f *fakeAirPlay) Err() error                 { return nil }
+func (f *fakeAirPlay) Close() error               { return nil }
+
+// newFakeAirPlayScreen is a screen on a client connected to rcv.
+func newFakeAirPlayScreen(t *testing.T, rcv *fakeAirPlay) *AirPlayScreen {
+	t.Helper()
+	rcv.done = make(chan struct{})
+	c := airplaycast.New(airplaycast.Config{Addr: "192.0.2.1:7000", PairingID: "psi-1", Mode: airplay.PairingTransient,
+		Dial: func(context.Context, string, airplay.Auth, airplay.Options) (airplaycast.Session, error) {
+			return rcv, nil
+		}})
+	if err := c.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	scr := tcell.NewSimulationScreen("UTF-8")
+	if err := scr.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	p := newAirPlayScreen(scr, nil)
+	p.ctx, p.sess = context.Background(), &airplaycli.Session{Client: c}
+	return p
+}
+
+func TestAirPlayVolumeStepsFromReceiverLevel(t *testing.T) {
+	tt := []struct {
+		name     string
+		level    float64
+		levelErr error
+		delta    int
+		want     float64
+	}{
+		{name: "quiet receiver steps down", level: 13, delta: -airplayVolumeStep, want: 8},
+		{name: "quiet receiver steps up", level: 13, delta: airplayVolumeStep, want: 18},
+		{name: "unreadable level steps from default", levelErr: errors.New("no volume"), delta: -airplayVolumeStep, want: airplayDefaultVolume - airplayVolumeStep},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			rcv := &fakeAirPlay{level: tc.level, levelErr: tc.levelErr}
+			p := newFakeAirPlayScreen(t, rcv)
+			p.changeVolume(tc.delta)
+			rcv.mu.Lock()
+			defer rcv.mu.Unlock()
+			if len(rcv.set) != 1 || rcv.set[0] != tc.want {
+				t.Fatalf("volume set to %v, want [%v]", rcv.set, tc.want)
+			}
+		})
+	}
+}
+
+func TestAirPlayPauseWhileBuffering(t *testing.T) {
+	rcv := &fakeAirPlay{}
+	p := newFakeAirPlayScreen(t, rcv)
+	p.last.PlayerState = airplaycast.StateBuffering
+	p.togglePause()
+	rcv.mu.Lock()
+	defer rcv.mu.Unlock()
+	if rcv.pauses != 1 {
+		t.Fatalf("receiver paused %d times, want 1", rcv.pauses)
+	}
+}
 
 func TestAirPlayScreenEndDetection(t *testing.T) {
 	// Steps: "STATE:item" receiver statuses ("IDLE" means FINISHED),
