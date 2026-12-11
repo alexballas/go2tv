@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -590,8 +591,10 @@ func (c *Client) applyVolume(ctx context.Context, sess Session) {
 // readReceiverVolume reads the receiver level in the background once an
 // item plays, unless a level was set through this client. Receivers keep it
 // across sessions, so one left muted (by go2tv or another sender) starts
-// muted. Load never waits for it, and a receiver that fails it once is not
-// asked again: an unanswered read ends the session.
+// muted. Load never waits for it, and a receiver that rejects it or leaves
+// it unanswered is not asked again: an unanswered read ends the session. A
+// read cut short by the session ending for another reason says nothing of
+// the receiver, so the next session reads again.
 func (c *Client) readReceiverVolume(sess Session) {
 	c.stateMu.Lock()
 	skip := c.volumeSet || c.volumeNo || c.readNo
@@ -607,12 +610,19 @@ func (c *Client) readReceiverVolume(sess Session) {
 		case c.sess != sess:
 			// Stopped or replaced meanwhile.
 		case err != nil:
-			c.readNo = true
 			c.log.Debug("airplay: read volume", "error", err)
+			if errors.Is(err, ErrVolumeUnsupported) || timedOut(err) || ended(sess) == nil {
+				c.readNo = true
+			}
 		default:
 			c.noteReceiverVolume(db)
 		}
 	})
+}
+
+// timedOut reports a request the receiver left unanswered.
+func timedOut(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)
 }
 
 // noteReceiverVolume records a level read from the receiver; a level set
