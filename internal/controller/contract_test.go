@@ -50,6 +50,8 @@ func TestErrorContract(t *testing.T) {
 		{"missing FFmpeg", fmt.Errorf("%w: %w", playback.ErrUnsupported, playback.ErrFFmpegRequired), CodeUnsupported, "FFmpeg is needed to play this media on this device", false},
 		// A file FFmpeg cannot read names the file, not the device.
 		{"not media", fmt.Errorf("%w: %w", playback.ErrUnsupported, playback.ErrNotMedia), CodeUnsupported, "not a playable media file", true},
+		// Video found in a file named as audio (speaker probe).
+		{"speaker refused video", ErrAudioOnly, CodeAudioOnly, "device supports audio only", true},
 		{"accept prompt unanswered", playback.ErrNotAccepted, CodeInternal, "accept the AirPlay request on the device, then try again", true},
 		// An unreachable media server must point at the network, not the codec.
 		{"media server unreachable", playback.ErrAirPlayCannotFetch, CodeInternal, "device could not load the media; check that a firewall is not blocking go2tv", true},

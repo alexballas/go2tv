@@ -1616,7 +1616,7 @@ func playbackFailure(err error) string {
 	switch {
 	case errors.Is(err, ErrPairingRequired), errors.Is(err, ErrUnplayable), errors.Is(err, playback.ErrNotAccepted),
 		errors.Is(err, playback.ErrAirPlayCannotFetch), errors.Is(err, playback.ErrAirPlayPTPPorts),
-		errors.Is(err, playback.ErrAirPlayNoPTPReply), errors.Is(err, playback.ErrNotMedia):
+		errors.Is(err, playback.ErrAirPlayNoPTPReply), errors.Is(err, playback.ErrNotMedia), errors.Is(err, ErrAudioOnly):
 		return fail("", 0, err).Message
 	case errors.Is(err, playback.ErrAirPlayFailed):
 		return "device reported a playback error"
