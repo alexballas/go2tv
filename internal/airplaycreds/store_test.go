@@ -33,6 +33,8 @@ func TestLookupPrecedence(t *testing.T) {
 		rec("R2", "BB:BB", "10.0.0.2:7000", 2),
 		rec("R3", "", "10.0.0.3:7000", 3),
 		rec("R4", "DD:DD", "10.0.0.3:7000", 4), // newer pairing at reused addr
+		// shairport-sync pairs as its deviceid and announces another psi.
+		rec("b8:27:eb:52:99:f0", "b8:27:eb:52:99:f0", "10.0.0.5:7000", 5),
 	}
 	tt := []struct {
 		name   string
@@ -47,6 +49,10 @@ func TestLookupPrecedence(t *testing.T) {
 		{"addr reused by another receiver: no creds", Key{ReceiverID: "R9", Addr: "10.0.0.1:7000"}, ""},
 		{"device id with other pairing identity: no creds", Key{ReceiverID: "R9", DeviceID: "AA:AA"}, ""},
 		{"addr whose newest record conflicts falls to older match", Key{DeviceID: "CC:CC", Addr: "10.0.0.3:7000"}, "R3"},
+		{"receiver pairing as its deviceid: found by deviceid despite its psi",
+			Key{ReceiverID: "57c6e3da-870a-4db1-a199-c3c1a9c7bf7b", DeviceID: "B8:27:EB:52:99:F0", Addr: "10.0.0.5:7000"}, "b8:27:eb:52:99:f0"},
+		{"receiver pairing as its deviceid: addr alone with a psi is no proof",
+			Key{ReceiverID: "57c6e3da-870a-4db1-a199-c3c1a9c7bf7b", Addr: "10.0.0.5:7000"}, ""},
 	}
 	// Both stores share lookup; persistence is covered per store below.
 	s := NewPrefsStore(mapPrefs{}, "")

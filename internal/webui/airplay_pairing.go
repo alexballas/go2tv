@@ -197,6 +197,7 @@ func (h *Handler) startAirPlayPairing(ctx context.Context, id, deviceID string) 
 			Addr:      device.Endpoint,
 			Name:      device.Name,
 			PairingID: pairingID,
+			DeviceID:  info.DeviceID,
 			Password:  password,
 			Store:     store,
 			Stage:     func(stage airplaycast.PairStage) { h.pairStage(run, stage) },

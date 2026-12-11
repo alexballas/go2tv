@@ -79,6 +79,11 @@ type Config struct {
 	Addr string
 	// PairingID is the receiver's TXT psi (devices.Device.ID), the store key.
 	PairingID string
+	// DeviceID and Model are the receiver's TXT deviceid and model, when
+	// discovery saw it. DeviceID finds pairings of receivers that pair as
+	// their deviceid (shairport-sync); Model tells a non-Apple speaker's
+	// refused NTP SETUP from a declined accept prompt.
+	DeviceID, Model string
 	// Name is the receiver's display name, for logs.
 	Name string
 	// SenderName is how receivers show go2tv; default airplay.DefaultPairingName.
@@ -264,6 +269,10 @@ func (c *Client) resolveAuth(ctx context.Context) (airplay.Auth, string, error) 
 		// Receivers without psi announce their deviceid as pairing id. No
 		// Addr here: an address match must not override the id.
 		keys = append(keys, airplaycreds.Key{DeviceID: c.cfg.PairingID})
+	}
+	if c.cfg.DeviceID != "" {
+		// With the pairing id, so a reset identity's record is not used.
+		keys = append(keys, airplaycreds.Key{ReceiverID: c.cfg.PairingID, DeviceID: c.cfg.DeviceID})
 	}
 	rec, key, ok, err := c.lookup(keys...)
 	if err != nil {

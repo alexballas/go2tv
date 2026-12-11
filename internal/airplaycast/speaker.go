@@ -80,8 +80,8 @@ func (c *Client) notePTP(err error) {
 }
 
 // dialSpeaker opens an audio session timed with NTP, or with PTP when the
-// speaker needs it: it refuses NTP now, or played over PTP before. airplay
-// never reports an Apple speaker as needing PTP, so those stay on NTP.
+// speaker needs it: it refuses NTP now, or played over PTP before. Apple
+// speakers stay on NTP.
 func (c *Client) dialSpeaker(ctx context.Context, auth airplay.Auth) (Session, error) {
 	dial := c.cfg.DialAudio
 	if dial == nil {
@@ -91,7 +91,7 @@ func (c *Client) dialSpeaker(ctx context.Context, auth airplay.Auth) (Session, e
 	_, opts.PTP = ptpSpeakers.Load(c.speakerKey())
 	audio, err := dial(ctx, c.addr, auth, opts)
 	var ntpSilent error
-	if err != nil && !opts.PTP && errors.Is(err, airplay.ErrNeedsPTP) && ctx.Err() == nil {
+	if err != nil && !opts.PTP && c.needsPTP(err) && ctx.Err() == nil {
 		c.log.Info("airplay: speaker needs PTP timing, using PTP", "addr", c.addr, "error", err)
 		if errors.Is(err, airplay.ErrNoNTPRequest) {
 			ntpSilent = err
@@ -104,6 +104,20 @@ func (c *Client) dialSpeaker(ctx context.Context, auth airplay.Auth) (Session, e
 		return nil, sp.timingErr(err)
 	}
 	return sp, nil
+}
+
+// needsPTP reports a failed NTP dial of a speaker that needs PTP. airplay
+// tells from /info; when it could not read it, a refused SETUP from a
+// speaker discovery announced as non-Apple means the same: only Apple
+// receivers refuse one for a declined accept prompt.
+func (c *Client) needsPTP(err error) bool {
+	switch {
+	case errors.Is(err, airplay.ErrNeedsPTP):
+		return true
+	case errors.Is(err, airplay.ErrNotAccepted):
+		return c.cfg.Model != "" && !airplay.AppleModel(c.cfg.Model)
+	}
+	return false
 }
 
 // timingErr adds why NTP was skipped to a failure after a PTP retry.

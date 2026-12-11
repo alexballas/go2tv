@@ -247,6 +247,7 @@ func (r *runner) connect(ctx context.Context, addr string) error {
 	info, ok := r.d.lookup(addr)
 	if ok {
 		cfg.PairingID, cfg.Mode = info.PairingID, info.PairingMode()
+		cfg.DeviceID, cfg.Model = info.DeviceID, info.Model
 	}
 	// Speakers stream audio go2tv decodes with FFmpeg.
 	cfg.AudioOnly, cfg.FFmpegPath = devices.AirPlayAudioOnly(info), r.cfg.FFmpegPath
@@ -278,8 +279,8 @@ func (r *runner) connect(ctx context.Context, addr string) error {
 		r.say("The saved AirPlay password for " + r.name + " was rejected")
 	}
 	_, err = pairOn(ctx, r.d.pair, airplaycast.PairConfig{
-		Addr: addr, Name: r.cfg.Name, PairingID: cfg.PairingID, Store: r.cfg.Store,
-		Password: password,
+		Addr: addr, Name: r.cfg.Name, PairingID: cfg.PairingID, DeviceID: cfg.DeviceID,
+		Store: r.cfg.Store, Password: password,
 	}, tty, r.out)
 	_ = tty.Close()
 	if err != nil {

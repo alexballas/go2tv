@@ -176,6 +176,57 @@ func TestPair(t *testing.T) {
 	}
 }
 
+// A pairing is used by the next cast to the receiver as discovery announces
+// it. shairport-sync pairs as its deviceid and announces an unrelated psi.
+func TestPairingUsedByNextConnect(t *testing.T) {
+	tt := []struct {
+		name               string
+		credsID            string
+		psi, deviceID      string
+		probe              airplay.ReceiverInfo
+		probeErr           error
+		connectID, connMAC string
+	}{
+		{name: "Apple receiver, psi is the pairing identity", credsID: "PSI", psi: "PSI", deviceID: "AA:BB:CC:DD:EE:FF",
+			probeErr: airplay.ErrInfoRestricted, connectID: "PSI"},
+		{name: "shairport-sync pairs as its deviceid", credsID: "b8:27:eb:52:99:f0",
+			psi: "57c6e3da-870a-4db1-a199-c3c1a9c7bf7b", deviceID: "b8:27:eb:52:99:f0",
+			probe:     airplay.ReceiverInfo{PairingID: "57c6e3da-870a-4db1-a199-c3c1a9c7bf7b", DeviceID: "B8:27:EB:52:99:F0"},
+			connectID: "57c6e3da-870a-4db1-a199-c3c1a9c7bf7b", connMAC: "B8:27:EB:52:99:F0"},
+		{name: "shairport-sync, /info unreadable while pairing", credsID: "b8:27:eb:52:99:f0",
+			psi: "57c6e3da-870a-4db1-a199-c3c1a9c7bf7b", deviceID: "B8:27:EB:52:99:F0", probeErr: errors.New("timeout"),
+			connectID: "57c6e3da-870a-4db1-a199-c3c1a9c7bf7b", connMAC: "B8:27:EB:52:99:F0"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakePairing{creds: testCreds(tc.credsID)}
+			store := newStore()
+			_, err := Pair(t.Context(), PairConfig{
+				Addr: "http://" + testAddr, PairingID: tc.psi, DeviceID: tc.deviceID, Store: store,
+				PIN: func(context.Context) (string, error) { return "3939", nil },
+				Probe: func(context.Context, string) (airplay.ReceiverInfo, error) {
+					return tc.probe, tc.probeErr
+				},
+				start: fake.start,
+			})
+			if err != nil {
+				t.Fatalf("Pair: %v", err)
+			}
+			// Transient-capable: only a found pairing makes Connect use creds.
+			d := &fakeDialer{}
+			c := New(Config{Addr: testAddr, PairingID: tc.connectID, DeviceID: tc.connMAC, Mode: airplay.PairingTransient,
+				Store: store, Dial: d.dial, Probe: noProbe(t)})
+			defer c.ForceClose()
+			if err := c.Connect(t.Context()); err != nil {
+				t.Fatalf("Connect after Pair: %v", err)
+			}
+			if d.auths[0].Creds == nil || d.auths[0].Creds.String() != fake.creds.String() {
+				t.Fatalf("Connect did not use the paired credentials")
+			}
+		})
+	}
+}
+
 func TestPairCancelWhileWaitingForPIN(t *testing.T) {
 	fake := &fakePairing{creds: testCreds("PSI")}
 	store := newStore()
