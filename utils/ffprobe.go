@@ -402,10 +402,10 @@ func formatDuration(t time.Duration) string {
 var (
 	// ErrNoMediaStreams reports a probe without audio, video or subtitle streams.
 	ErrNoMediaStreams = errors.New("no media streams")
-	// ErrUnreadableMedia reports a local file or fd ffprobe rejected as
-	// invalid data: FFmpeg cannot play it either. I/O, permission and
-	// protocol errors are not it, nor URLs (the network) or pipes (an MP4
-	// with a trailing moov fails there yet plays from a file).
+	// ErrUnreadableMedia reports a local file ffprobe rejected as invalid
+	// data: FFmpeg cannot play it either. I/O, permission and protocol
+	// errors are not it, nor URLs (the network) or pipes (an MP4 with a
+	// trailing moov fails there yet plays from a file).
 	ErrUnreadableMedia = errors.New("FFmpeg cannot read the media")
 )
 
@@ -520,7 +520,7 @@ func GetMediaStreamsContext(ctx context.Context, ffmpegPath, input string) (*Med
 			return nil, fmt.Errorf("GetMediaStreamsContext: %w", err)
 		}
 	}
-	streams, err := probeMediaStreams(ctx, ffmpegPath, in, nil)
+	streams, err := probeMediaStreams(ctx, ffmpegPath, in, nil, !isHTTPInput(in))
 	if err != nil {
 		return nil, fmt.Errorf("GetMediaStreamsContext: %w", err)
 	}
@@ -549,11 +549,16 @@ func GetMediaStreamsReaderContext(ctx context.Context, ffmpegPath string, r io.R
 
 	input := io.Reader(r)
 	inputURL := "pipe:0"
+	// A seekable local file is complete even when FFmpeg lacks fd: and
+	// reads it through pipe:0.
+	localFile := false
 	if url := progressiveReaderURL(r); url != "" {
 		input, inputURL = nil, url
 	} else if file, ok := underlyingOSFile(r); ok {
 		input = file
 		inputURL = ffmpegInputForFileContext(ctx, ffmpegPath, file)
+		_, seekErr := file.Seek(0, io.SeekCurrent)
+		localFile = seekErr == nil
 	}
 	if seeker, ok := input.(io.Seeker); ok {
 		offset, seekErr := seeker.Seek(0, io.SeekCurrent)
@@ -568,7 +573,7 @@ func GetMediaStreamsReaderContext(ctx context.Context, ffmpegPath string, r io.R
 			}()
 		}
 	}
-	streams, err = probeMediaStreams(ctx, ffmpegPath, inputURL, input)
+	streams, err = probeMediaStreams(ctx, ffmpegPath, inputURL, input, localFile)
 	if err != nil {
 		return nil, fmt.Errorf("GetMediaStreamsReaderContext: %w", err)
 	}
@@ -584,7 +589,9 @@ func isHTTPInput(input string) bool {
 // read the input.
 const ffmpegInvalidData = "Invalid data found when processing input"
 
-func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Reader) (*MediaStreams, error) {
+// probeMediaStreams runs ffprobe on in. localFile marks a complete local
+// file, whose invalid data means ErrUnreadableMedia.
+func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Reader, localFile bool) (*MediaStreams, error) {
 	ffprobePath, err := ResolveFFprobePath(ffmpegPath)
 	if err != nil {
 		return nil, fmt.Errorf("probeMediaStreams: %w: %w", ErrFFmpegUnavailable, err)
@@ -610,7 +617,7 @@ func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Read
 	switch {
 	case err == nil:
 		return parseMediaStreams(output)
-	case errors.As(err, &exitErr) && in != "pipe:0" && !isHTTPInput(in) && bytes.Contains(exitErr.Stderr, []byte(ffmpegInvalidData)):
+	case errors.As(err, &exitErr) && localFile && bytes.Contains(exitErr.Stderr, []byte(ffmpegInvalidData)):
 		return nil, fmt.Errorf("probeMediaStreams: %w: %w", ErrUnreadableMedia, err)
 	default:
 		return nil, fmt.Errorf("probeMediaStreams: %w", err)

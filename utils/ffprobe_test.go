@@ -255,6 +255,12 @@ func TestGetMediaStreamsUnreadable(t *testing.T) {
 		{name: "file reader", wantUnreadable: true, probe: func(t *testing.T) (*MediaStreams, error) {
 			return GetMediaStreamsReaderContext(context.Background(), ffmpeg, open(t))
 		}},
+		// FFmpeg 4.4 lacks fd:, so the file goes through pipe:0.
+		{name: "file reader without fd protocol", wantUnreadable: true, probe: func(t *testing.T) (*MediaStreams, error) {
+			ffmpegProtocolCache.Store(ffmpeg+"|fd", false)
+			t.Cleanup(func() { ffmpegProtocolCache.Delete(ffmpeg + "|fd") })
+			return GetMediaStreamsReaderContext(context.Background(), ffmpeg, open(t))
+		}},
 		{name: "pipe reader", probe: func(t *testing.T) (*MediaStreams, error) {
 			return GetMediaStreamsReaderContext(context.Background(), ffmpeg, struct{ io.ReadSeeker }{open(t)})
 		}},
