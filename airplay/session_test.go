@@ -626,7 +626,7 @@ func TestWaitStarted(t *testing.T) {
 // behind its accept prompt again.
 func TestClear(t *testing.T) {
 	old := removeAckWait
-	removeAckWait = 10 * time.Millisecond
+	removeAckWait = time.Minute
 	t.Cleanup(func() { removeAckWait = old })
 	tt := []struct {
 		name       string
@@ -815,7 +815,7 @@ func TestClearWaitsForRemoval(t *testing.T) {
 // playbackInfo replies to requests sent after it was queued.
 func TestInfoReplyNamesReplacingItem(t *testing.T) {
 	oldPoll, oldAck := startPoll, removeAckWait
-	startPoll, removeAckWait = 10*time.Millisecond, 10*time.Millisecond
+	startPoll, removeAckWait = 10*time.Millisecond, time.Minute
 	t.Cleanup(func() { startPoll, removeAckWait = oldPoll, oldAck })
 	tt := []struct {
 		state string

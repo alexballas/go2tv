@@ -85,7 +85,7 @@ var (
 	// ErrBadURL reports a media URL that is not http or https.
 	ErrBadURL = errors.New("airplay: media URL must be http or https")
 	// ErrNotRemoved reports a receiver that acknowledged a removal but still
-	// plays the item: Play would queue behind it.
+	// plays the item, or did not say: Play would queue behind it.
 	ErrNotRemoved = errors.New("airplay: receiver kept the removed item")
 	// ErrItemQueued reports Play while an item is queued; the play queue
 	// appends, so Clear it first.
@@ -1004,6 +1004,14 @@ func (s *Session) Clear(ctx context.Context) error {
 		case <-t.C:
 			// Unreported: a receiver answering 200 may keep the item.
 			err = s.removedGone(ctx, id)
+			if errors.Is(err, ErrNotRemoved) {
+				// The report may land while the check is in flight.
+				select {
+				case <-ack:
+					err = nil
+				default:
+				}
+			}
 		case <-ctx.Done():
 			err = ctx.Err()
 		case <-s.done:
