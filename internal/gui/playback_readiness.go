@@ -54,7 +54,8 @@ func (s *FyneScreen) refreshPlaybackReadiness() {
 	airplayHint := s.airplayStatusText()
 	switch {
 	case airplayHint != "":
-		// Connecting, approval on the receiver, pairing or loading an item.
+		// Connecting, approval on the receiver, pairing or loading an item;
+		// each hint already names the device.
 		status = airplayHint
 		toolTip = status
 	case active:
@@ -92,7 +93,7 @@ func (s *FyneScreen) refreshPlaybackReadiness() {
 			device = playingDevice
 		}
 	}
-	if device.addr != "" {
+	if device.addr != "" && airplayHint == "" {
 		status += " · " + device.name
 	}
 	s.playbackStatus.filename = ""
