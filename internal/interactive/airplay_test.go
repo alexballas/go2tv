@@ -60,7 +60,9 @@ func (f *fakeAirPlay) SetVolume(_ context.Context, pct float64) error {
 	f.set = append(f.set, pct)
 	return nil
 }
-func (f *fakeAirPlay) Volume(context.Context) (float64, error) { return f.level, f.levelErr }
+func (f *fakeAirPlay) ReadVolumeDB(context.Context) (float64, error) {
+	return airplay.VolumeDB(f.level), f.levelErr
+}
 func (f *fakeAirPlay) SelectSubtitle(context.Context, int) error {
 	return nil
 }
