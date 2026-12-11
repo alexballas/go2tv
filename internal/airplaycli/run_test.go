@@ -386,6 +386,52 @@ func TestRunRefusedDirectPlayTranscodes(t *testing.T) {
 	}
 }
 
+// A speaker mDNS has not announced yet must still be cast to as a speaker:
+// as a video receiver it refuses the play queue SETUP.
+func TestRunSpeakerTarget(t *testing.T) {
+	var speaker airplay.Features
+	speaker[0] = 1<<airplay.FeatureAudio | 1<<airplay.FeatureUnifiedControl
+	pi := airplay.ReceiverInfo{Name: "Pi Speaker", Model: "Shairport Sync", Features: speaker}
+	tt := []struct {
+		name     string
+		mdns     bool
+		probeErr error
+		want     bool
+	}{
+		{name: "announced", mdns: true, want: true},
+		{name: "unannounced, read from /info", want: true},
+		{name: "unreadable /info still dials", probeErr: errors.New("timeout")},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			errDialed := errors.New("dialed")
+			var got airplaycast.Config
+			d := newTestDeps(&fakeReceiver{dialErr: errDialed}, &fakeMedia{}, nil)
+			newClient := d.newClient
+			d.newClient = func(cfg airplaycast.Config) *airplaycast.Client {
+				got = cfg
+				cfg.DialAudio = func(context.Context, string, airplay.Auth, airplay.Options) (airplaycast.AudioSession, error) {
+					return nil, errDialed
+				}
+				return newClient(cfg)
+			}
+			d.receiver = func(string) (airplay.ReceiverInfo, bool) { return pi, tc.mdns }
+			d.probe = func(context.Context, string) (airplay.ReceiverInfo, error) { return pi, tc.probeErr }
+			store := newStore(t)
+			if err := store.Save(airplaycreds.Record{ReceiverID: "psi-1", Addr: "192.0.2.1:7000", Credentials: testCreds()}); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			err := run(context.Background(), Config{Target: testTarget, MediaPath: "song.mp3", Store: store, Out: io.Discard}, nil, d)
+			if !errors.Is(err, errDialed) {
+				t.Fatalf("Run error = %v, want the dial error", err)
+			}
+			if got.AudioOnly != tc.want || (tc.want && got.Model != pi.Model) {
+				t.Fatalf("AudioOnly %v model %q, want speaker %v with model %q", got.AudioOnly, got.Model, tc.want, pi.Model)
+			}
+		})
+	}
+}
+
 func TestSessionSkipRestartsBeyondProducedRange(t *testing.T) {
 	rcv := &fakeReceiver{st: airplay.Status{State: "playing", Started: true, Rate: 1, Position: 10 * time.Second,
 		Seekable: airplay.TimeRange{End: 20 * time.Second}}}

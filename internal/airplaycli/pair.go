@@ -76,7 +76,7 @@ func pairTarget(ctx context.Context, target string, store airplaycreds.Store, w 
 	}
 	// The announced name and pairing mode: macOS refuses /info before
 	// pairing, so the record would otherwise be listed by address.
-	info := d.receiverInfo(ctx, addr)
+	info, _ := d.receiverInfo(ctx, addr)
 	mode := info.PairingMode()
 	if mode == airplay.PairingTransient {
 		name := cmp.Or(info.Name, hostOf(addr))
@@ -142,18 +142,19 @@ func (d deps) pinLess(ctx context.Context, addr string, info airplay.ReceiverInf
 	return false, fmt.Errorf("pinLess: %w", err)
 }
 
-// receiverInfo is what mDNS announced for addr, else its /info when readable.
-func (d deps) receiverInfo(ctx context.Context, addr string) airplay.ReceiverInfo {
+// receiverInfo is what mDNS announced for addr, else its /info when
+// readable; ok=false when neither is known.
+func (d deps) receiverInfo(ctx context.Context, addr string) (airplay.ReceiverInfo, bool) {
 	if info, ok := d.lookup(addr); ok || d.probe == nil {
-		return info
+		return info, ok
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	info, err := d.probe(ctx, hostPort(addr))
 	if err != nil {
-		return airplay.ReceiverInfo{}
+		return airplay.ReceiverInfo{}, false
 	}
-	return info
+	return info, true
 }
 
 // openStdin is stdin, which Close leaves open.
