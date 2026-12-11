@@ -39,6 +39,9 @@ const (
 	probeTimeout = 5 * time.Second
 	// defaultUnmuteLevel is restored by unmute when no level is known.
 	defaultUnmuteLevel = 50
+	// volumeReadWait bounds how long a mute or unmute without a known level
+	// waits for the background level read.
+	volumeReadWait = 3 * time.Second
 )
 
 // Session is the part of *airplay.Session the client uses.
@@ -164,6 +167,9 @@ type Client struct {
 
 	// bg tracks background volume reads; Close waits for them.
 	bg sync.WaitGroup
+	// volumeRead is closed once the background level read of readSess ends.
+	volumeRead chan struct{}
+	readSess   Session
 
 	closeCtx    context.Context
 	closeCancel context.CancelFunc
@@ -605,11 +611,16 @@ func (c *Client) applyVolume(ctx context.Context, sess Session) {
 func (c *Client) readReceiverVolume(sess Session) {
 	c.stateMu.Lock()
 	skip := c.volumeSet || c.volumeNo || c.readNo
+	done := make(chan struct{})
+	if !skip {
+		c.volumeRead, c.readSess = done, sess
+	}
 	c.stateMu.Unlock()
 	if skip {
 		return
 	}
 	c.bg.Go(func() {
+		defer close(done) // after the reading is noted
 		db, err := sess.ReadVolumeDB(c.closeCtx)
 		model := c.model(sess)
 		c.stateMu.Lock()
@@ -783,17 +794,39 @@ func (c *Client) SetVolume(ctx context.Context, pct int) error {
 	})
 }
 
+// awaitVolumeRead waits, bounded, for sess's background level read while no
+// level is known. A mute sent first would make the receiver report silence
+// (macOS answers -30), losing the level unmute restores.
+func (c *Client) awaitVolumeRead(ctx context.Context, sess Session) {
+	c.stateMu.Lock()
+	done := c.volumeRead
+	wait := (!c.volumeKnown || c.volumeGuess) && done != nil && c.readSess == sess
+	c.stateMu.Unlock()
+	if !wait {
+		return
+	}
+	t := time.NewTimer(volumeReadWait)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+	case <-ctx.Done():
+	}
+}
+
 // SetMuted mutes or restores the remembered level; unmute picks
-// defaultUnmuteLevel when that level is unknown or silent. A mute while the
-// level is unknown (its read still in flight) lets a late reading set the
-// level unmute restores. Receivers have no mute flag: mute is the lowest
-// level (silence), which the receiver keeps after the session ends, like a
-// muted TV. The next session reads it back (applyVolume) and reports Muted.
+// defaultUnmuteLevel when that level is unknown or silent. Without a known
+// level it first waits (bounded) for the receiver level read; a mute made
+// when that wait ends unanswered lets a late reading still set the level
+// unmute restores. Receivers have no mute flag: mute is the lowest level
+// (silence), which the receiver keeps after the session ends, like a muted
+// TV. The next session reads it back (applyVolume) and reports Muted.
 func (c *Client) SetMuted(ctx context.Context, muted bool) error {
 	if c.volumeUnsupported() {
 		return fmt.Errorf("SetMuted: %w", ErrVolumeUnsupported)
 	}
 	return c.control(ctx, "SetMuted", func(ctx context.Context, sess Session) error {
+		c.awaitVolumeRead(ctx, sess)
 		c.stateMu.Lock()
 		wasGuess := c.volumeGuess
 		level, guess := c.volume, !c.volumeKnown || wasGuess
