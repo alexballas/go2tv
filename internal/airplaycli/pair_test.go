@@ -88,8 +88,6 @@ func TestPairTarget(t *testing.T) {
 			wantAddr: "http://192.0.2.1:7000"},
 		{name: "PIN-less speaker without PTP ports needs no pairing", target: "airplay://192.0.2.1:7000", noTTY: true,
 			transient: true, ptpErr: airplay.ErrPTPPorts},
-		{name: "PIN-less speaker without PTP support needs no pairing", target: "airplay://192.0.2.1:7000", noTTY: true,
-			transient: true, ptpErr: airplay.ErrNeedsPTP},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {

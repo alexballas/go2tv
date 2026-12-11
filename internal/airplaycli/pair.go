@@ -133,7 +133,7 @@ func (d deps) pinLess(ctx context.Context, addr string, info airplay.ReceiverInf
 		return true, nil
 	case errors.Is(err, airplaycast.ErrPairingRequired):
 		return false, nil
-	case errors.Is(err, airplay.ErrNeedsPTP), errors.Is(err, airplay.ErrNoPTPReply):
+	case errors.Is(err, airplay.ErrNeedsPTP):
 		// The speaker took the PIN-less pair-setup, then refused NTP timing;
 		// only PTP timing failed, which pairing does not fix.
 		fmt.Fprintf(w, "Casting to %s needs PTP timing: %v\n", name, err)
