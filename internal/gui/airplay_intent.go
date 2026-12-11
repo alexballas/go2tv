@@ -1,0 +1,167 @@
+package gui
+
+import fyne "github.com/alexballas/refyne/v2"
+
+// airplayIntent holds volume presses made while an AirPlay cast connects or
+// loads; the item applies them once it plays (airplayApplyIntent).
+type airplayIntent struct {
+	// delta is the summed volume steps.
+	delta int
+	// mute is set when muted holds a mute choice.
+	mute, muted bool
+}
+
+// startingLocked reports a cast connecting or loading. The caller holds mu.
+func (rt *airplayRuntime) startingLocked() bool {
+	return rt.startupAction != 0 || rt.loadAction != 0
+}
+
+// settleIntentLocked drops the intent once no cast starts and reports a
+// dropped mute, whose button must show unmuted again. The caller holds mu.
+func (rt *airplayRuntime) settleIntentLocked() (droppedMute bool) {
+	if rt.startingLocked() {
+		return false
+	}
+	droppedMute = rt.intent.mute && rt.intent.muted
+	rt.intent = airplayIntent{}
+	return droppedMute
+}
+
+// airplayStartingEnded refreshes the UI once a startup ended without its
+// item playing: mobile volume controls follow airplayCastStarting.
+func airplayStartingEnded(screen *FyneScreen, droppedMute bool) {
+	if droppedMute {
+		airplayShowMuted(screen, false)
+	}
+	fyne.Do(screen.refreshPlaybackReadiness)
+}
+
+// airplayBeginStartup marks actionID's AirPlay cast as starting: volume
+// presses wait for its item instead of failing. Call end once the startup is
+// over.
+func airplayBeginStartup(screen *FyneScreen, actionID uint64) (end func()) {
+	rt := airplayRT(screen)
+	rt.mu.Lock()
+	dropped := rt.intent.mute && rt.intent.muted
+	rt.startupAction, rt.intent = actionID, airplayIntent{}
+	rt.mu.Unlock()
+	if dropped {
+		airplayShowMuted(screen, false)
+	}
+	return func() {
+		rt.mu.Lock()
+		ended := rt.startupAction == actionID
+		if ended {
+			rt.startupAction = 0
+		}
+		dropped := rt.settleIntentLocked()
+		ended = ended && !rt.startingLocked()
+		rt.mu.Unlock()
+		if ended || dropped {
+			airplayStartingEnded(screen, dropped)
+		}
+	}
+}
+
+// airplayEndLoad ends actionID's load when its item does not play.
+func airplayEndLoad(screen *FyneScreen, actionID uint64) {
+	rt := airplayRT(screen)
+	rt.mu.Lock()
+	ended := rt.loadAction == actionID
+	if ended {
+		rt.loadAction = 0
+	}
+	dropped := rt.settleIntentLocked()
+	ended = ended && !rt.startingLocked()
+	rt.mu.Unlock()
+	if ended || dropped {
+		airplayStartingEnded(screen, dropped)
+	}
+}
+
+// airplayTakeIntent ends the startup once actionID's item plays and returns
+// the presses it must apply. Later presses reach the playing cast. A
+// replaced action takes nothing: a newer cast keeps its startup and presses.
+func airplayTakeIntent(screen *FyneScreen, actionID uint64) airplayIntent {
+	// The action check takes screen.mu: never nest it inside rt.mu.
+	current := screen.isChromecastActionCurrent(actionID)
+	rt := airplayRT(screen)
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.loadAction == actionID {
+		rt.loadAction = 0
+	}
+	// Action IDs grow: a newer startup began after the check above.
+	if !current || rt.startupAction > actionID {
+		return airplayIntent{}
+	}
+	in := rt.intent
+	rt.startupAction, rt.intent = 0, airplayIntent{}
+	return in
+}
+
+// airplayDeferMute holds a mute press while a cast starts and shows it; it
+// returns false, doing nothing, otherwise. Unmute takes a held mute back.
+func airplayDeferMute(screen *FyneScreen, muted bool) bool {
+	rt := airplayRT(screen)
+	rt.mu.Lock()
+	held := rt.startingLocked()
+	switch {
+	case !held:
+	case !muted && rt.intent.mute && rt.intent.muted:
+		rt.intent.mute = false
+	default:
+		rt.intent.mute, rt.intent.muted = true, muted
+	}
+	rt.mu.Unlock()
+	if held {
+		airplayShowMuted(screen, muted)
+	}
+	return held
+}
+
+// airplayDeferVolume holds a volume step while a cast starts; it returns
+// false, doing nothing, otherwise. A level change unmutes, so it replaces a
+// held mute.
+func airplayDeferVolume(screen *FyneScreen, delta int) bool {
+	rt := airplayRT(screen)
+	rt.mu.Lock()
+	held := rt.startingLocked()
+	if held {
+		rt.intent.delta = min(max(rt.intent.delta+delta, -100), 100)
+		rt.intent.mute = false
+	}
+	rt.mu.Unlock()
+	if held {
+		airplayShowMuted(screen, false)
+	}
+	return held
+}
+
+// airplayApplyIntent applies presses held while the playing item started.
+// Call it off the UI thread.
+func airplayApplyIntent(screen *FyneScreen, in airplayIntent) {
+	// On failure the status watcher shows the receiver's real mute state.
+	if in.delta != 0 {
+		if _, err := airplayAdjustVolume(screen, in.delta); err != nil {
+			airplayControlFailed(screen, err, "could not send volume action")
+			return
+		}
+	}
+	if !in.mute {
+		return
+	}
+	if err := airplaySetMuted(screen, in.muted); err != nil {
+		airplayControlFailed(screen, err, "could not send mute action")
+		return
+	}
+	airplayShowMuted(screen, in.muted)
+}
+
+// airplayCastStarting reports an AirPlay cast connecting or loading.
+func (s *FyneScreen) airplayCastStarting() bool {
+	rt := airplayRT(s)
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.startingLocked()
+}

@@ -897,10 +897,12 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 	if target.device.deviceType == devices.DeviceTypeAirPlay {
 		// Shares the cast-action generation with Chromecast.
 		actionID := screen.nextChromecastActionID()
+		endAirPlayStartup := airplayBeginStartup(screen, actionID)
 		permitHandedOff = true
 		go func() {
 			defer finishStartup()
 			defer releasePermit()
+			defer endAirPlayStartup()
 			if err := screen.waitDLNATeardown(startupCtx); err != nil {
 				return
 			}
@@ -3100,9 +3102,12 @@ func volumeAction(screen *FyneScreen, up bool) {
 	}()
 }
 
-// airplayVolumeAction steps the playing AirPlay cast's volume. Call it off
-// the UI thread.
+// airplayVolumeAction steps the playing AirPlay cast's volume; while one
+// starts, its item applies the step. Call it off the UI thread.
 func airplayVolumeAction(screen *FyneScreen, up bool) {
+	if airplayDeferVolume(screen, airplayVolumeDelta(up)) {
+		return
+	}
 	level, err := airplayAdjustVolume(screen, airplayVolumeDelta(up))
 	if err != nil {
 		airplayControlFailed(screen, err, "could not send volume action")
@@ -3113,9 +3118,12 @@ func airplayVolumeAction(screen *FyneScreen, up bool) {
 	}
 }
 
-// airplayMuteAction mutes or restores the playing AirPlay cast. Call it off
-// the UI thread.
+// airplayMuteAction mutes or restores the playing AirPlay cast; while one
+// starts, its item applies the choice. Call it off the UI thread.
 func airplayMuteAction(screen *FyneScreen, muted bool) {
+	if airplayDeferMute(screen, muted) {
+		return
+	}
 	if err := airplaySetMuted(screen, muted); err != nil {
 		airplayControlFailed(screen, err, "could not send mute action")
 		return

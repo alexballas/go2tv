@@ -165,6 +165,11 @@ type airplayRuntime struct {
 	// Compatibility probe results and the running probe.
 	compat      map[airplayCompatKey]utils.AirPlayDecision
 	compatProbe *airplayCompatProbe
+	// startupAction is the action of a starting cast, loadAction the one
+	// loading an item; 0 when none. Volume presses meanwhile wait in intent.
+	startupAction uint64
+	loadAction    uint64
+	intent        airplayIntent
 }
 
 // airplayRT returns screen's AirPlay runtime state.
@@ -231,6 +236,7 @@ func airplayRunItem(ctx context.Context, screen *FyneScreen, actionID uint64, de
 	rt := airplayRT(screen)
 	rt.mu.Lock()
 	rt.userClient, rt.userAction = client, actionID
+	rt.loadAction = actionID
 	rt.mu.Unlock()
 	loading := lang.L("Loading media…")
 	if dev.name != "" {
@@ -245,6 +251,7 @@ func airplayRunItem(ctx context.Context, screen *FyneScreen, actionID uint64, de
 	}
 	if ctx.Err() != nil || !screen.isChromecastActionCurrent(actionID) {
 		// Stopped or replaced while loading: this item must not play on.
+		airplayEndLoad(screen, actionID)
 		airplayAbandonClient(screen, actionID, client)
 		if p != nil {
 			p.Cleanup()
@@ -252,11 +259,13 @@ func airplayRunItem(ctx context.Context, screen *FyneScreen, actionID uint64, de
 		return
 	}
 	if err != nil {
+		airplayEndLoad(screen, actionID)
 		airplayFailItem(ctx, screen, actionID, err)
 		return
 	}
 	old, ok := screen.installAirPlayMediaForAction(actionID, p)
 	if !ok {
+		airplayEndLoad(screen, actionID)
 		airplayAbandonClient(screen, actionID, client)
 		p.Cleanup()
 		return
@@ -281,6 +290,8 @@ func airplayRunItem(ctx context.Context, screen *FyneScreen, actionID uint64, de
 	screen.updateScreenState("Playing")
 	setPlayPauseView("Pause", screen)
 	airplayItemStarted(screen, in)
+	// Before the watcher: its first poll shows the applied mute state.
+	airplayApplyIntent(screen, airplayTakeIntent(screen, actionID))
 	airplayStartWatcher(screen, actionID, client)
 }
 
@@ -447,7 +458,12 @@ func airplayClearProgress(screen *FyneScreen) {
 	rt.mu.Lock()
 	rt.item, rt.hasItem = airplayPlayInput{}, false
 	rt.progClient, rt.progAction, rt.duration, rt.seekable = nil, 0, 0, false
+	// A load in progress keeps its presses; it settles them itself.
+	dropped := rt.settleIntentLocked()
 	rt.mu.Unlock()
+	if dropped {
+		airplayShowMuted(screen, false)
+	}
 }
 
 // airplayFailItem reports err for a current action and resets the UI. A

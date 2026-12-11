@@ -150,8 +150,9 @@ func (s *FyneScreen) clearDeviceSelection() {
 // volumeAvailable reports whether volume commands have a reachable target.
 func (s *FyneScreen) volumeAvailable() bool {
 	if s.airplayVolumeTarget() {
-		// AirPlay volume needs the cast's session; some receivers refuse it.
-		return s.activeAirPlayClient() != nil && !s.airplayVolumeIsUnsupported()
+		// AirPlay volume needs the cast's session (a starting one applies
+		// presses once it plays); some receivers refuse it.
+		return (s.activeAirPlayClient() != nil || s.airplayCastStarting()) && !s.airplayVolumeIsUnsupported()
 	}
 	if s.getActiveDevice().addr != "" {
 		return true
