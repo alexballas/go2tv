@@ -1,6 +1,9 @@
 package gui
 
-import fyne "github.com/alexballas/refyne/v2"
+import (
+	fyne "github.com/alexballas/refyne/v2"
+	"go2tv.app/go2tv/v2/internal/airplaycast"
+)
 
 // airplayIntent holds volume presses made while an AirPlay cast connects or
 // loads; the item applies them once it plays (airplayApplyIntent).
@@ -37,8 +40,8 @@ func airplayStartingEnded(screen *FyneScreen, droppedMute bool) {
 }
 
 // airplayBeginStartup marks actionID's AirPlay cast as starting: volume
-// presses wait for its item instead of failing. Call end once the startup is
-// over.
+// presses wait for its item instead of failing, and mobile volume controls
+// enable (airplayCastStarting). Call end once the startup is over.
 func airplayBeginStartup(screen *FyneScreen, actionID uint64) (end func()) {
 	rt := airplayRT(screen)
 	rt.mu.Lock()
@@ -48,6 +51,7 @@ func airplayBeginStartup(screen *FyneScreen, actionID uint64) (end func()) {
 	if dropped {
 		airplayShowMuted(screen, false)
 	}
+	fyne.Do(screen.refreshPlaybackReadiness)
 	return func() {
 		rt.mu.Lock()
 		ended := rt.startupAction == actionID
@@ -79,25 +83,55 @@ func airplayEndLoad(screen *FyneScreen, actionID uint64) {
 	}
 }
 
-// airplayTakeIntent ends the startup once actionID's item plays and returns
-// the presses it must apply. Later presses reach the playing cast. A
-// replaced action takes nothing: a newer cast keeps its startup and presses.
-func airplayTakeIntent(screen *FyneScreen, actionID uint64) airplayIntent {
+// airplayBeginLoad marks actionID's item as loading on client. It returns
+// false, marking nothing, for a replaced action: an older skip or restart
+// must not take over a newer item's load or client.
+func airplayBeginLoad(screen *FyneScreen, actionID uint64, client *airplaycast.Client) bool {
 	// The action check takes screen.mu: never nest it inside rt.mu.
 	current := screen.isChromecastActionCurrent(actionID)
 	rt := airplayRT(screen)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if rt.loadAction == actionID {
-		rt.loadAction = 0
+	// Action IDs grow: a newer item began loading after the check above.
+	if !current || actionID < rt.userAction {
+		return false
 	}
-	// Action IDs grow: a newer startup began after the check above.
-	if !current || rt.startupAction > actionID {
-		return airplayIntent{}
+	rt.userClient, rt.userAction = client, actionID
+	rt.loadAction = actionID
+	return true
+}
+
+// airplayFinishStartup applies the presses held while actionID's item
+// started, then ends the startup; later presses reach the playing cast.
+// Presses made while it applies wait too and are applied next, in order. A
+// replaced action applies nothing: a newer cast keeps its startup and
+// presses. Call it off the UI thread.
+func airplayFinishStartup(screen *FyneScreen, actionID uint64) {
+	rt := airplayRT(screen)
+	for {
+		// The action check takes screen.mu: never nest it inside rt.mu.
+		current := screen.isChromecastActionCurrent(actionID)
+		rt.mu.Lock()
+		// Action IDs grow: a newer startup or load began after the check
+		// above.
+		if !current || rt.startupAction > actionID || rt.loadAction > actionID {
+			rt.mu.Unlock()
+			airplayEndLoad(screen, actionID)
+			return
+		}
+		in := rt.intent
+		if in == (airplayIntent{}) {
+			if rt.loadAction == actionID {
+				rt.loadAction = 0
+			}
+			rt.startupAction = 0
+			rt.mu.Unlock()
+			return
+		}
+		rt.intent = airplayIntent{}
+		rt.mu.Unlock()
+		airplayApplyIntent(screen, in)
 	}
-	in := rt.intent
-	rt.startupAction, rt.intent = 0, airplayIntent{}
-	return in
 }
 
 // airplayDeferMute holds a mute press while a cast starts and shows it; it
