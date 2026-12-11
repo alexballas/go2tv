@@ -983,36 +983,49 @@ func TestReceiverVolumeReadLosesToSetVolume(t *testing.T) {
 }
 
 // A receiver that rejects the read or leaves it unanswered is not asked
-// again: an unanswered read ends the session. A read lost with a session
-// that ended otherwise is retried, or a receiver left muted shows unmuted.
+// again: an unanswered read ends the session. A read lost with its session
+// is retried once: the session may have ended for another reason (else a
+// receiver left muted shows unmuted), or the read ended it (else every cast
+// dies).
 func TestReceiverVolumeReadFailureRetry(t *testing.T) {
 	ctx := context.Background()
+	lost := fmt.Errorf("ReadVolumeDB: %w: %w", airplay.ErrConnectionLost, io.EOF)
 	tt := []struct {
-		name      string
-		readErr   error
-		readEnds  bool
-		wantReads int
+		name     string
+		readErr  error
+		readEnds bool
+		// failing is how many sessions fail the read; later ones answer.
+		failing   int
+		wantReads int // over 3 loads
 	}{
-		{name: "rejected", readErr: fmt.Errorf("ReadVolumeDB: %w", airplay.ErrVolumeUnsupported), wantReads: 1},
-		{name: "unanswered", readErr: fmt.Errorf("ReadVolumeDB: %w: %w", airplay.ErrConnectionLost, os.ErrDeadlineExceeded), readEnds: true, wantReads: 1},
-		{name: "session ended", readErr: fmt.Errorf("ReadVolumeDB: %w: %w", airplay.ErrConnectionLost, io.EOF), readEnds: true, wantReads: 2},
+		{name: "rejected", readErr: fmt.Errorf("ReadVolumeDB: %w", airplay.ErrVolumeUnsupported), failing: 1, wantReads: 1},
+		{name: "unanswered", readErr: fmt.Errorf("ReadVolumeDB: %w: %w", airplay.ErrConnectionLost, os.ErrDeadlineExceeded), readEnds: true, failing: 1, wantReads: 1},
+		{name: "lost once", readErr: lost, readEnds: true, failing: 1, wantReads: 3},
+		{name: "lost every time", readErr: lost, readEnds: true, failing: 3, wantReads: 2},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &fakeDialer{next: func(i int) (*fakeSession, error) {
 				s := newFakeSession()
-				if i == 0 {
+				s.recvDB, s.recvKnown = airplay.VolumeDB(50), true
+				if i < tc.failing {
 					s.readErr, s.readEnds = tc.readErr, tc.readEnds
 				}
 				return s, nil
 			}}
 			c := loadedClient(t, d)
 			c.bg.Wait()
-			if err := c.Load(ctx, LoadRequest{URL: "http://h/b.mp4", SubtitleTrack: -1}); err != nil {
-				t.Fatalf("Load after failed read: %v", err)
+			for _, url := range []string{"http://h/b.mp4", "http://h/c.mp4"} {
+				if err := c.Load(ctx, LoadRequest{URL: url, SubtitleTrack: -1}); err != nil {
+					t.Fatalf("Load after failed read: %v", err)
+				}
+				c.bg.Wait()
 			}
-			c.bg.Wait()
-			if n := d.session(0).readCount() + d.session(1).readCount(); n != tc.wantReads {
+			n := 0
+			for i := range 3 {
+				n += d.session(i).readCount()
+			}
+			if n != tc.wantReads {
 				t.Fatalf("receiver asked %d times, want %d", n, tc.wantReads)
 			}
 		})

@@ -154,6 +154,7 @@ type Client struct {
 	muted       bool
 	volumeNo    bool // receiver rejected SET volume
 	readNo      bool // receiver failed a background volume read
+	readLost    bool // a background volume read went with its session
 
 	// bg tracks background volume reads; Close waits for them.
 	bg sync.WaitGroup
@@ -593,8 +594,8 @@ func (c *Client) applyVolume(ctx context.Context, sess Session) {
 // across sessions, so one left muted (by go2tv or another sender) starts
 // muted. Load never waits for it, and a receiver that rejects it or leaves
 // it unanswered is not asked again: an unanswered read ends the session. A
-// read cut short by the session ending for another reason says nothing of
-// the receiver, so the next session reads again.
+// read lost with its session may have ended it (a receiver dropping the
+// connection on it) or not, so it is retried once.
 func (c *Client) readReceiverVolume(sess Session) {
 	c.stateMu.Lock()
 	skip := c.volumeSet || c.volumeNo || c.readNo
@@ -611,7 +612,11 @@ func (c *Client) readReceiverVolume(sess Session) {
 			// Stopped or replaced meanwhile.
 		case err != nil:
 			c.log.Debug("airplay: read volume", "error", err)
-			if errors.Is(err, ErrVolumeUnsupported) || timedOut(err) || ended(sess) == nil {
+			lost := !errors.Is(err, ErrVolumeUnsupported) && !timedOut(err) && ended(sess) != nil
+			switch {
+			case lost && !c.readLost:
+				c.readLost = true
+			default:
 				c.readNo = true
 			}
 		default:
