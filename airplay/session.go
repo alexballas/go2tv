@@ -84,6 +84,9 @@ var (
 
 	// ErrBadURL reports a media URL that is not http or https.
 	ErrBadURL = errors.New("airplay: media URL must be http or https")
+	// ErrNotRemoved reports a receiver that acknowledged a removal but still
+	// plays the item: Play would queue behind it.
+	ErrNotRemoved = errors.New("airplay: receiver kept the removed item")
 	// ErrItemQueued reports Play while an item is queued; the play queue
 	// appends, so Clear it first.
 	ErrItemQueued = errors.New("airplay: an item is already queued")
@@ -663,7 +666,10 @@ func (s *Session) answerItem(ev, info map[string]any) (string, bool) {
 // the item cur. An item replacing another takes unnamed events only once
 // one named it: a late unnamed stop of the removed item (LG sends stops
 // without uuid) must not end it. Only a fetch failure of its own URL
-// counts before. The caller holds s.mu.
+// counts before. Trade-off: a receiver refusing the new item with nothing
+// but an unnamed stop fails by start timeout, not at once; no capture shows
+// whether a removed item can still stop later. LG and macOS name the item
+// in their refusals (error, itemRemoved). The caller holds s.mu.
 func (s *Session) concerns(ev map[string]any, cur, id string, named bool) bool {
 	switch {
 	case cur == "":
@@ -996,6 +1002,8 @@ func (s *Session) Clear(ctx context.Context) error {
 		select {
 		case <-ack:
 		case <-t.C:
+			// Unreported: a receiver answering 200 may keep the item.
+			err = s.removedGone(ctx, id)
 		case <-ctx.Done():
 			err = ctx.Err()
 		case <-s.done:
@@ -1210,10 +1218,23 @@ func (s *Session) SelectSubtitle(ctx context.Context, id int) error {
 // PlaybackInfo asks the receiver for a fresh status. When it does not answer
 // within a short wait, the last known status is returned.
 func (s *Session) PlaybackInfo(ctx context.Context) (Status, error) {
+	s.mu.Lock()
+	item := s.item
+	s.mu.Unlock()
+	if _, _, err := s.askInfo(ctx, item); err != nil {
+		return s.Status(), fmt.Errorf("PlaybackInfo: %w", err)
+	}
+	return s.Status(), nil
+}
+
+// askInfo sends a playbackInfo request and returns the reply's info; ok is
+// false when none came within infoWait. A reply without an item counts for
+// item (see answerItem); "" credits none.
+func (s *Session) askInfo(ctx context.Context, item string) (info map[string]any, ok bool, err error) {
 	id := s.msgID.Add(1)
 	reply := make(chan map[string]any, 1)
 	s.mu.Lock()
-	s.waiting[id] = infoWaiter{reply: reply, item: s.item}
+	s.waiting[id] = infoWaiter{reply: reply, item: item}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -1221,17 +1242,40 @@ func (s *Session) PlaybackInfo(ctx context.Context) (Status, error) {
 		s.mu.Unlock()
 	}()
 	if err := s.command(ctx, map[string]any{"type": "playbackInfo", "kind": "request", "messageID": id}); err != nil {
-		return s.Status(), fmt.Errorf("PlaybackInfo: %w", err)
+		return nil, false, err
 	}
 	select {
-	case <-reply:
+	case info = <-reply:
+		return info, true, nil
 	case <-time.After(infoWait):
+		return nil, false, nil
 	case <-ctx.Done():
-		return s.Status(), fmt.Errorf("PlaybackInfo: %w", ctx.Err())
+		return nil, false, ctx.Err()
 	case <-s.done:
-		return s.Status(), fmt.Errorf("PlaybackInfo: %w", ErrClosed)
+		return nil, false, ErrClosed
 	}
-	return s.Status(), nil
+}
+
+// removedGone checks, with a playbackInfo request, whether a removal the
+// receiver did not report took effect: the reply must not name the removed
+// item, nor show an unnamed item playing (receivers naming none).
+func (s *Session) removedGone(ctx context.Context, removed string) error {
+	info, ok, err := s.askInfo(ctx, "")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: no reply to check it", ErrNotRemoved)
+	}
+	id, named := eventItem(info)
+	state, _ := info["playbackState"].(string)
+	switch {
+	case named && id == removed:
+		return ErrNotRemoved
+	case !named && (state == "playing" || state == "paused" || state == "loading"):
+		return fmt.Errorf("%w: an unnamed item is %s", ErrNotRemoved, state)
+	}
+	return nil
 }
 
 // Status returns the last status reported by the receiver.
