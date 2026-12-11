@@ -2052,6 +2052,7 @@ func (c *Controller) completePlay(completion playCompletion) {
 		s.pending = nil
 		s.mutation = false
 		s.active, s.state, s.position, s.duration, s.lastError, s.terminal = completion.session, PlaybackStatePlaying, 0, 0, "", ""
+		s.noteLevelSession(completion.session.target, false)
 		if s.mediaQueueID == completion.session.itemID || s.mediaQueueID == "" && sameMediaPath(s.media, completion.session.media) {
 			s.setSelectedMedia(cloneMediaRef(completion.session.media))
 		}
@@ -2493,15 +2494,15 @@ func (c *Controller) deviceControl(ctx context.Context, mutation Mutation, call 
 }
 
 // noteLevelSession records whose level volume and muted are about to hold: an
-// AirPlay session's mute is per session (receivers have no mute flag). Moving
-// off an AirPlay session drops its mute: other renderers' monitors never
-// report mute, so it would stick to them.
+// AirPlay session's mute is per session (receivers have no mute flag). A
+// change of owner drops the mute: it belongs to the previous renderer, and
+// only AirPlay monitors report mute, so it would stick to the new one.
 func (s *actorState) noteLevelSession(target playback.Device, transient bool) {
 	next := ""
 	if !transient && target.Protocol == protocolAirPlay {
 		next = target.ID
 	}
-	if s.levelSession != "" && s.levelSession != next {
+	if s.levelSession != next {
 		s.muted = false
 	}
 	s.levelSession = next

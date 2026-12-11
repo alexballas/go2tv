@@ -1916,10 +1916,9 @@ func TestAirPlayReceiverVolumeReachesSnapshot(t *testing.T) {
 	awaitSnapshotState(t, a.c, func(s Snapshot) bool { return !s.HasSession && !s.Muted })
 }
 
-// An AirPlay receiver read as muted must not leave a DLNA TV shown as muted
-// once its session ended: DLNA monitors never report mute to clear it.
-func TestAirPlayMuteDoesNotStickToOtherRenderer(t *testing.T) {
-	ctx := context.Background()
+// newAirPlayAndDLNAController sees an AirPlay receiver "ap" and a DLNA TV "tv".
+func newAirPlayAndDLNAController(t *testing.T) *Controller {
+	t.Helper()
 	monitors := make(chan playback.MonitorConfig, 16)
 	c := New(Config{
 		Discovery: newFakeDiscovery(
@@ -1936,6 +1935,35 @@ func TestAirPlayMuteDoesNotStickToOtherRenderer(t *testing.T) {
 	})
 	t.Cleanup(c.Close)
 	awaitDevices(t, c, 2)
+	return c
+}
+
+// A TV muted through go2tv must not show the AirPlay receiver cast to next
+// as muted while its level is unread.
+func TestDLNAMuteDoesNotStickToAirPlay(t *testing.T) {
+	ctx := context.Background()
+	c := newAirPlayAndDLNAController(t)
+	for _, result := range []Result{
+		c.SelectDevice(ctx, Mutation{}, "tv"),
+		c.SetMute(ctx, Mutation{}, true),
+		c.SelectDevice(ctx, Mutation{}, "ap"),
+		c.SelectMedia(ctx, Mutation{}, testMedia("song.mp3", mediamodel.MediaKindAudio)),
+		c.Play(ctx, PlayRequest{}),
+	} {
+		if !result.OK() {
+			t.Fatal(result)
+		}
+	}
+	if s, _ := c.Snapshot(ctx); !s.HasSession || s.Muted {
+		t.Fatalf("snapshot session %v muted %v, want an unmuted session", s.HasSession, s.Muted)
+	}
+}
+
+// An AirPlay receiver read as muted must not leave a DLNA TV shown as muted
+// once its session ended: DLNA monitors never report mute to clear it.
+func TestAirPlayMuteDoesNotStickToOtherRenderer(t *testing.T) {
+	ctx := context.Background()
+	c := newAirPlayAndDLNAController(t)
 	for _, result := range []Result{
 		c.SelectDevice(ctx, Mutation{}, "ap"),
 		c.SelectMedia(ctx, Mutation{}, testMedia("song.mp3", mediamodel.MediaKindAudio)),
