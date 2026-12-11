@@ -56,6 +56,8 @@ func airplayErrorMessage(err error) string {
 		return lang.L("The speaker did not answer PTP timing. Check that a firewall allows UDP ports 319 and 320.") + airplayNTPHint(err)
 	case errors.Is(err, airplay.ErrNeedsPTP):
 		return lang.L("This speaker needs PTP timing, which Go2TV cannot provide on this device or network.") + airplayNTPHint(err)
+	case errors.Is(err, airplay.ErrSetupRefused):
+		return lang.L("The receiver refused the AirPlay session. It may not support this kind of stream, such as video on a speaker.")
 	case errors.Is(err, airplay.ErrAudioSource):
 		return lang.L("This audio could not be decoded for the AirPlay speaker.")
 	case errors.Is(err, airplaymedia.ErrFFmpegRequired):

@@ -978,6 +978,8 @@ func airplayErr(op string, err error) error {
 		return fmt.Errorf("%s: %w: %w", op, playback.ErrAirPlayPTPPorts, err)
 	case errors.Is(err, airplay.ErrNoPTPReply):
 		return fmt.Errorf("%s: %w: %w", op, playback.ErrAirPlayNoPTPReply, err)
+	case errors.Is(err, airplay.ErrSetupRefused):
+		return fmt.Errorf("%s: %w: %w", op, playback.ErrAirPlaySetupRefused, err)
 	case errors.Is(err, airplaycast.ErrUnsupportedReceiver), errors.Is(err, airplaycast.ErrVolumeUnsupported),
 		errors.Is(err, airplay.ErrNeedsPTP):
 		return fmt.Errorf("%s: %w: %w", op, playback.ErrUnsupported, err)

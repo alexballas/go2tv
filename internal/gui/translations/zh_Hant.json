@@ -376,6 +376,7 @@
     "AirPlay speakers need FFmpeg to play audio. Install it or set its path in Settings.": "AirPlay 揚聲器需要 FFmpeg 才能播放音訊。請安裝它或在設定中設定其路徑。",
     "This audio could not be decoded for the AirPlay speaker.": "無法為 AirPlay 揚聲器解碼此音訊。",
     "This speaker needs PTP timing, which Go2TV cannot provide on this device or network.": "此揚聲器需要 PTP 計時，Go2TV 無法在此裝置或網路上提供。",
+    "The receiver refused the AirPlay session. It may not support this kind of stream, such as video on a speaker.": "接收器拒絕了 AirPlay 工作階段。它可能不支援此類串流，例如在揚聲器上播放影片。",
     "The speaker did not answer PTP timing. Check that a firewall allows UDP ports 319 and 320.": "揚聲器未回應 PTP 計時。請檢查防火牆是否允許 UDP 連接埠 319 和 320。",
     "This speaker needs PTP timing on UDP ports 319 and 320, which Go2TV could not open. Quit other AirPlay apps that use them, such as shairport-sync or OwnTone.": "此揚聲器需要使用 UDP 連接埠 319 和 320 進行 PTP 計時，但 Go2TV 無法開啟這些連接埠。請結束佔用它們的其他 AirPlay 應用程式，例如 shairport-sync 或 OwnTone。",
     "Or allow them with: sudo setcap cap_net_bind_service=+ep %s": "或使用以下指令允許：sudo setcap cap_net_bind_service=+ep %s",

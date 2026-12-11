@@ -889,6 +889,8 @@ func TestAirPlayLoadVerdict(t *testing.T) {
 		// Fixable on this computer: the Web UI must name the ports, not "unsupported".
 		{"PTP ports taken", fmt.Errorf("usePTP: %w", airplay.ErrPTPPorts), false, playback.ErrAirPlayPTPPorts},
 		{"PTP speaker silent", fmt.Errorf("WaitStarted: %w", airplay.ErrNoPTPReply), false, playback.ErrAirPlayNoPTPReply},
+		// The Web UI must explain the refusal, not show raw text.
+		{"setup refused", fmt.Errorf("setupRequest: %w", airplay.ErrSetupRefused), false, playback.ErrAirPlaySetupRefused},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {

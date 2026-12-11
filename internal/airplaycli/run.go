@@ -264,6 +264,8 @@ func (r *runner) connect(ctx context.Context, addr string) error {
 	switch {
 	case notAccepted(err):
 		return r.acceptHint(err)
+	case errors.Is(err, airplay.ErrSetupRefused):
+		return refusedHint(err)
 	case !errors.Is(err, airplaycast.ErrPairingRequired):
 		return err
 	}
@@ -388,10 +390,18 @@ func (r *runner) acceptHint(err error) error {
 	return fmt.Errorf("%w (accept the AirPlay request on %s, then try again)", err, r.name)
 }
 
+// refusedHint explains a session setup a non-Apple receiver refused: it has
+// no accept prompt to answer.
+func refusedHint(err error) error {
+	return fmt.Errorf("%w (the receiver may not support this kind of stream, such as video on a speaker)", err)
+}
+
 func (r *runner) loadError(err error) error {
 	switch {
 	case notAccepted(err):
 		return r.acceptHint(err)
+	case errors.Is(err, airplay.ErrSetupRefused):
+		return refusedHint(err)
 	case errors.Is(err, airplay.ErrCannotFetch):
 		return fmt.Errorf("%w (check that the receiver can reach this computer)", err)
 	case errors.Is(err, airplay.ErrAudioSource):
