@@ -545,6 +545,61 @@ func TestWaitStarted(t *testing.T) {
 			t.Fatalf("WaitStarted = %v, want nil once the item plays", err)
 		}
 	})
+	t.Run("paused before playing is resumed once", func(t *testing.T) {
+		old := startPoll
+		startPoll = 20 * time.Millisecond
+		t.Cleanup(func() { startPoll = old })
+		tt := []struct {
+			name string
+			// starts: the receiver plays after the resume.
+			starts bool
+			want   error
+		}{
+			{name: "receiver that dropped the first setRate starts", starts: true},
+			{name: "receiver that cannot start stays paused", want: ErrStartTimeout},
+		}
+		for _, tc := range tt {
+			t.Run(tc.name, func(t *testing.T) {
+				var s *Session
+				var mu sync.Mutex
+				rates := 0
+				s, _ = testSession(t, Options{StartTimeout: time.Second}, func(req *message, w net.Conn) {
+					reply(w, req, 200, "")
+					if req.first[1] != "/command" {
+						return
+					}
+					cmd, err := decodeEvent(req.body)
+					if err != nil {
+						return
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					switch cmd["type"] {
+					case "setRate":
+						rates++
+					case "playbackInfo":
+						state := "paused"
+						if rates == 2 && tc.starts {
+							state = "playing"
+						}
+						go s.handleEvent(map[string]any{"kind": "response", "messageID": cmd["messageID"], "info": map[string]any{"playbackState": state}})
+					}
+				})
+				if err := s.Play(context.Background(), "http://h/a.m3u8", PlayOptions{}); err != nil {
+					t.Fatalf("Play: %v", err)
+				}
+				s.handleEvent(map[string]any{"type": "playbackState", "name": "paused"})
+				if err := s.WaitStarted(context.Background()); !errors.Is(err, tc.want) {
+					t.Fatalf("WaitStarted = %v, want %v", err, tc.want)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if rates != 2 {
+					t.Fatalf("setRate sent %d times, want Play's and one resume", rates)
+				}
+			})
+		}
+	})
 	t.Run("close unblocks", func(t *testing.T) {
 		s, _ := testSession(t, Options{}, nil)
 		if err := s.Play(context.Background(), "http://h/a.mp4", PlayOptions{}); err != nil {

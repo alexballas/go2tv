@@ -38,9 +38,6 @@ const (
 	feedbackStrikes = 3
 	// infoWait bounds how long PlaybackInfo waits for the receiver's reply.
 	infoWait = 2 * time.Second
-	// startPoll is how often WaitStarted asks for status, for receivers that
-	// skip the playing event.
-	startPoll = 2 * time.Second
 
 	// DefaultAcceptTimeout bounds the steps macOS holds behind its "would like
 	// to AirPlay" prompt (~15s unanswered, then 400).
@@ -196,6 +193,10 @@ func (po PlayOptions) resolve(u *url.URL) MediaType {
 	}
 	return MediaTypeFile
 }
+
+// startPoll is how often WaitStarted asks for status, for receivers that
+// skip the playing event. A variable for tests.
+var startPoll = 2 * time.Second
 
 // verdict is decided once per item by the receiver's first answer.
 type verdict struct {
@@ -875,8 +876,8 @@ func (s *Session) Play(ctx context.Context, rawURL string, po PlayOptions) error
 }
 
 // WaitStarted waits for the receiver's verdict on the item queued by Play:
-// nil once it plays; a pause before that is no start. It fails with
-// ErrCannotFetch (receiver could not reach the URL), ErrCouldNotPlay
+// nil once it plays. A pause before that is no start; it is resumed once.
+// It fails with ErrCannotFetch (receiver could not reach the URL), ErrCouldNotPlay
 // (receiver error, or ErrStartTimeout after PlayOptions.StartTimeout or
 // Options.StartTimeout) or ErrRefused (stopped or dropped before start).
 func (s *Session) WaitStarted(ctx context.Context) error {
@@ -894,6 +895,7 @@ func (s *Session) WaitStarted(ctx context.Context) error {
 	defer timeout.Stop()
 	poll := time.NewTicker(startPoll)
 	defer poll.Stop()
+	nudged := false
 	for {
 		select {
 		case <-v.done:
@@ -912,6 +914,14 @@ func (s *Session) WaitStarted(ctx context.Context) error {
 			return fmt.Errorf("WaitStarted: %w", ErrClosed)
 		case <-poll.C:
 			pctx, cancel := context.WithTimeout(ctx, s.opts.RequestTimeout)
+			if st := s.Status(); !nudged && st.State == "paused" && !st.Started {
+				// Paused before playing: a receiver that dropped Play's
+				// setRate starts now; one that cannot play stays paused.
+				nudged = true
+				if err := s.command(pctx, map[string]any{"type": "setRate", "rate": 1.0}); err != nil {
+					s.log.Debug("airplay: resume paused item", "error", err)
+				}
+			}
 			_, _ = s.PlaybackInfo(pctx)
 			cancel()
 		}
