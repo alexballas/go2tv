@@ -247,7 +247,7 @@ holds private keys and receiver passwords in plain text; delete a record (or the
 file) to forget a receiver.
 
 Go2TV plays compatible files directly. That covers MP4/MOV/M4V with H.264 or
-HEVC, AAC/AC-3/E-AC-3/MP3 audio, and MP3/FLAC/M4A audio files. Other containers
+HEVC, AAC/AC-3/E-AC-3 audio, and MP3/FLAC/M4A audio files. Other containers
 such as MKV are remuxed to HLS without re-encoding. Codecs AirPlay cannot play,
 such as VP9, Opus or MPEG-4 Part 2, are transcoded. Remuxing, transcoding, images,
 stdin input and subtitles need FFmpeg. `-s` subtitles are shown through an HLS
