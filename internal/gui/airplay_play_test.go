@@ -188,9 +188,10 @@ func (s *playFakeAirPlaySession) Play(_ context.Context, url string, _ airplay.P
 	*s.played = append(*s.played, url)
 	return nil
 }
+func (s *playFakeAirPlaySession) Clear(context.Context) error { return nil }
 
 // promptFakeAirPlaySession asks the user to accept go2tv again on Play, as
-// macOS does when a reused client redials for a later item.
+// macOS does when a reused client reconnects for a later item.
 type promptFakeAirPlaySession struct {
 	*fakeAirPlaySession
 	prompt func()
@@ -202,6 +203,7 @@ func (s *promptFakeAirPlaySession) Play(context.Context, string, airplay.PlayOpt
 	}
 	return nil
 }
+func (s *promptFakeAirPlaySession) Clear(context.Context) error { return nil }
 
 // An accept prompt of a later item on the connect-time client must not
 // leave its hint behind once that item plays.
@@ -437,6 +439,7 @@ func (s *loadingFakeAirPlaySession) Play(context.Context, string, airplay.PlayOp
 	close(s.loading)
 	return nil
 }
+func (s *loadingFakeAirPlaySession) Clear(context.Context) error { return nil }
 
 func (s *loadingFakeAirPlaySession) WaitStarted(ctx context.Context) error {
 	select {

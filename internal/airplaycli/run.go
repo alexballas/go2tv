@@ -381,7 +381,7 @@ func (r *runner) say(msg string) {
 }
 
 // notAccepted reports a receiver whose accept prompt went unanswered or was
-// declined; restarts redial and can show it again.
+// declined; a reconnect can show it again.
 func notAccepted(err error) bool {
 	return errors.Is(err, airplay.ErrNotAccepted) || errors.Is(err, airplay.ErrPairingDeclined)
 }

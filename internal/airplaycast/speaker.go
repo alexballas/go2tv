@@ -133,6 +133,9 @@ func (s *speaker) load(ctx context.Context, open PCMOpener, opts airplay.AudioOp
 
 func (s *speaker) Play(context.Context, string, airplay.PlayOptions) error { return errSpeakerURL }
 
+// Clear does nothing: load replaces the stream.
+func (s *speaker) Clear(context.Context) error { return nil }
+
 func (s *speaker) WaitStarted(ctx context.Context) error {
 	return s.timingErr(s.audio.WaitStarted(ctx))
 }

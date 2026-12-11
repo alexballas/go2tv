@@ -848,7 +848,7 @@ func (a *AirPlay) Load(ctx context.Context, req playback.LoadRequest) error {
 	return a.load(ctx, "AirPlay.Load", req)
 }
 
-// LoadOnExisting is Load: the facade replaces a queued item on a fresh session.
+// LoadOnExisting is Load: the facade replaces the queued item on the open session.
 func (a *AirPlay) LoadOnExisting(ctx context.Context, req playback.LoadRequest) error {
 	return a.load(ctx, "AirPlay.LoadOnExisting", req)
 }

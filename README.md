@@ -234,7 +234,8 @@ with the receiver and saves it with the pairings; if the password changes, it
 asks again.
 
 On a Mac, the receiver first shows **"… would like to AirPlay to this Mac"**. It
-appears on first use and again after about 15 minutes idle. Go2TV waits and
+appears on first use and again after about 15 minutes idle; seeks and the next
+item reuse the open connection and do not ask again. Go2TV waits and
 prints `Accept the AirPlay request on <device>`. Click **Accept** within about 15
 seconds, or the cast fails as declined. In **System Settings → General → AirDrop &
 Handoff**, set **Allow AirPlay for** to **Anyone on the same network**.

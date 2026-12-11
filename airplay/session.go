@@ -85,7 +85,7 @@ var (
 	// ErrBadURL reports a media URL that is not http or https.
 	ErrBadURL = errors.New("airplay: media URL must be http or https")
 	// ErrItemQueued reports Play while an item is queued; the play queue
-	// appends, so start a new session to replace it.
+	// appends, so Clear it first.
 	ErrItemQueued = errors.New("airplay: an item is already queued")
 	// ErrRefused reports an item the receiver stopped or dropped before playing.
 	ErrRefused = errors.New("airplay: receiver refused the media")
@@ -836,8 +836,8 @@ func playItem(id, rawURL string, mt MediaType, po PlayOptions) map[string]any {
 }
 
 // Play queues rawURL and starts playback. A session plays one item: Play
-// returns ErrItemQueued until that item ended. Use WaitStarted for the
-// receiver's verdict.
+// returns ErrItemQueued until that item ended or was cleared (Clear). Use
+// WaitStarted for the receiver's verdict.
 func (s *Session) Play(ctx context.Context, rawURL string, po PlayOptions) error {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -886,6 +886,29 @@ func (s *Session) Play(ctx context.Context, rawURL string, po PlayOptions) error
 			return fmt.Errorf("Play: %w", err)
 		}
 	}
+	return nil
+}
+
+// Clear removes the queued item from the receiver's play queue, which stops
+// it, so Play can queue the next one on this session. Replacing the session
+// instead costs a new pairing, which macOS holds behind its accept prompt
+// again unless the user accepted moments before (verified live). It does
+// nothing when no item is queued.
+func (s *Session) Clear(ctx context.Context) error {
+	s.mu.Lock()
+	id := s.item
+	s.mu.Unlock()
+	if id == "" {
+		return nil
+	}
+	if err := s.command(ctx, map[string]any{"type": "removePlayQueueItem", "item": map[string]any{"uuid": id}}); err != nil {
+		return fmt.Errorf("Clear: %w", err)
+	}
+	s.mu.Lock()
+	if s.item == id {
+		s.item = ""
+	}
+	s.mu.Unlock()
 	return nil
 }
 

@@ -27,6 +27,8 @@ type fakeSession struct {
 	mu        sync.Mutex
 	st        airplay.Status
 	playErr   error
+	clearErr  error // fails Clear: a receiver refusing to remove an item
+	clears    int
 	waitErr   error
 	waitBlock bool
 	volErr    error
@@ -70,6 +72,13 @@ func (f *fakeSession) Play(_ context.Context, rawURL string, po airplay.PlayOpti
 	f.urls = append(f.urls, rawURL)
 	f.plays = append(f.plays, po)
 	return f.playErr
+}
+
+func (f *fakeSession) Clear(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.clears++
+	return f.clearErr
 }
 
 func (f *fakeSession) WaitStarted(ctx context.Context) error {
@@ -125,6 +134,7 @@ func (f *fakeSession) ReadVolumeDB(ctx context.Context) (float64, error) {
 	f.mu.Lock()
 	f.reads++
 	gate, reading, asked := f.readGate, f.reading, f.recvDB
+	f.reading = nil
 	f.mu.Unlock()
 	if reading != nil {
 		close(reading)
@@ -574,34 +584,56 @@ func TestGetStatusFailsOnceSessionEnds(t *testing.T) {
 	}
 }
 
-func TestLoadReplacesItemWithFreshSession(t *testing.T) {
-	d := &fakeDialer{}
-	c := loadedClient(t, d)
-	first := d.session(0)
-	if err := c.Load(context.Background(), LoadRequest{URL: "http://h/b.mp4", SubtitleTrack: -1}); err != nil {
-		t.Fatalf("second Load: %v", err)
+// A new session costs a new pairing, which macOS holds behind its accept
+// prompt again: the next item replaces the queued one on the same session.
+func TestLoadReplacesItem(t *testing.T) {
+	tt := []struct {
+		name      string
+		clearErr  error
+		wantDials int
+	}{
+		{name: "on the same session", wantDials: 1},
+		{name: "on a new session when the receiver keeps the item", clearErr: errors.New("command removePlayQueueItem: status 501"), wantDials: 2},
 	}
-	if d.count() != 2 || !first.closed() {
-		t.Fatalf("dials = %d, first closed = %v; want a fresh session replacing the first", d.count(), first.closed())
-	}
-	if d.auths[1] != d.auths[0] {
-		t.Fatalf("redial auth = %+v, want %+v", d.auths[1], d.auths[0])
-	}
-	if got := d.session(1).urls; !slices.Equal(got, []string{"http://h/b.mp4"}) {
-		t.Fatalf("second session played %v", got)
-	}
-	if c.ItemID() != 2 {
-		t.Fatalf("ItemID = %d, want 2", c.ItemID())
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &fakeDialer{next: func(int) (*fakeSession, error) {
+				s := newFakeSession()
+				s.clearErr = tc.clearErr
+				return s, nil
+			}}
+			c := loadedClient(t, d)
+			first := d.session(0)
+			if err := c.Load(context.Background(), LoadRequest{URL: "http://h/b.mp4", SubtitleTrack: -1}); err != nil {
+				t.Fatalf("second Load: %v", err)
+			}
+			if d.count() != tc.wantDials {
+				t.Fatalf("dials = %d, want %d", d.count(), tc.wantDials)
+			}
+			if first.clears != 1 {
+				t.Fatalf("Clear calls = %d, want 1", first.clears)
+			}
+			last := d.session(d.count() - 1)
+			if !slices.Contains(last.urls, "http://h/b.mp4") || last.closed() {
+				t.Fatalf("new item on session %d: urls %v closed %v", d.count()-1, last.urls, last.closed())
+			}
+			if tc.wantDials > 1 && (!first.closed() || d.auths[1] != d.auths[0]) {
+				t.Fatalf("redial: first closed %v, auths %+v", first.closed(), d.auths)
+			}
+			if c.ItemID() != 2 {
+				t.Fatalf("ItemID = %d, want 2", c.ItemID())
+			}
+		})
 	}
 }
 
 func TestLoadReportsBufferingWithNewItemWhileStarting(t *testing.T) {
-	d := &fakeDialer{next: func(n int) (*fakeSession, error) {
-		s := newFakeSession()
-		s.waitBlock = n == 1
-		return s, nil
-	}}
+	d := &fakeDialer{}
 	c := loadedClient(t, d)
+	sess := d.session(0)
+	sess.mu.Lock()
+	sess.waitBlock = true
+	sess.mu.Unlock()
 	loadErr := make(chan error, 1)
 	go func() {
 		loadErr <- c.Load(context.Background(), LoadRequest{URL: "http://h/b.mp4", SubtitleTrack: -1})
@@ -914,16 +946,18 @@ func TestVolume(t *testing.T) {
 		if err := c.SetMuted(ctx, true); err != nil {
 			t.Fatalf("mute: %v", err)
 		}
+		sess := d.session(0)
+		sent := len(sess.volumes)
 		if err := c.Load(ctx, LoadRequest{URL: "http://h/b.mp4", SubtitleTrack: -1}); err != nil {
 			t.Fatalf("Load: %v", err)
 		}
-		if got := d.session(1).volumes; !slices.Equal(got, []float64{0}) {
+		if got := sess.volumes[sent:]; !slices.Equal(got, []float64{0}) {
 			t.Fatalf("new item levels = %v, want muted [0]", got)
 		}
 		if err := c.SetMuted(ctx, false); err != nil {
 			t.Fatalf("unmute: %v", err)
 		}
-		if got := d.session(1).volumes; !slices.Equal(got, []float64{0, 30}) {
+		if got := sess.volumes[sent:]; !slices.Equal(got, []float64{0, 30}) {
 			t.Fatalf("unmute levels = %v, want [0 30]", got)
 		}
 	})
@@ -1146,13 +1180,19 @@ func TestReceiverVolumeReadInFlight(t *testing.T) {
 			if err != nil || st.Muted != tc.wantMuted || st.Volume != tc.wantVolume {
 				t.Fatalf("status = %+v, %v; want muted %v at %d", st, err, tc.wantMuted, tc.wantVolume)
 			}
+			// The receiver takes levels again for the next item.
+			sess := d.session(0)
+			sess.mu.Lock()
+			sess.volErr, sess.onVolume = nil, nil
+			sent := len(sess.volumes)
+			sess.mu.Unlock()
 			if err := c.Load(ctx, LoadRequest{URL: "http://h/b.mp4", SubtitleTrack: -1}); err != nil {
 				t.Fatalf("Load: %v", err)
 			}
 			if err := c.SetMuted(ctx, false); err != nil {
 				t.Fatalf("unmute: %v", err)
 			}
-			if got := d.session(1).volumes; !slices.Equal(got, tc.wantNext) {
+			if got := sess.volumes[sent:]; !slices.Equal(got, tc.wantNext) {
 				t.Fatalf("next item levels = %v, want %v", got, tc.wantNext)
 			}
 		})
@@ -1199,7 +1239,7 @@ func TestReceiverVolumeReadFailureRetry(t *testing.T) {
 				c.bg.Wait()
 			}
 			n := 0
-			for i := range 3 {
+			for i := range d.count() {
 				n += d.session(i).readCount()
 			}
 			if n != tc.wantReads {

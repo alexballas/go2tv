@@ -621,6 +621,71 @@ func TestWaitStarted(t *testing.T) {
 	})
 }
 
+// Clear lets the next item (skip, seek restart) replace the queued one on
+// the same session: a new session costs a new pairing, which macOS holds
+// behind its accept prompt again.
+func TestClear(t *testing.T) {
+	tt := []struct {
+		name       string
+		queued     bool
+		removeCode int
+		wantErr    bool
+	}{
+		{name: "playing item removed, next one queues", queued: true, removeCode: 200},
+		{name: "nothing queued sends nothing", removeCode: 200},
+		{name: "refused removal keeps the item queued", queued: true, removeCode: 501, wantErr: true},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			s, rec := testSession(t, Options{}, func(req *message, w net.Conn) {
+				code := 200
+				if cmd, err := decodeEvent(req.body); err == nil && cmd["type"] == "removePlayQueueItem" {
+					code = tc.removeCode
+				}
+				reply(w, req, code, "")
+			})
+			ctx := context.Background()
+			var first string
+			if tc.queued {
+				if err := s.Play(ctx, "http://h/a.mp4", PlayOptions{}); err != nil {
+					t.Fatalf("Play: %v", err)
+				}
+				first = s.Status().ItemID
+				s.handleEvent(map[string]any{"type": "playbackState", "name": "playing", "item": map[string]any{"uuid": first}})
+			}
+			sent := len(rec.all())
+			err := s.Clear(ctx)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Clear = %v, want error %v", err, tc.wantErr)
+			}
+			cmds := rec.commands(t)
+			switch {
+			case !tc.queued:
+				if n := len(rec.all()); n != sent {
+					t.Fatalf("Clear with nothing queued sent %d requests", n-sent)
+				}
+			case len(cmds) == 0 || cmds[len(cmds)-1]["type"] != "removePlayQueueItem":
+				t.Fatalf("Clear sent %v, want removePlayQueueItem", cmds)
+			default:
+				item, _ := cmds[len(cmds)-1]["item"].(map[string]any)
+				if item["uuid"] != first {
+					t.Fatalf("removed %v, want %s", item, first)
+				}
+			}
+			err = s.Play(ctx, "http://h/b.mp4", PlayOptions{})
+			if tc.wantErr {
+				if !errors.Is(err, ErrItemQueued) {
+					t.Fatalf("Play after refused Clear = %v, want ErrItemQueued", err)
+				}
+				return
+			}
+			if err != nil || s.Status().ItemID == first {
+				t.Fatalf("Play after Clear = %v, item %s (first %s)", err, s.Status().ItemID, first)
+			}
+		})
+	}
+}
+
 func TestStaleItemEventsIgnored(t *testing.T) {
 	s, _ := testSession(t, Options{}, nil)
 	ctx := context.Background()
