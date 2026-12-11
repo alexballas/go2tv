@@ -984,18 +984,25 @@ func TestLoadReadsReceiverVolume(t *testing.T) {
 // The level read never holds up Load. A level the user sets while it is in
 // flight wins over a late reading. A mute or unmute made then, with no level
 // known yet, waits for the reading: sent first, the receiver would answer
-// with the mute and unmute could not restore the level.
+// with the mute and unmute could not restore the level. A reading late past
+// that wait still sets the level; the mute is sent anyway.
 func TestReceiverVolumeReadInFlight(t *testing.T) {
 	ctx := context.Background()
+	mute := func(c *Client) error { return c.SetMuted(ctx, true) }
 	tt := []struct {
 		name       string
 		receiverDB float64
 		appleFloor bool
 		// staleRead answers the level from before the press, late.
 		staleRead bool
-		press     func(*Client) error
+		// readLate leaves the read unanswered past volumeReadWait; it lands
+		// after the press, during its send with landDuringSend, or never with
+		// neverAnswered.
+		readLate, landDuringSend, neverAnswered bool
+		press                                   func(*Client) error
 		// failSend fails the press's send.
 		failSend   bool
+		wantSent   []float64 // levels the press sent
 		wantMuted  bool
 		wantVolume int
 		// wantNext is the levels sent to the next item: on Load, then unmute.
@@ -1006,13 +1013,15 @@ func TestReceiverVolumeReadInFlight(t *testing.T) {
 			receiverDB: airplay.VolumeDB(0),
 			staleRead:  true,
 			press:      func(c *Client) error { return c.SetVolume(ctx, 60) },
+			wantSent:   []float64{60},
 			wantVolume: 60,
 			wantNext:   []float64{60, 60},
 		},
 		{
 			name:       "mute keeps the level for unmute",
 			receiverDB: airplay.VolumeDB(20),
-			press:      func(c *Client) error { return c.SetMuted(ctx, true) },
+			press:      mute,
+			wantSent:   []float64{0},
 			wantMuted:  true,
 			wantVolume: 20,
 			wantNext:   []float64{0, 20},
@@ -1021,7 +1030,8 @@ func TestReceiverVolumeReadInFlight(t *testing.T) {
 			name:       "mute keeps the level of a macOS receiver for unmute",
 			receiverDB: airplay.VolumeDB(35),
 			appleFloor: true,
-			press:      func(c *Client) error { return c.SetMuted(ctx, true) },
+			press:      mute,
+			wantSent:   []float64{0},
 			wantMuted:  true,
 			wantVolume: 35,
 			wantNext:   []float64{0, 35},
@@ -1031,56 +1041,107 @@ func TestReceiverVolumeReadInFlight(t *testing.T) {
 			receiverDB: airplay.VolumeDB(35),
 			appleFloor: true,
 			press:      func(c *Client) error { return c.SetMuted(ctx, false) },
+			wantSent:   []float64{35},
 			wantVolume: 35,
 			wantNext:   []float64{35, 35},
 		},
 		{
-			name:       "failed mute keeps the muted reading",
-			receiverDB: airplay.VolumeDB(0),
-			press:      func(c *Client) error { return c.SetMuted(ctx, true) },
-			failSend:   true,
+			name:       "late audible reading sets the level unmute restores",
+			receiverDB: airplay.VolumeDB(20),
+			staleRead:  true,
+			readLate:   true,
+			press:      mute,
+			wantSent:   []float64{0},
 			wantMuted:  true,
-			wantVolume: defaultUnmuteLevel,
-			wantNext:   []float64{defaultUnmuteLevel},
+			wantVolume: 20,
+			wantNext:   []float64{0, 20},
+		},
+		{
+			name:           "failed mute keeps a muted reading landing during it",
+			receiverDB:     airplay.VolumeDB(0),
+			readLate:       true,
+			landDuringSend: true,
+			press:          mute,
+			failSend:       true,
+			wantSent:       []float64{0},
+			wantMuted:      true,
+			wantVolume:     defaultUnmuteLevel,
+			wantNext:       []float64{defaultUnmuteLevel},
+		},
+		{
+			name:          "unanswered read does not stop the mute",
+			receiverDB:    airplay.VolumeDB(20),
+			readLate:      true,
+			neverAnswered: true,
+			press:         mute,
+			wantSent:      []float64{0},
+			wantMuted:     true,
+			wantVolume:    defaultUnmuteLevel,
+			wantNext:      []float64{0, defaultUnmuteLevel},
 		},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.readLate {
+				old := volumeReadWait
+				volumeReadWait = 10 * time.Millisecond
+				t.Cleanup(func() { volumeReadWait = old })
+			}
 			gate, reading := make(chan struct{}), make(chan struct{})
 			openGate := sync.OnceFunc(func() { close(gate) })
+			var c *Client
 			d := &fakeDialer{next: func(i int) (*fakeSession, error) {
 				s := newFakeSession()
 				s.recvDB, s.recvKnown, s.appleFloor = tc.receiverDB, true, tc.appleFloor
 				if tc.appleFloor {
 					s.model = "iMac19,1"
 				}
-				if i == 0 {
-					s.readGate, s.reading, s.staleRead = gate, reading, tc.staleRead
+				if i > 0 {
+					return s, nil
+				}
+				s.readGate, s.reading, s.staleRead = gate, reading, tc.staleRead
+				switch {
+				case tc.landDuringSend:
+					s.onVolume = func() {
+						openGate()
+						c.bg.Wait()
+					}
+				case !tc.readLate:
 					// A level reaching the receiver first is what it answers.
 					s.onVolume = openGate
 				}
-				if i == 0 && tc.failSend {
+				if tc.failSend {
 					s.volErr = errors.New("send lost")
 				}
 				return s, nil
 			}}
-			c := loadedClient(t, d) // returns with the read still blocked
+			c = loadedClient(t, d) // returns with the read still blocked
 			<-reading
-			pressed := make(chan error, 1)
-			go func() { pressed <- tc.press(c) }()
 			var err error
-			select {
-			case err = <-pressed:
-			case <-time.After(100 * time.Millisecond):
-				// The press waits for the read: the receiver answers it.
-				openGate()
-				err = <-pressed
+			switch {
+			case tc.readLate:
+				err = tc.press(c)
+			default:
+				pressed := make(chan error, 1)
+				go func() { pressed <- tc.press(c) }()
+				select {
+				case err = <-pressed:
+				case <-time.After(100 * time.Millisecond):
+					// The press waits for the read: the receiver answers it.
+					openGate()
+					err = <-pressed
+				}
 			}
 			if (err != nil) != tc.failSend {
 				t.Fatalf("press err = %v, want failure %v", err, tc.failSend)
 			}
-			openGate()
-			c.bg.Wait()
+			if got := d.session(0).volumes; !slices.Equal(got, tc.wantSent) {
+				t.Fatalf("press sent %v, want %v", got, tc.wantSent)
+			}
+			if !tc.neverAnswered {
+				openGate()
+				c.bg.Wait()
+			}
 			st, err := c.GetStatus(ctx)
 			if err != nil || st.Muted != tc.wantMuted || st.Volume != tc.wantVolume {
 				t.Fatalf("status = %+v, %v; want muted %v at %d", st, err, tc.wantMuted, tc.wantVolume)
