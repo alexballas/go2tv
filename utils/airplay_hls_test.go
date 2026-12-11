@@ -639,6 +639,9 @@ func TestStartAirPlayHLSHDRWithFFmpeg(t *testing.T) {
 // first leading picture's time: frames out of order at every segment.
 func TestStartAirPlayHLSOpenGOPKeepsFrameTimes(t *testing.T) {
 	ffmpeg := requireFFmpegTools(t)
+	if hlsSegmentOptionsFlag(ffmpeg) == "" {
+		t.Skip("FFmpeg cannot pass fMP4 segment options")
+	}
 	source := renderTestMedia(t, ffmpeg, "open-gop.mkv", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=14",
 		"-c:v", "libx265", "-x265-params", "log-level=error:keyint=50:min-keyint=50:scenecut=0:open-gop=1:bframes=4")
 	streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)

@@ -54,8 +54,8 @@ const (
 	hlsStartTargets = 3
 	// hlsSegmentMovflags stops FFmpeg's DASH sidx fixup, which moves the
 	// first frame of each fMP4 segment to the previous segment's end: an
-	// open-GOP HEVC CRA then presents with its first leading picture, 4
-	// frames early. HLS needs no sidx.
+	// open-GOP HEVC CRA then presents at its first leading picture's time,
+	// early by the number of leading pictures. HLS needs no sidx.
 	hlsSegmentMovflags = "movflags=+skip_sidx"
 )
 
@@ -297,7 +297,7 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 		a.pace = ffmpegOptionAvailable(opts.FFmpegPath, "readrate_initial_burst")
 		a.catchup = a.pace && ffmpegOptionAvailable(opts.FFmpegPath, "readrate_catchup")
 	}
-	a.segmentOptions = ffmpegMuxerOptionAvailable(opts.FFmpegPath, "hls", "hls_segment_options")
+	a.segmentOptions = hlsSegmentOptionsFlag(opts.FFmpegPath)
 
 	if transcode && d.Burn {
 		var burnErr error
@@ -628,6 +628,18 @@ func airPlayHLSReady(j *HLSJob, dir string, vtt []byte, sourceDuration, origin, 
 	return true, nil
 }
 
+// hlsSegmentOptionsFlag is the hls muxer option that sets fMP4 segment
+// options: hls_segment_options (FFmpeg 5.0+) or hls_ts_options (before
+// 6.0, also merged into fMP4 segments); "" without either.
+func hlsSegmentOptionsFlag(ffmpeg string) string {
+	for _, name := range []string{"hls_segment_options", "hls_ts_options"} {
+		if ffmpegMuxerOptionAvailable(ffmpeg, "hls", name) {
+			return name
+		}
+	}
+	return ""
+}
+
 // segmentBandwidth estimates peak BANDWIDTH from the first segment, with
 // headroom for later, busier segments.
 func segmentBandwidth(size int, duration float64) int {
@@ -652,8 +664,9 @@ type airPlayHLSArgs struct {
 	pace bool
 	// catchup sets the rate the burst is read at (FFmpeg supports it).
 	catchup bool
-	// segmentOptions passes hlsSegmentMovflags (FFmpeg supports it).
-	segmentOptions bool
+	// segmentOptions is the hls option passing hlsSegmentMovflags, "" if
+	// FFmpeg has none.
+	segmentOptions string
 	// deint is the software deinterlacer of interlaced transcodes, "" for
 	// progressive sources; GPU paths use their own variant.
 	deint string
@@ -754,8 +767,8 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 		"-hls_segment_type", "fmp4",
 		"-hls_fmp4_init_filename", hlsInitName,
 	)
-	if a.segmentOptions {
-		args = append(args, "-hls_segment_options", hlsSegmentMovflags)
+	if a.segmentOptions != "" {
+		args = append(args, "-"+a.segmentOptions, hlsSegmentMovflags)
 	}
 	args = append(args,
 		// The segment name is a template: escape % in the directory.
