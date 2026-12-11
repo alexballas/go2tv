@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -443,7 +444,10 @@ func downloadDecoder(hw string) string {
 
 const (
 	// airPlayToneMapFilter maps PQ/HLG to BT.709 SDR (verified on macOS).
-	airPlayToneMapFilter = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+	// PQ and HLG are BT.2020 (BT.2100): its primaries and matrix are set
+	// for sources that tag only the transfer, which zscale cannot convert
+	// otherwise. Tagged sources map the same.
+	airPlayToneMapFilter = "zscale=t=linear:npl=100:pin=bt2020:p=bt2020:min=bt2020nc,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
 	// airPlaySDRTagFilter only relabels HDR frames as BT.709: colors wash
 	// out, but receivers start it. Encoders take color tags from frames.
 	airPlaySDRTagFilter = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
@@ -577,7 +581,10 @@ func airPlayHLSReady(j *HLSJob, dir string, vtt []byte, sourceDuration, origin f
 		}
 		shifted := shiftWebVTT(vtt, int64(math.Round(origin*1000)))
 		duration := max(sourceDuration-origin, lastCueEnd(shifted))
-		if err := writeFileAtomic(filepath.Join(dir, hlsSubsVTT), withTimestampMap(splitWebVTTCues(shifted, cueSplitMillis), mpegts)); err != nil {
+		// Cuts stop at the media end, or a bound when its length is unknown.
+		limit := cmp.Or(max(sourceDuration-origin, 0), cueSplitUnknownEnd)
+		split := splitWebVTTCues(shifted, cueSplitMillis, int64(math.Round(limit*1000)))
+		if err := writeFileAtomic(filepath.Join(dir, hlsSubsVTT), withTimestampMap(split, mpegts)); err != nil {
 			return false, fmt.Errorf("airPlayHLSReady: %w", err)
 		}
 		if err := writeFileAtomic(filepath.Join(dir, hlsSubsPlaylist), subtitlePlaylist(duration)); err != nil {

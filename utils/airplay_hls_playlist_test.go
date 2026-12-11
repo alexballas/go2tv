@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"cmp"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -217,9 +218,10 @@ func TestShiftWebVTT(t *testing.T) {
 // cue spans must start a piece of it.
 func TestSplitWebVTTCues(t *testing.T) {
 	tt := []struct {
-		name string
-		in   string
-		want string
+		name  string
+		in    string
+		limit int64 // media end in ms; 0 = 10s
+		want  string
 	}{
 		{
 			name: "long cue restarts every second",
@@ -239,10 +241,19 @@ func TestSplitWebVTTCues(t *testing.T) {
 			in:   "WEBVTT\n\nSTYLE\n::cue { color: yellow }\n\n00:00:04.000 --> 00:00:04.500\nShort\n",
 			want: "WEBVTT\n\nSTYLE\n::cue { color: yellow }\n\n00:00:04.000 --> 00:00:04.500\nShort\n",
 		},
+		{
+			// A cue to 99:59:59 must not become ~360k pieces.
+			name:  "cue past the media end stays whole beyond it",
+			in:    "WEBVTT\n\n00:00:01.500 --> 99:59:59.999\nForever\n",
+			limit: 3000,
+			want: "WEBVTT\n\n00:00:01.500 --> 00:00:02.000\nForever\n\n" +
+				"00:00:02.000 --> 00:00:03.000\nForever\n\n" +
+				"00:00:03.000 --> 99:59:59.999\nForever\n",
+		},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := string(splitWebVTTCues([]byte(tc.in), 1000)); got != tc.want {
+			if got := string(splitWebVTTCues([]byte(tc.in), 1000, cmp.Or(tc.limit, 10000))); got != tc.want {
 				t.Fatalf("splitWebVTTCues =\n%q\nwant\n%q", got, tc.want)
 			}
 		})

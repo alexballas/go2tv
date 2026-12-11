@@ -187,8 +187,9 @@ func TestSelectTranscodeEncoderFallsBackOnProbeFailure(t *testing.T) {
 	}
 }
 
-// A failed probe (busy GPU, timeout) must not disable HDR output for the
-// rest of the process.
+// A failed probe (no GPU behind hevc_nvenc, busy GPU, timeout) stands for a
+// while, so items and seeks do not each wait for it, but must not disable
+// HDR output for the rest of the process.
 func TestSelectAirPlayHDREncoderRetriesFailedProbe(t *testing.T) {
 	if len(airPlayHDREncoderCandidates(runtime.GOOS)) == 0 {
 		t.Skip("no HDR encoder candidates for this platform")
@@ -199,9 +200,15 @@ func TestSelectAirPlayHDREncoderRetriesFailedProbe(t *testing.T) {
 		t.Fatalf("failed probe: err %v, want ErrNoHDREncoder", err)
 	}
 	t.Setenv("FAKE_SUPPORTED_CODEC", "hevc_nvenc")
+	if _, err := selectAirPlayHDREncoder(ffmpegPath); !errors.Is(err, ErrNoHDREncoder) {
+		t.Fatalf("within the retry interval: err %v, want the failure kept", err)
+	}
+	retry := hdrEncoderRetryAfter
+	hdrEncoderRetryAfter = 0
+	t.Cleanup(func() { hdrEncoderRetryAfter = retry })
 	plan, err := selectAirPlayHDREncoder(ffmpegPath)
 	if err != nil || plan.codec != "hevc_nvenc" {
-		t.Fatalf("probe after recovery: plan %q err %v, want hevc_nvenc", plan.codec, err)
+		t.Fatalf("probe after the retry interval: plan %q err %v, want hevc_nvenc", plan.codec, err)
 	}
 }
 

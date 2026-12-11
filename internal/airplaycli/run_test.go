@@ -437,6 +437,32 @@ func TestRunSpeakerTarget(t *testing.T) {
 	}
 }
 
+// A speaker refusing the stream has no accept prompt: the error must not
+// send the user to one.
+func TestRunSpeakerRefusedSetupExplains(t *testing.T) {
+	var speaker airplay.Features
+	speaker[0] = 1<<airplay.FeatureAudio | 1<<airplay.FeatureUnifiedControl
+	pi := airplay.ReceiverInfo{Name: "Pi Speaker", Model: "Shairport Sync", Features: speaker}
+	refused := fmt.Errorf("DialAudio: %w: setupRequest: status 400", airplay.ErrSetupRefused)
+	d := newTestDeps(&fakeReceiver{}, &fakeMedia{}, nil)
+	newClient := d.newClient
+	d.newClient = func(cfg airplaycast.Config) *airplaycast.Client {
+		cfg.DialAudio = func(context.Context, string, airplay.Auth, airplay.Options) (airplaycast.AudioSession, error) {
+			return nil, refused
+		}
+		return newClient(cfg)
+	}
+	d.receiver = func(string) (airplay.ReceiverInfo, bool) { return pi, true }
+	store := newStore(t)
+	if err := store.Save(airplaycreds.Record{ReceiverID: "psi-1", Addr: "192.0.2.1:7000", Credentials: testCreds()}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	err := run(context.Background(), Config{Target: testTarget, MediaPath: "song.mp3", Store: store, Out: io.Discard}, nil, d)
+	if !errors.Is(err, airplay.ErrSetupRefused) || !strings.Contains(err.Error(), "may not support this kind of stream") || strings.Contains(err.Error(), "accept") {
+		t.Fatalf("Run = %v, want the refusal explained", err)
+	}
+}
+
 func TestSessionSkipRestartsBeyondProducedRange(t *testing.T) {
 	rcv := &fakeReceiver{st: airplay.Status{State: "playing", Started: true, Rate: 1, Position: 10 * time.Second,
 		Seekable: airplay.TimeRange{End: 20 * time.Second}}}

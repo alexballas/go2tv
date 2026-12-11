@@ -68,6 +68,9 @@ func TestAirPlayErrorMessage(t *testing.T) {
 		// Silent on NTP too: a firewall may drop the speaker's NTP timing.
 		{name: "silent on NTP and PTP", err: fmt.Errorf("Load: WaitStarted: %w (before PTP: %w)", airplay.ErrNoPTPReply, fmt.Errorf("awaitNTP: %w: %w", airplay.ErrNeedsPTP, airplay.ErrNoNTPRequest)),
 			want: "The speaker did not answer PTP timing. Check that a firewall allows UDP ports 319 and 320. It also never asked for NTP timing: if it does not need PTP, check that a firewall allows UDP from the speaker."},
+		// A non-Apple receiver's 400 is no accept prompt: never "accept it there".
+		{name: "setup refused", err: fmt.Errorf("Connect: %w", fmt.Errorf("setupRequest: %w: status 400", airplay.ErrSetupRefused)),
+			want: "The receiver refused the AirPlay session. It may not support this kind of stream, such as video on a speaker."},
 		{name: "volume", err: fmt.Errorf("SetVolume: %w", airplaycast.ErrVolumeUnsupported),
 			want: "This receiver does not allow volume control over AirPlay."},
 		{name: "receiver closed", err: fmt.Errorf("GetStatus: %w", airplay.ErrReceiverClosed),

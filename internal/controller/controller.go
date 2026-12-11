@@ -517,6 +517,8 @@ func fail(requestID string, revision uint64, err error) Result {
 		message = "speaker needs UDP ports 319 and 320, which go2tv could not open; quit apps that use them (shairport-sync, OwnTone) or see the README"
 	case errors.Is(err, playback.ErrAirPlayNoPTPReply):
 		message = "speaker did not answer PTP timing; check that a firewall allows UDP ports 319 and 320"
+	case errors.Is(err, playback.ErrAirPlaySetupRefused):
+		message = "device refused the AirPlay session; it may not support this kind of stream, such as video on a speaker"
 	case errors.Is(err, playback.ErrNotMedia):
 		message = "not a playable media file"
 	case code == CodeUnsupported && errors.Is(err, playback.ErrFFmpegRequired):
@@ -1006,7 +1008,7 @@ func (s *actorState) desiredGapless(itemID string, target playback.Device) *gapl
 		return nil
 	}
 	item, ok := queue.Item(next)
-	if !ok || target.AudioOnly && item.MediaKind() != mediamodel.MediaKindAudio {
+	if !ok || audioOnlyRefuses(target, item.MediaKind()) {
 		return nil
 	}
 	media, ok := s.queueRefs[item.ID()]
@@ -1176,7 +1178,7 @@ func (s *actorState) choosePlay(request PlayRequest) (playback.Device, mediamode
 	} else {
 		return target, item, MediaRef{}, ErrNoMedia
 	}
-	if target.AudioOnly && item.MediaKind() != mediamodel.MediaKindAudio {
+	if audioOnlyRefuses(target, item.MediaKind()) {
 		return target, item, MediaRef{}, ErrAudioOnly
 	}
 	if request.media != nil {
@@ -1599,6 +1601,21 @@ func rendererReportsImage(target playback.Device) bool {
 	return target.Protocol == "Chromecast" || target.Protocol == protocolAirPlay
 }
 
+// audioOnlyRefuses reports media of kind an audio-only target refuses before
+// any probe. An AirPlay speaker refuses only images up front: a "video" file
+// may hold only audio (AAC .mp4, .m4a, .mka), and its Prepare probe refuses
+// real video with ErrAudioOnly.
+func audioOnlyRefuses(target playback.Device, kind mediamodel.MediaKind) bool {
+	switch {
+	case !target.AudioOnly, kind == mediamodel.MediaKindAudio:
+		return false
+	case target.Protocol == protocolAirPlay:
+		return kind == mediamodel.MediaKindImage
+	default:
+		return true
+	}
+}
+
 // airplayRetry reports an AirPlay video the receiver never started that a
 // replay may play: tone-mapped to SDR (sdr) when the server kept HDR, else
 // transcoded when it was not. Receivers send no error for unplayable media,
@@ -1633,7 +1650,8 @@ func playbackFailure(err error) string {
 	switch {
 	case errors.Is(err, ErrPairingRequired), errors.Is(err, ErrUnplayable), errors.Is(err, playback.ErrNotAccepted),
 		errors.Is(err, playback.ErrAirPlayCannotFetch), errors.Is(err, playback.ErrAirPlayPTPPorts),
-		errors.Is(err, playback.ErrAirPlayNoPTPReply), errors.Is(err, playback.ErrNotMedia), errors.Is(err, ErrAudioOnly):
+		errors.Is(err, playback.ErrAirPlayNoPTPReply), errors.Is(err, playback.ErrAirPlaySetupRefused),
+		errors.Is(err, playback.ErrNotMedia), errors.Is(err, ErrAudioOnly):
 		return fail("", 0, err).Message
 	case errors.Is(err, playback.ErrAirPlayFailed):
 		return "device reported a playback error"
@@ -2827,7 +2845,7 @@ func (s *actorState) followup(previous *activeSession) bool {
 		return false
 	}
 	item, _ := s.queue.Item(target)
-	if previous.target.AudioOnly && item.MediaKind() != mediamodel.MediaKindAudio {
+	if audioOnlyRefuses(previous.target, item.MediaKind()) {
 		s.lastError = "device supports audio only"
 		return false
 	}

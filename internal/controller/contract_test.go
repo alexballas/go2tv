@@ -58,6 +58,8 @@ func TestErrorContract(t *testing.T) {
 		// PTP speaker failures fixable on this computer: never "unsupported".
 		{"PTP ports taken", playback.ErrAirPlayPTPPorts, CodeInternal, "speaker needs UDP ports 319 and 320, which go2tv could not open; quit apps that use them (shairport-sync, OwnTone) or see the README", true},
 		{"PTP speaker silent", playback.ErrAirPlayNoPTPReply, CodeInternal, "speaker did not answer PTP timing; check that a firewall allows UDP ports 319 and 320", true},
+		// A non-Apple receiver's refusal has no accept prompt to point at.
+		{"setup refused", playback.ErrAirPlaySetupRefused, CodeInternal, "device refused the AirPlay session; it may not support this kind of stream, such as video on a speaker", true},
 	}
 	for _, tt := range userFacing {
 		t.Run(tt.name, func(t *testing.T) {

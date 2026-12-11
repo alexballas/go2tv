@@ -1772,6 +1772,42 @@ func TestAirPlayNotMediaFailsAndResetsProgress(t *testing.T) {
 	}
 }
 
+// AirPlay speakers play audio in video containers (AAC .mp4, .mka): only
+// the server's probe refuses real video. Images and other audio-only
+// devices are refused before any server work.
+func TestAudioOnlyTargetRefusal(t *testing.T) {
+	tt := []struct {
+		name      string
+		protocol  string
+		kind      mediamodel.MediaKind
+		probeErr  error
+		wantCode  ErrorCode
+		wantStart bool
+	}{
+		{name: "speaker plays audio in a video container", protocol: "AirPlay", kind: mediamodel.MediaKindVideo, wantStart: true},
+		{name: "speaker refuses probed video", protocol: "AirPlay", kind: mediamodel.MediaKindVideo,
+			probeErr: fmt.Errorf("startAirPlay: %w", ErrAudioOnly), wantCode: CodeAudioOnly, wantStart: true},
+		{name: "speaker refuses image up front", protocol: "AirPlay", kind: mediamodel.MediaKindImage, wantCode: CodeAudioOnly},
+		{name: "Chromecast Audio refuses video up front", protocol: "Chromecast", kind: mediamodel.MediaKindVideo, wantCode: CodeAudioOnly},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAirPlayTest(t, func(_ *airplayFactory, server *fakeServer, cfg *Config) {
+				cfg.Discovery = newFakeDiscovery(playback.Device{ID: "ap", Name: "Speaker", Protocol: tc.protocol, AudioOnly: true})
+				server.startErr = tc.probeErr
+			})
+			a.c.SelectMedia(context.Background(), Mutation{}, testMedia("media", tc.kind))
+			result := a.c.Play(context.Background(), PlayRequest{})
+			if result.Code != tc.wantCode || tc.wantCode == CodeAudioOnly && result.Message != "device supports audio only" {
+				t.Fatalf("result = %#v, want code %q", result, tc.wantCode)
+			}
+			if started := count(a.log.snapshot(), "server:start:ap") > 0; started != tc.wantStart {
+				t.Fatalf("server started %v, want %v", started, tc.wantStart)
+			}
+		})
+	}
+}
+
 func TestAirPlayLiveStationRouting(t *testing.T) {
 	tt := []struct {
 		name      string

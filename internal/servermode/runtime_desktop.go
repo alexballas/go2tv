@@ -455,7 +455,8 @@ func (s *runtimeMediaServer) prepareAirPlay(ctx context.Context, request playbac
 			s.warn(err.Error())
 			return nil, fmt.Errorf("%w: %w", playback.ErrUnsupported, err)
 		case errors.Is(err, airplaymedia.ErrSpeakerAudioOnly):
-			// The extension said audio; the probe found video.
+			// An image, or a video stream the probe found: the controller
+			// lets video containers reach a speaker for their audio.
 			return nil, fmt.Errorf("%w: %w", controller.ErrAudioOnly, err)
 		}
 		return nil, err

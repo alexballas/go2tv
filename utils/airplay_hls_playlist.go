@@ -587,13 +587,21 @@ func shiftWebVTT(vtt []byte, offset int64) []byte {
 
 // cueSplitMillis is the grid splitWebVTTCues cuts cues on. macOS receivers
 // show no cue already running at a seek target, only cues starting at or
-// after it (verified live); go2tv seeks to whole seconds.
+// after it (verified live); go2tv seeks to whole receiver seconds (the
+// output start is receiver 0).
 const cueSplitMillis = 1000
 
-// splitWebVTTCues cuts every cue at multiples of step milliseconds, so a
-// seek to one lands on a cue start. Header and metadata blocks come first,
-// then the pieces ordered by start; piece identifiers stay unique.
-func splitWebVTTCues(vtt []byte, step int64) []byte {
+// cueSplitUnknownEnd is the split limit in seconds when the media length is
+// unknown (piped input): longer than most films, small enough to bound the
+// pieces of a cue running to 99:59:59.
+const cueSplitUnknownEnd = 4 * 3600.0
+
+// splitWebVTTCues cuts every cue at multiples of step milliseconds up to
+// limit, so a seek to one lands on a cue start; what runs past limit (the
+// media end) stays one piece, so a cue to 99:59:59 cannot explode. limit <= 0
+// cuts nothing. Header and metadata blocks come first, then the pieces
+// ordered by start; piece identifiers stay unique.
+func splitWebVTTCues(vtt []byte, step, limit int64) []byte {
 	type piece struct {
 		start int64
 		block string
@@ -613,7 +621,10 @@ func splitWebVTTCues(vtt []byte, step int64) []byte {
 			continue
 		}
 		for n := 1; start < end; n++ {
-			cut := min((start/step+1)*step, end)
+			cut := end
+			if next := (start/step + 1) * step; next <= limit {
+				cut = min(next, end)
+			}
 			var b strings.Builder
 			switch {
 			case id != "" && n > 1:

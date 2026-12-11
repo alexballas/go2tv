@@ -144,7 +144,7 @@ func (e *fakeEnv) install(t *testing.T) {
 		j.hdr = d.HDR != "" && !(e.hdrFails && d.Mode == utils.AirPlayTranscode)
 		if opts.SeekSeconds > 0 {
 			// Stream copies start at the keyframe before the seek.
-			j.origin = float64(opts.SeekSeconds) - 1
+			j.origin = float64(opts.SeekSeconds) - 1.4
 		}
 		return j, nil
 	}
@@ -267,15 +267,16 @@ func TestPrepare(t *testing.T) {
 			},
 		},
 		{
-			// The copy starts at the keyframe before the seek (4s); the
-			// receiver starts at the target instead of replaying the GOP.
+			// The copy starts at the keyframe before the seek (3.6s); the
+			// receiver starts at the target instead of replaying the GOP, on
+			// a whole receiver second where split WebVTT cues start.
 			name:     "mkv remuxes to hls from the seek keyframe",
 			req:      Request{Media: "/m/movie.mkv", EmbeddedSubtitle: -1, SeekSeconds: 5},
 			env:      fakeEnv{have: true, streams: mkv},
 			wantForm: FormHLS, wantPlay: airplay.MediaTypeFile, wantStart: time.Second, wantSubTrack: -1, wantSeekable: true,
 			check: func(t *testing.T, p *Prepared, e *fakeEnv) {
-				if e.hlsD.Mode != utils.AirPlayRemux || e.hlsOpts.SeekSeconds != 5 || p.Offset != 4 || p.Duration != 120 {
-					t.Fatalf("mode %s seek %d offset %v duration %v; want remux, 5, 4, 120", e.hlsD.Mode, e.hlsOpts.SeekSeconds, p.Offset, p.Duration)
+				if e.hlsD.Mode != utils.AirPlayRemux || e.hlsOpts.SeekSeconds != 5 || p.Offset != 3.6 || p.Duration != 120 {
+					t.Fatalf("mode %s seek %d offset %v duration %v; want remux, 5, 3.6, 120", e.hlsD.Mode, e.hlsOpts.SeekSeconds, p.Offset, p.Duration)
 				}
 				if p.MediaType != "application/vnd.apple.mpegurl" {
 					t.Fatalf("MediaType = %q", p.MediaType)

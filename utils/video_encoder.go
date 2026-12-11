@@ -128,13 +128,25 @@ func AirPlayHDREncoderAvailable(ffmpegPath string) bool {
 	return err == nil
 }
 
-// selectAirPlayHDREncoder picks the HDR encoder. Only definitive results
-// are cached: a working encoder, or FFmpeg built without any candidate. A
-// failed probe (timeout, busy GPU) is retried by the next item.
+// hdrEncoderRetryAfter is how long a failed HDR encoder probe stands: an
+// FFmpeg with hevc_nvenc but no NVIDIA GPU fails every probe (up to
+// transcodeEncoderProbeTimeout), which would delay each prepare and seek.
+var hdrEncoderRetryAfter = 5 * time.Minute
+
+// hdrEncoderFailures maps a cache key to when its probe last failed.
+var hdrEncoderFailures sync.Map
+
+// selectAirPlayHDREncoder picks the HDR encoder. Definitive results are
+// cached for good: a working encoder, or FFmpeg built without any
+// candidate. A failed probe (no GPU, timeout, busy GPU) stands for
+// hdrEncoderRetryAfter, then the next item probes again.
 func selectAirPlayHDREncoder(ffmpegPath string) (videoEncoderPlan, error) {
 	key := transcodeEncoderCacheKey(ffmpegPath, videoEncoderProfileAirPlayHDR)
 	if cached, ok := transcodeVideoEncoderCache.Load(key); ok {
 		return hdrEncoderResult(cached.(videoEncoderPlan))
+	}
+	if failed, ok := hdrEncoderFailures.Load(key); ok && time.Since(failed.(time.Time)) < hdrEncoderRetryAfter {
+		return hdrEncoderResult(videoEncoderPlan{})
 	}
 	candidates := airPlayHDREncoderCandidates(runtime.GOOS)
 	plan, available, err := firstUsableEncoder(ffmpegPath, candidates)
@@ -145,8 +157,12 @@ func selectAirPlayHDREncoder(ffmpegPath string) (videoEncoderPlan, error) {
 		_, ok := available[c.codec]
 		return ok
 	})
-	if plan.codec != "" || !built {
+	switch {
+	case plan.codec != "" || !built:
+		hdrEncoderFailures.Delete(key)
 		transcodeVideoEncoderCache.Store(key, plan)
+	default:
+		hdrEncoderFailures.Store(key, time.Now())
 	}
 	return hdrEncoderResult(plan)
 }

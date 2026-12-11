@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -837,10 +838,12 @@ func (b *builder) startHLS(d utils.AirPlayDecision, input any) error {
 	p.MediaType = hlsMIME
 	p.PlayType = airplay.MediaTypeFile
 	p.Offset = job.Origin()
-	if skip := float64(b.opts.SeekSeconds) - p.Offset; skip > 0 && !p.Live {
+	if skip := math.Round(float64(b.opts.SeekSeconds) - p.Offset); skip > 0 && !p.Live {
 		// A copy starts at the keyframe before the seek: start the receiver
 		// at the target inside the first segment instead of replaying a GOP.
-		p.Start = time.Duration(skip * float64(time.Second))
+		// Whole receiver seconds, like native seeks: WebVTT cues are split
+		// on them (macOS hides a cue already running at the start).
+		p.Start = time.Duration(skip) * time.Second
 	}
 	p.Seekable = !p.Live
 	if job.Subtitles() {

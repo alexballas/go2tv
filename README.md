@@ -270,8 +270,9 @@ exits when the media ends.
 
 AirPlay 2 speakers (HomePod, AirPort Express 2, other AirPlay 2 speakers) play
 audio only: Go2TV decodes the file, URL, torrent, radio station or stdin with
-FFmpeg (required) and streams it to the speaker. Video and images (GIF and WebP
-included) are refused.
+FFmpeg (required) and streams it to the speaker. Audio inside video containers
+(an AAC-only MP4, say) plays; files with a video stream and images (GIF and
+WebP included) are refused.
 Pause, resume, seek and volume work; live streams cannot be seeked. Speakers
 start, resume and seek about 2 seconds late: that is the buffer Go2TV keeps on
 the speaker.
@@ -299,15 +300,16 @@ answer PTP timing" when a firewall drops them):
 | Apple TV (tvOS) | Legacy AirPlay 1-only receivers and speakers (RAOP) |
 | Smart TVs with AirPlay 2 | PTP speakers on Android, or reached over IPv6 only |
 | Macs with AirPlay Receiver (macOS 12+), with or without a password | Receivers limited to the current user or home members |
-| AirPlay 2 speakers, audio only, with FFmpeg: NTP, or PTP (Sonos Era, Samsung, shairport-sync) with UDP 319/320 | Video and images on speakers |
+| AirPlay 2 speakers, audio only, with FFmpeg: NTP, or PTP (Sonos Era, Samsung, shairport-sync) with UDP 319/320 | Video streams and images on speakers |
 | Local files, URLs, torrents, stdin, radio | Cast Desktop (screen mirroring) and RTMP to AirPlay |
 
 Known AirPlay limitations:
 
 - Receivers report no error for media they cannot play; they just never start
-  (or stay paused). Go2TV gives up after about 20 seconds with "could not play"
-  (and retries once with a transcode, or tone-mapped to SDR for HDR video, when
-  FFmpeg can convert the file). A local file FFmpeg cannot
+  (or stay paused). Go2TV gives up after about 20 seconds (a minute for media it
+  transcodes) with "could not play", and retries once with a transcode, or
+  tone-mapped to SDR for HDR video, when FFmpeg can convert the file; the retry
+  transcodes, so it waits up to another minute. A local file FFmpeg cannot
   read fails at once with "not a playable media file".
 - While a remuxed or transcoded stream is still being produced the receiver reports
   no duration, so Go2TV shows FFmpeg's. Seeking past the produced part restarts
@@ -471,7 +473,8 @@ URLs, and stop playback. For direct control, use the Go2TV GUI or CLI.
 - Try again with **Transcode** enabled (`-tc` in the CLI). It requires FFmpeg.
 - Check the firewall's TCP port range below; the TV fetches media from your computer.
 - AirPlay: an unsupported file shows no error on the receiver. Go2TV reports
-  "could not play" after about 20 seconds; cast again with `-tc`. A Mac must
+  "could not play" after about 20 seconds (a minute when transcoding); cast
+  again with `-tc`. A Mac must
   accept the AirPlay request each time it asks.
 
 ### Firewall Configuration
