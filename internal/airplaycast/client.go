@@ -528,13 +528,15 @@ func (c *Client) loadLocked(ctx context.Context, req LoadRequest) error {
 	if c.cfg.AudioOnly {
 		return c.loadSpeakerLocked(ctx, req)
 	}
+	kept := false
 	switch {
 	case c.liveSession() == nil:
 		if err := c.connectLocked(ctx); err != nil {
 			return err
 		}
 	case c.played:
-		if err := c.clearLocked(ctx); err != nil {
+		var err error
+		if kept, err = c.clearLocked(ctx); err != nil {
 			return err
 		}
 	}
@@ -543,9 +545,16 @@ func (c *Client) loadLocked(ctx context.Context, req LoadRequest) error {
 		mt = airplay.MediaTypeFile
 	}
 	err := c.playLocked(ctx, req, mt)
+	if err != nil && kept && ctx.Err() == nil && c.liveSession() == nil {
+		// The receiver took the removal, then dropped the session.
+		c.log.Info("airplay: session lost replacing the item, reconnecting", "error", err)
+		if err = c.redialLocked(ctx); err == nil {
+			err = c.playLocked(ctx, req, mt)
+		}
+	}
 	if err != nil && errors.Is(err, airplay.ErrCouldNotPlay) && streamingHLS(req.URL, mt) && ctx.Err() == nil {
 		c.log.Info("airplay: receiver refused HLS as a stream, retrying as file", "error", err)
-		if err = c.redialLocked(ctx); err == nil {
+		if _, err = c.clearLocked(ctx); err == nil {
 			err = c.playLocked(ctx, req, airplay.MediaTypeFile)
 		}
 	}
@@ -556,25 +565,29 @@ func (c *Client) loadLocked(ctx context.Context, req LoadRequest) error {
 	return nil
 }
 
-// clearLocked readies the session for the next item (skip, seek restart).
-// It keeps the session: a new one costs a new pairing, which macOS holds
-// behind its accept prompt again unless the user accepted moments before
-// (verified live). A receiver refusing the removal gets a new session.
-func (c *Client) clearLocked(ctx context.Context) error {
+// clearLocked readies the session for the next item (skip, seek restart,
+// retry); kept reports the session was kept. A new one costs a new pairing,
+// which macOS holds behind its accept prompt again unless the user accepted
+// moments before (verified live). An ended item need not go: Play takes
+// the next one. A receiver refusing the removal gets a new session.
+func (c *Client) clearLocked(ctx context.Context) (kept bool, err error) {
 	sess := c.liveSession()
 	if sess == nil {
-		return c.redialLocked(ctx)
+		return false, c.redialLocked(ctx)
 	}
-	err := sess.Clear(ctx)
+	err = sess.Clear(ctx)
 	switch {
 	case err == nil:
-		c.played = false
-		return nil
 	case ctx.Err() != nil:
-		return err
+		return false, err
+	case c.liveSession() == sess && sess.Status().Ended():
+		c.log.Debug("airplay: ended item not removed", "error", err)
+	default:
+		c.log.Info("airplay: could not remove the queued item, reconnecting", "error", err)
+		return false, c.redialLocked(ctx)
 	}
-	c.log.Info("airplay: receiver kept the queued item, reconnecting", "error", err)
-	return c.redialLocked(ctx)
+	c.played = false
+	return true, nil
 }
 
 func (c *Client) redialLocked(ctx context.Context) error {

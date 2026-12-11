@@ -251,9 +251,17 @@ type Session struct {
 	info    ReceiverInfo
 	item    string // queued item
 	pending string // item being queued
-	status  Status
-	verdict *verdict
-	waiting map[uint64]chan map[string]any
+	url     string // URL of item or pending
+	// confirmed: an event named the item, so unnamed ones concern it too.
+	// Until then those of a replaced item may still arrive. queued: the
+	// session queued an item before.
+	confirmed, queued bool
+	// removing is the item Clear removes; removed closes on its receipt.
+	removing string
+	removed  chan struct{}
+	status   Status
+	verdict  *verdict
+	waiting  map[uint64]chan map[string]any
 
 	done      chan struct{}
 	closeOnce sync.Once
@@ -586,9 +594,10 @@ func (s *Session) handleEvent(ev map[string]any) {
 	}
 
 	s.mu.Lock()
+	s.noteRemoval(ev)
 	cur := s.current()
 	id, named := eventItem(target)
-	mine := cur != "" && (!named || id == cur)
+	mine := s.concerns(ev, cur, id, named)
 	before := s.status
 	switch {
 	case !mine:
@@ -621,6 +630,46 @@ func (s *Session) handleEvent(ev map[string]any) {
 	}
 	if after != before {
 		s.changed()
+	}
+}
+
+// concerns reports whether an event (naming item id when named) concerns
+// the item cur. An item replacing another takes unnamed events only once
+// one named it: a late unnamed stop of the removed item (LG sends stops
+// without uuid) must not end it. Only a fetch failure of its own URL
+// counts before. The caller holds s.mu.
+func (s *Session) concerns(ev map[string]any, cur, id string, named bool) bool {
+	switch {
+	case cur == "":
+		return false
+	case named:
+		if id == cur {
+			s.confirmed = true
+		}
+		return id == cur
+	case s.confirmed:
+		return true
+	}
+	u, _ := nested(ev, "request", "FCUP_Response_URL").(string)
+	return ev["type"] == "unhandledURL" && u == s.url
+}
+
+// noteRemoval closes s.removed once the receiver reports the removal Clear
+// asked for: the item named as left (itemBefore) or removed, or a stop.
+// The caller holds s.mu.
+func (s *Session) noteRemoval(ev map[string]any) {
+	if s.removing == "" {
+		return
+	}
+	before, _ := nested(ev, "itemBefore", "uuid").(string)
+	removed, _ := nested(ev, "item", "uuid").(string)
+	_, named := eventItem(ev)
+	switch {
+	case before == s.removing,
+		ev["name"] == "itemRemoved" && removed == s.removing,
+		!named && ev["type"] == "playbackState" && ev["name"] == "stopped":
+		close(s.removed)
+		s.removing, s.removed = "", nil
 	}
 }
 
@@ -858,7 +907,10 @@ func (s *Session) Play(ctx context.Context, rawURL string, po PlayOptions) error
 		return fmt.Errorf("Play: %w", ErrItemQueued)
 	}
 	prevStatus, prevVerdict := s.status, s.verdict
-	s.pending = id
+	prevURL, prevConfirmed := s.url, s.confirmed
+	s.pending, s.url = id, rawURL
+	// The first item of a session has no predecessor to hear from.
+	s.confirmed = !s.queued
 	s.status = Status{ItemID: id, State: "loading", Live: po.Live}
 	s.verdict = newVerdict()
 	s.verdict.timeout = po.StartTimeout
@@ -869,12 +921,13 @@ func (s *Session) Play(ctx context.Context, rawURL string, po PlayOptions) error
 		s.mu.Lock()
 		if s.pending == id {
 			s.pending, s.status, s.verdict = "", prevStatus, prevVerdict
+			s.url, s.confirmed = prevURL, prevConfirmed
 		}
 		s.mu.Unlock()
 		return fmt.Errorf("Play: %w", err)
 	}
 	s.mu.Lock()
-	s.item, s.pending = id, ""
+	s.item, s.pending, s.queued = id, "", true
 	s.mu.Unlock()
 
 	for _, cmd := range []map[string]any{
@@ -889,6 +942,11 @@ func (s *Session) Play(ctx context.Context, rawURL string, po PlayOptions) error
 	return nil
 }
 
+// removeAckWait bounds how long Clear waits for the receiver to report the
+// removal (macOS: ~50ms), so the removed item's events land before the next
+// one is queued. A variable for tests.
+var removeAckWait = time.Second
+
 // Clear removes the queued item from the receiver's play queue, which stops
 // it, so Play can queue the next one on this session. Replacing the session
 // instead costs a new pairing, which macOS holds behind its accept prompt
@@ -896,19 +954,38 @@ func (s *Session) Play(ctx context.Context, rawURL string, po PlayOptions) error
 // nothing when no item is queued.
 func (s *Session) Clear(ctx context.Context) error {
 	s.mu.Lock()
-	id := s.item
+	id, ack := s.item, make(chan struct{})
+	if id != "" {
+		s.removing, s.removed = id, ack
+	}
 	s.mu.Unlock()
 	if id == "" {
 		return nil
 	}
-	if err := s.command(ctx, map[string]any{"type": "removePlayQueueItem", "item": map[string]any{"uuid": id}}); err != nil {
-		return fmt.Errorf("Clear: %w", err)
+	err := s.command(ctx, map[string]any{"type": "removePlayQueueItem", "item": map[string]any{"uuid": id}})
+	if err == nil {
+		t := time.NewTimer(removeAckWait)
+		select {
+		case <-ack:
+		case <-t.C:
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-s.done:
+			err = ErrClosed
+		}
+		t.Stop()
 	}
 	s.mu.Lock()
-	if s.item == id {
+	if s.removing == id {
+		s.removing, s.removed = "", nil
+	}
+	if err == nil && s.item == id {
 		s.item = ""
 	}
 	s.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("Clear: %w", err)
+	}
 	return nil
 }
 

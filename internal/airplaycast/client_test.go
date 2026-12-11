@@ -28,6 +28,10 @@ type fakeSession struct {
 	st        airplay.Status
 	playErr   error
 	clearErr  error // fails Clear: a receiver refusing to remove an item
+	// dropOnClear ends the session after a removal it accepted.
+	dropOnClear bool
+	// waitErrs answer WaitStarted per item before waitErr does.
+	waitErrs []error
 	clears    int
 	waitErr   error
 	waitBlock bool
@@ -78,12 +82,18 @@ func (f *fakeSession) Clear(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.clears++
+	if f.dropOnClear {
+		f.closeOnce.Do(func() { close(f.done) })
+	}
 	return f.clearErr
 }
 
 func (f *fakeSession) WaitStarted(ctx context.Context) error {
 	f.mu.Lock()
 	block, err := f.waitBlock, f.waitErr
+	if len(f.waitErrs) > 0 {
+		err, f.waitErrs = f.waitErrs[0], f.waitErrs[1:]
+	}
 	f.started = !block && err == nil
 	f.mu.Unlock()
 	if !block {
@@ -587,22 +597,32 @@ func TestGetStatusFailsOnceSessionEnds(t *testing.T) {
 // A new session costs a new pairing, which macOS holds behind its accept
 // prompt again: the next item replaces the queued one on the same session.
 func TestLoadReplacesItem(t *testing.T) {
+	refused := errors.New("command removePlayQueueItem: status 501")
 	tt := []struct {
-		name      string
-		clearErr  error
-		wantDials int
+		name        string
+		clearErr    error
+		dropOnClear bool
+		ended       bool // the first item played to its end
+		wantDials   int
 	}{
 		{name: "on the same session", wantDials: 1},
-		{name: "on a new session when the receiver keeps the item", clearErr: errors.New("command removePlayQueueItem: status 501"), wantDials: 2},
+		{name: "on a new session when the receiver keeps the item", clearErr: refused, wantDials: 2},
+		{name: "on the same session when the kept item ended", clearErr: refused, ended: true, wantDials: 1},
+		{name: "on a new session when the receiver drops it after the removal", dropOnClear: true, wantDials: 2},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			d := &fakeDialer{next: func(int) (*fakeSession, error) {
+			d := &fakeDialer{next: func(n int) (*fakeSession, error) {
 				s := newFakeSession()
-				s.clearErr = tc.clearErr
+				if n == 0 {
+					s.clearErr, s.dropOnClear = tc.clearErr, tc.dropOnClear
+				}
 				return s, nil
 			}}
 			c := loadedClient(t, d)
+			if tc.ended {
+				d.session(0).setStatus(airplay.Status{State: "stopped", Reason: "ended", Started: true})
+			}
 			first := d.session(0)
 			if err := c.Load(context.Background(), LoadRequest{URL: "http://h/b.mp4", SubtitleTrack: -1}); err != nil {
 				t.Fatalf("second Load: %v", err)
@@ -663,7 +683,7 @@ func TestLoadRetriesRefusedHLSAsFileOnce(t *testing.T) {
 	tt := []struct {
 		name      string
 		req       LoadRequest
-		waitErrs  []error // per dial
+		waitErrs  []error // per item
 		wantErr   error
 		wantTypes []airplay.MediaType
 	}{
@@ -697,11 +717,9 @@ func TestLoadRetriesRefusedHLSAsFileOnce(t *testing.T) {
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			d := &fakeDialer{next: func(n int) (*fakeSession, error) {
+			d := &fakeDialer{next: func(int) (*fakeSession, error) {
 				s := newFakeSession()
-				if n < len(tc.waitErrs) {
-					s.waitErr = tc.waitErrs[n]
-				}
+				s.waitErrs = slices.Clone(tc.waitErrs)
 				return s, nil
 			}}
 			c := New(Config{Addr: testAddr, PairingID: "PSI", Mode: airplay.PairingTransient, Dial: d.dial, Probe: noProbe(t)})
@@ -726,6 +744,9 @@ func TestLoadRetriesRefusedHLSAsFileOnce(t *testing.T) {
 			}
 			if !slices.Equal(types, tc.wantTypes) {
 				t.Fatalf("queued as %v, want %v", types, tc.wantTypes)
+			}
+			if d.count() != 1 {
+				t.Fatalf("dials = %d, want 1: the retry keeps the session", d.count())
 			}
 			if tc.wantErr != nil && c.IsConnected() {
 				t.Fatalf("failed item left its session open")

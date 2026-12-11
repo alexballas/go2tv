@@ -625,6 +625,9 @@ func TestWaitStarted(t *testing.T) {
 // the same session: a new session costs a new pairing, which macOS holds
 // behind its accept prompt again.
 func TestClear(t *testing.T) {
+	old := removeAckWait
+	removeAckWait = 10 * time.Millisecond
+	t.Cleanup(func() { removeAckWait = old })
 	tt := []struct {
 		name       string
 		queued     bool
@@ -681,6 +684,107 @@ func TestClear(t *testing.T) {
 			}
 			if err != nil || s.Status().ItemID == first {
 				t.Fatalf("Play after Clear = %v, item %s (first %s)", err, s.Status().ItemID, first)
+			}
+		})
+	}
+}
+
+// Clear returns once the receiver reports the removal, so the removed
+// item's events arrive before the next item is queued.
+func TestClearWaitsForRemoval(t *testing.T) {
+	old := removeAckWait
+	removeAckWait = time.Minute
+	t.Cleanup(func() { removeAckWait = old })
+	var sess atomic.Pointer[Session]
+	var first atomic.Value
+	s, _ := testSession(t, Options{}, func(req *message, w net.Conn) {
+		reply(w, req, 200, "")
+		if cmd, err := decodeEvent(req.body); err == nil && cmd["type"] == "removePlayQueueItem" {
+			// macOS: a stop, then the removed item named as left.
+			go func() {
+				sess.Load().handleEvent(map[string]any{"type": "playbackState", "name": "stopped"})
+				sess.Load().handleEvent(map[string]any{"type": "notification", "name": "currentItemChanged",
+					"reason": "ReasonRemoveFromPlayqueue", "itemBefore": map[string]any{"uuid": first.Load()}})
+			}()
+		}
+	})
+	sess.Store(s)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.Play(ctx, "http://h/a.mp4", PlayOptions{}); err != nil {
+		t.Fatalf("Play: %v", err)
+	}
+	first.Store(s.Status().ItemID)
+	if err := s.Clear(ctx); err != nil {
+		t.Fatalf("Clear = %v, want the removal reported", err)
+	}
+	if err := s.Play(ctx, "http://h/b.mp4", PlayOptions{}); err != nil {
+		t.Fatalf("Play: %v", err)
+	}
+	if st := s.Status(); st.Ended() {
+		t.Fatalf("removed item's stop ended the next one: %+v", st)
+	}
+}
+
+// Receivers send some events without an item (LG: the stop). Those of a
+// removed item may still arrive after the next is queued: until an event
+// names the new item, unnamed ones do not count for it.
+func TestUnnamedEventsAfterClear(t *testing.T) {
+	old := removeAckWait
+	removeAckWait = 10 * time.Millisecond
+	t.Cleanup(func() { removeAckWait = old })
+	stop := map[string]any{"type": "playbackState", "name": "stopped"}
+	playing := map[string]any{"type": "playbackState", "name": "playing"}
+	info := map[string]any{"kind": "response", "info": map[string]any{"playbackState": "playing", "rate": 1.0}}
+	named := func(id string) map[string]any {
+		return map[string]any{"type": "notification", "name": "currentItemChanged", "itemCurrent": map[string]any{"uuid": id}}
+	}
+	tt := []struct {
+		name string
+		// events after the next item is queued; "" is its uuid.
+		events  func(next string) []map[string]any
+		want    error // WaitStarted
+		started bool
+	}{
+		{name: "late stop of the removed item", events: func(next string) []map[string]any {
+			return []map[string]any{stop, named(next), playing}
+		}, started: true},
+		{name: "late playing of the removed item is no start", events: func(string) []map[string]any {
+			return []map[string]any{playing, info}
+		}, want: ErrStartTimeout},
+		{name: "stop once the item is named ends it", events: func(next string) []map[string]any {
+			return []map[string]any{named(next), stop}
+		}, want: ErrRefused},
+		{name: "fetch failure of its own URL", events: func(string) []map[string]any {
+			return []map[string]any{{"type": "unhandledURL", "request": map[string]any{"FCUP_Response_URL": "http://h/b.m3u8"}}}
+		}, want: ErrCannotFetch},
+		{name: "fetch failure of another URL", events: func(string) []map[string]any {
+			return []map[string]any{{"type": "unhandledURL", "request": map[string]any{"FCUP_Response_URL": "http://h/a.m3u8"}}}
+		}, want: ErrStartTimeout},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := testSession(t, Options{StartTimeout: 100 * time.Millisecond}, nil)
+			ctx := context.Background()
+			if err := s.Play(ctx, "http://h/a.m3u8", PlayOptions{}); err != nil {
+				t.Fatalf("Play: %v", err)
+			}
+			s.handleEvent(playing)
+			if err := s.Clear(ctx); err != nil {
+				t.Fatalf("Clear: %v", err)
+			}
+			if err := s.Play(ctx, "http://h/b.m3u8", PlayOptions{}); err != nil {
+				t.Fatalf("Play: %v", err)
+			}
+			for _, ev := range tc.events(s.Status().ItemID) {
+				s.handleEvent(ev)
+			}
+			err := s.WaitStarted(ctx)
+			if !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
+				t.Fatalf("WaitStarted = %v, want %v", err, tc.want)
+			}
+			if s.Status().Started != tc.started {
+				t.Fatalf("started = %v, want %v", s.Status().Started, tc.started)
 			}
 		})
 	}
