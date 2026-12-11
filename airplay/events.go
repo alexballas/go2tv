@@ -34,7 +34,8 @@ type Status struct {
 	Rate     float64
 	// Seekable is the receiver's first seekable range; empty when unknown.
 	Seekable TimeRange
-	// Started is set once the item was playing or paused.
+	// Started is set once the item was playing. A pause before that does
+	// not count: receivers park HDR HLS they cannot start paused, forever.
 	Started bool
 	// Buffering is set while the receiver says playback may not keep up.
 	Buffering bool
@@ -172,7 +173,7 @@ func (s *Status) fail(reason string) {
 
 func (s *Status) setState(state string) {
 	s.State = strings.ToLower(state)
-	if s.State == "playing" || s.State == "paused" {
+	if s.State == "playing" {
 		s.Started = true
 	}
 }

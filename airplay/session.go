@@ -875,9 +875,10 @@ func (s *Session) Play(ctx context.Context, rawURL string, po PlayOptions) error
 }
 
 // WaitStarted waits for the receiver's verdict on the item queued by Play:
-// nil once it plays or pauses. It fails with ErrCannotFetch (receiver could
-// not reach the URL), ErrCouldNotPlay (receiver error, or ErrStartTimeout
-// after PlayOptions.StartTimeout or Options.StartTimeout) or ErrRefused (stopped or dropped before start).
+// nil once it plays; a pause before that is no start. It fails with
+// ErrCannotFetch (receiver could not reach the URL), ErrCouldNotPlay
+// (receiver error, or ErrStartTimeout after PlayOptions.StartTimeout or
+// Options.StartTimeout) or ErrRefused (stopped or dropped before start).
 func (s *Session) WaitStarted(ctx context.Context) error {
 	s.mu.Lock()
 	v := s.verdict

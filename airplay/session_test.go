@@ -501,7 +501,9 @@ func TestWaitStarted(t *testing.T) {
 		want   error
 	}{
 		{name: "playing", events: []map[string]any{{"type": "playbackState", "name": "loading"}, {"type": "playbackState", "name": "playing"}}},
-		{name: "starts paused", events: []map[string]any{{"type": "playbackState", "name": "paused"}}},
+		{name: "paused, then playing", events: []map[string]any{{"type": "playbackState", "name": "paused"}, {"type": "playbackState", "name": "playing"}}},
+		// macOS parks HDR HLS it cannot start as paused (verified live).
+		{name: "paused before ever playing", events: []map[string]any{{"type": "playbackState", "name": "paused"}}, want: ErrStartTimeout},
 		{name: "stopped before start", events: []map[string]any{{"type": "playbackState", "name": "stopped"}}, want: ErrRefused},
 		{name: "error event", events: []map[string]any{{"type": "error", "error": map[string]any{"code": -12847, "domain": "AVFoundationErrorDomain"}}}, want: ErrCouldNotPlay},
 		{name: "failed to play to end", events: []map[string]any{{"type": "notification", "name": "itemFailedToPlayToEnd"}}, want: ErrCouldNotPlay},
