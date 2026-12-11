@@ -413,3 +413,136 @@ func TestAirPlaySessionEndsWithoutNextItem(t *testing.T) {
 		})
 	}
 }
+
+// loadingFakeAirPlaySession holds the item's start until released and
+// records the volume levels sent; it answers no volume read.
+type loadingFakeAirPlaySession struct {
+	*fakeAirPlaySession
+	loading chan struct{}
+	release chan struct{}
+	mu      sync.Mutex
+	levels  []float64
+}
+
+func (s *loadingFakeAirPlaySession) Play(context.Context, string, airplay.PlayOptions) error {
+	close(s.loading)
+	return nil
+}
+
+func (s *loadingFakeAirPlaySession) WaitStarted(context.Context) error {
+	<-s.release
+	return nil
+}
+
+func (s *loadingFakeAirPlaySession) SetVolume(_ context.Context, level float64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.levels = append(s.levels, level)
+	return nil
+}
+
+func (s *loadingFakeAirPlaySession) ReadVolumeDB(context.Context) (float64, error) {
+	return 0, airplaycast.ErrVolumeUnsupported
+}
+
+// Volume and mute presses while an AirPlay item loads (before Playing) must
+// not raise "No active AirPlay cast"; the item applies them once it plays.
+func TestAirPlayVolumePressWhileLoading(t *testing.T) {
+	app := test.NewApp()
+	t.Cleanup(app.Quit)
+	const psi = "4D8A1C2E-psi"
+	device := devType{id: psi, name: "iMac", addr: "http://192.0.2.10:7000", deviceType: devices.DeviceTypeAirPlay}
+
+	tt := []struct {
+		name       string
+		presses    []string // "mute" toggles the button, "up" steps the volume
+		wantLevels []float64
+		wantMuted  bool
+	}{
+		{name: "mute applies once playing", presses: []string{"mute"},
+			wantLevels: []float64{0}, wantMuted: true},
+		{name: "volume up applies once playing", presses: []string{"up"},
+			wantLevels: []float64{airplayDefaultVolume + airplayVolumeStep}},
+		{name: "unmute takes the held mute back", presses: []string{"mute", "mute"}},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			store := airplaycreds.NewPrefsStore(mapPrefs{}, "")
+			if err := store.Save(testAirPlayRecord(t, psi)); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			screen := newQueueMediaSelectionTestScreen()
+			screen.airplayStore = store
+			screen.Current = app.NewWindow("go2tv")
+			screen.SlideBar = newTappableSlider(screen)
+			screen.CurrentPos, screen.EndPos = binding.NewString(), binding.NewString()
+			screen.MuteUnmute = widget.NewButton("", nil)
+
+			sess := &loadingFakeAirPlaySession{
+				fakeAirPlaySession: newFakeAirPlaySession(),
+				loading:            make(chan struct{}),
+				release:            make(chan struct{}),
+			}
+			withAirPlaySeams(t, func(context.Context, string, airplay.Auth, airplay.Options) (airplaycast.Session, error) {
+				return sess, nil
+			}, nil)
+			srv := httphandlers.NewServer("127.0.0.1:0")
+			oldPrepare, oldListen, oldServe, oldWatch := airplayPrepare, airplayListenAddr, airplayStartServe, airplayWatchHook
+			t.Cleanup(func() {
+				airplayPrepare, airplayListenAddr, airplayStartServe, airplayWatchHook = oldPrepare, oldListen, oldServe, oldWatch
+			})
+			airplayPrepare = func(_ context.Context, req airplaymedia.Request) (*airplaymedia.Prepared, error) {
+				return &airplaymedia.Prepared{
+					Form: airplaymedia.FormDirectFile, Path: req.Media, MediaType: "video/mp4",
+					PlayType: airplay.MediaTypeFile, Seekable: true, SubtitleTrack: -1,
+				}, nil
+			}
+			airplayListenAddr = func(string) (string, error) { return "127.0.0.1:0", nil }
+			airplayStartServe = func(string) (*httphandlers.HTTPserver, error) { return srv, nil }
+			airplayWatchHook = func(*FyneScreen, uint64, *airplaycast.Client) {}
+
+			client := newAirPlayClient(screen, device, nil)
+			if err := client.Connect(context.Background()); err != nil {
+				t.Fatalf("Connect: %v", err)
+			}
+			screen.airplayClient = client
+			t.Cleanup(func() { airplayTeardown(screen, true) })
+
+			actionID := screen.nextChromecastActionID()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				airplayPlayAction(screen, actionID, device, context.Background(), airplayPlayInput{MediaPath: "/media/movie.mp4", MediaType: "video/mp4"})
+			}()
+			<-sess.loading
+			for _, press := range tc.presses {
+				switch press {
+				case "mute":
+					airplayMuteAction(screen, !screen.isMuted())
+				case "up":
+					airplayVolumeAction(screen, true)
+				}
+			}
+			close(sess.release)
+			<-done
+
+			if state := screen.getScreenState(); state != "Playing" {
+				t.Fatalf("screen state = %q, want Playing", state)
+			}
+			var errorShown bool
+			fyne.DoAndWait(func() { errorShown = screen.ErrorVisible })
+			if errorShown {
+				t.Fatal("press while loading raised an error dialog")
+			}
+			sess.mu.Lock()
+			levels := sess.levels
+			sess.mu.Unlock()
+			if fmt.Sprint(levels) != fmt.Sprint(tc.wantLevels) {
+				t.Fatalf("volume levels sent = %v, want %v", levels, tc.wantLevels)
+			}
+			if got := screen.isMuted(); got != tc.wantMuted {
+				t.Fatalf("mute button muted = %v, want %v", got, tc.wantMuted)
+			}
+		})
+	}
+}
