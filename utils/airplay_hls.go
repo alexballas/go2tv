@@ -464,7 +464,7 @@ func airPlayHLSReady(j *HLSJob, dir string, vtt []byte, sourceDuration, origin f
 		}
 		shifted := shiftWebVTT(vtt, int64(math.Round(origin*1000)))
 		duration := max(sourceDuration-origin, lastCueEnd(shifted))
-		if err := writeFileAtomic(filepath.Join(dir, hlsSubsVTT), withTimestampMap(shifted, mpegts)); err != nil {
+		if err := writeFileAtomic(filepath.Join(dir, hlsSubsVTT), withTimestampMap(splitWebVTTCues(shifted, cueSplitMillis), mpegts)); err != nil {
 			return false, fmt.Errorf("airPlayHLSReady: %w", err)
 		}
 		if err := writeFileAtomic(filepath.Join(dir, hlsSubsPlaylist), subtitlePlaylist(duration)); err != nil {
