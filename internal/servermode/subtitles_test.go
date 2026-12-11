@@ -490,6 +490,7 @@ func TestAirPlayServerStartFailureCleansUp(t *testing.T) {
 	}{
 		{"FFmpeg missing is unsupported", airplaymedia.ErrFFmpegRequired, playback.ErrUnsupported},
 		{"image without FFmpeg is unsupported", airplaymedia.ErrImageNeedsFFmpeg, playback.ErrUnsupported},
+		{"unreadable file is not media", airplaymedia.ErrNotMedia, playback.ErrNotMedia},
 		{"other failures pass through", context.DeadlineExceeded, context.DeadlineExceeded},
 	}
 	for _, tc := range tt {

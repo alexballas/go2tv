@@ -380,6 +380,7 @@
     "This speaker needs PTP timing on UDP ports 319 and 320, which Go2TV could not open. Quit other AirPlay apps that use them, such as shairport-sync or OwnTone.": "This speaker needs PTP timing on UDP ports 319 and 320, which Go2TV could not open. Quit other AirPlay apps that use them, such as shairport-sync or OwnTone.",
     "Or allow them with: sudo setcap cap_net_bind_service=+ep %s": "Or allow them with: sudo setcap cap_net_bind_service=+ep %s",
     "It also never asked for NTP timing: if it does not need PTP, check that a firewall allows UDP from the speaker.": "It also never asked for NTP timing: if it does not need PTP, check that a firewall allows UDP from the speaker.",
+    "This file is not a playable media file.": "This file is not a playable media file.",
     "This Dolby Vision video needs FFmpeg 6.1 or newer to play over AirPlay. Update FFmpeg or set its path in Settings.": "This Dolby Vision video needs FFmpeg 6.1 or newer to play over AirPlay. Update FFmpeg or set its path in Settings.",
     "The receiver could not play this media. Enable Transcode and try again.": "The receiver could not play this media. Enable Transcode and try again.",
     "This receiver does not allow volume control over AirPlay.": "This receiver does not allow volume control over AirPlay.",

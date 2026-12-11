@@ -18,6 +18,9 @@ var (
 	ErrSpeakerNeedsFFmpeg error = speakerFFmpegError{}
 	// ErrSpeakerAudioOnly reports video or an image for a speaker.
 	ErrSpeakerAudioOnly = errors.New("AirPlay speakers play audio only")
+	// ErrNotMedia reports a local file or reader FFmpeg cannot read: no
+	// direct play or transcode can play it.
+	ErrNotMedia = errors.New("not a playable media file")
 	// ErrNoMedia reports a Request without Media, Open or Stdin.
 	ErrNoMedia = errors.New("airplaymedia: no media given")
 	// ErrNoServer reports Register without an HTTP server.

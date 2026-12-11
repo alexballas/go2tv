@@ -13,6 +13,9 @@ var (
 	// ErrFFmpegRequired: media needs FFmpeg (remux/transcode/still) and none is
 	// available. Returned wrapped with ErrUnsupported.
 	ErrFFmpegRequired = errors.New("FFmpeg required")
+	// ErrNotMedia: a local file FFmpeg cannot read; neither the receiver nor
+	// a transcode can play it. Returned wrapped with ErrUnsupported.
+	ErrNotMedia = errors.New("not a playable media file")
 	// ErrAirPlayNotStarted: item never became ready. AirPlay receivers send no
 	// error for unplayable media; they stay unready forever.
 	ErrAirPlayNotStarted = errors.New("airplay receiver could not play the media")

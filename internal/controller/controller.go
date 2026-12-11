@@ -508,6 +508,8 @@ func fail(requestID string, revision uint64, err error) Result {
 		message = "speaker needs UDP ports 319 and 320, which go2tv could not open; quit apps that use them (shairport-sync, OwnTone) or see the README"
 	case errors.Is(err, playback.ErrAirPlayNoPTPReply):
 		message = "speaker did not answer PTP timing; check that a firewall allows UDP ports 319 and 320"
+	case errors.Is(err, playback.ErrNotMedia):
+		message = "not a playable media file"
 	case code == CodeUnsupported && errors.Is(err, playback.ErrFFmpegRequired):
 		message = "FFmpeg is needed to play this media on this device"
 	case code == CodeUnsupported:
@@ -1259,6 +1261,8 @@ func (s *actorState) beginPlay(request PlayRequest, response chan<- Result) {
 	s.setSelectedMedia(media)
 	s.artworkID = ""
 	s.streamTitle = ""
+	// The old item's progress must not show while this one loads or fails.
+	s.position, s.duration = 0, 0
 	s.commit()
 	opCtx, cancel := context.WithCancelCause(s.controller.ctx)
 	operation := &playOperation{generation: generation, cancel: cancel, done: make(chan struct{})}
@@ -1605,7 +1609,7 @@ func playbackFailure(err error) string {
 	switch {
 	case errors.Is(err, ErrPairingRequired), errors.Is(err, ErrUnplayable), errors.Is(err, playback.ErrNotAccepted),
 		errors.Is(err, playback.ErrAirPlayCannotFetch), errors.Is(err, playback.ErrAirPlayPTPPorts),
-		errors.Is(err, playback.ErrAirPlayNoPTPReply):
+		errors.Is(err, playback.ErrAirPlayNoPTPReply), errors.Is(err, playback.ErrNotMedia):
 		return fail("", 0, err).Message
 	case errors.Is(err, playback.ErrAirPlayFailed):
 		return "device reported a playback error"

@@ -560,7 +560,8 @@ func (b *builder) local() error {
 	}
 }
 
-// probe returns nil streams when FFmpeg is missing or the probe failed.
+// probe returns nil streams when FFmpeg is missing or the probe failed, and
+// ErrNotMedia when an own source has no audio or video FFmpeg can read.
 func (b *builder) probe() (*utils.MediaStreams, error) {
 	if !b.have {
 		return nil, nil
@@ -581,11 +582,29 @@ func (b *builder) probe() (*utils.MediaStreams, error) {
 	if ctxErr := b.ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
-	if err != nil {
+	noMedia := err == nil && streams != nil && streams.Video == nil && len(streams.Audio) == 0
+	switch {
+	case (noMedia || errors.Is(err, utils.ErrUnreadableMedia) || errors.Is(err, utils.ErrNoMediaStreams)) && b.ownSource():
+		// The receiver would only time out, and a transcode fails too.
+		b.opts.Log().WarnContext(b.ctx, "airplay media unreadable", "function", "Prepare", "error", err)
+		return nil, ErrNotMedia
+	case err != nil:
+		// Remote and torrent probes also fail on the network: let the
+		// receiver try.
 		b.opts.Log().WarnContext(b.ctx, "airplay media probe failed", "function", "Prepare", "error", err)
 		return nil, nil
 	}
 	return streams, nil
+}
+
+// ownSource reports a local file or reader: FFmpeg failing to read it
+// rules out every form.
+func (b *builder) ownSource() bool {
+	if b.remote || b.req.Stdin != nil {
+		return false
+	}
+	_, torrent := mediasource.Lookup(b.req.Media)
+	return !torrent
 }
 
 // subtitles fills the subtitle need of in. note explains a dropped subtitle.

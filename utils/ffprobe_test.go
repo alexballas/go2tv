@@ -198,6 +198,53 @@ func TestGetMediaStreamsWithFFprobe(t *testing.T) {
 	}
 }
 
+// A local file FFprobe rejects is unplayable media; a pipe rejection is
+// not, since pipes cannot seek to a trailing moov.
+func TestGetMediaStreamsUnreadable(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	media := filepath.Join(t.TempDir(), "garbage.mp4")
+	if err := os.WriteFile(media, make([]byte, 64<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	open := func(t *testing.T) *os.File {
+		f, err := os.Open(media)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		return f
+	}
+	tt := []struct {
+		name           string
+		probe          func(t *testing.T) (*MediaStreams, error)
+		wantUnreadable bool
+	}{
+		{name: "path", wantUnreadable: true, probe: func(*testing.T) (*MediaStreams, error) {
+			return GetMediaStreamsContext(context.Background(), ffmpeg, media)
+		}},
+		{name: "file reader", wantUnreadable: true, probe: func(t *testing.T) (*MediaStreams, error) {
+			return GetMediaStreamsReaderContext(context.Background(), ffmpeg, open(t))
+		}},
+		{name: "pipe reader", probe: func(t *testing.T) (*MediaStreams, error) {
+			return GetMediaStreamsReaderContext(context.Background(), ffmpeg, struct{ io.ReadSeeker }{open(t)})
+		}},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.probe(t)
+			if err == nil || errors.Is(err, ErrUnreadableMedia) != tc.wantUnreadable {
+				t.Fatalf("probe error = %v, want unreadable %v", err, tc.wantUnreadable)
+			}
+		})
+	}
+}
+
 // TestIsChromecastCompatible tests codec compatibility checking
 func TestIsChromecastCompatible(t *testing.T) {
 	tests := []struct {
