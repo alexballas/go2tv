@@ -380,6 +380,7 @@
     "This speaker needs PTP timing on UDP ports 319 and 320, which Go2TV could not open. Quit other AirPlay apps that use them, such as shairport-sync or OwnTone.": "此揚聲器需要使用 UDP 連接埠 319 和 320 進行 PTP 計時，但 Go2TV 無法開啟這些連接埠。請結束佔用它們的其他 AirPlay 應用程式，例如 shairport-sync 或 OwnTone。",
     "Or allow them with: sudo setcap cap_net_bind_service=+ep %s": "或使用以下指令允許：sudo setcap cap_net_bind_service=+ep %s",
     "It also never asked for NTP timing: if it does not need PTP, check that a firewall allows UDP from the speaker.": "它也從未請求 NTP 計時：如果它不需要 PTP，請檢查防火牆是否允許來自揚聲器的 UDP。",
+    "This file is not a playable media file.": "此檔案不是可播放的媒體檔案。",
     "This Dolby Vision video needs FFmpeg 6.1 or newer to play over AirPlay. Update FFmpeg or set its path in Settings.": "此杜比視界影片需要 FFmpeg 6.1 或更新版本才能透過 AirPlay 播放。請更新 FFmpeg 或在設定中設定其路徑。",
     "The receiver could not play this media. Enable Transcode and try again.": "接收器無法播放此媒體。請啟用轉碼後重試。",
     "This receiver does not allow volume control over AirPlay.": "此接收器不允許透過 AirPlay 控制音量。",

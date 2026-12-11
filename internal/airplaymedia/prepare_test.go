@@ -3,6 +3,7 @@ package airplaymedia
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -59,6 +60,7 @@ type fakeEnv struct {
 	// oldFFmpeg is FFmpeg before 6.1, which drops Dolby Vision in HLS.
 	oldFFmpeg bool
 	streams   *utils.MediaStreams
+	probeErr  error
 	burn      *utils.EmbeddedSubtitle
 	readyErr  error
 
@@ -101,6 +103,9 @@ func (e *fakeEnv) install(t *testing.T) {
 	keepsDolbyVision = func(context.Context, string) bool { return !e.oldFFmpeg }
 	probe = func(_ context.Context, _ string, input string) (*utils.MediaStreams, error) {
 		e.probed = append(e.probed, input)
+		if e.probeErr != nil {
+			return nil, e.probeErr
+		}
 		if e.streams == nil {
 			return nil, errors.New("probe failed")
 		}
@@ -108,6 +113,9 @@ func (e *fakeEnv) install(t *testing.T) {
 	}
 	probeReader = func(context.Context, string, io.ReadSeeker) (*utils.MediaStreams, error) {
 		e.probed = append(e.probed, "reader")
+		if e.probeErr != nil {
+			return nil, e.probeErr
+		}
 		return e.streams, nil
 	}
 	newJob := func(dir string, input any) (*fakeJob, error) {
@@ -498,6 +506,58 @@ func TestPrepare(t *testing.T) {
 		})
 	}
 }
+
+// A local file FFmpeg cannot read fails before any load: the receiver
+// would only time out and a transcode fails too. Remote media still plays.
+func TestPrepareUnreadableMedia(t *testing.T) {
+	const torrentPath = "/torrents/abc/garbage.mkv"
+	t.Cleanup(mediasource.Register(torrentPath, fakeSource{}))
+	unreadable := fmt.Errorf("probe: %w", utils.ErrUnreadableMedia)
+	lyrics := &utils.MediaStreams{FormatNames: []string{"lrc"}, Subtitles: []utils.SubtitleStream{{Codec: "text"}}}
+	open := func() (io.ReadSeekCloser, error) { return nopSeekCloser{strings.NewReader("x")}, nil }
+	tt := []struct {
+		name     string
+		req      Request
+		env      fakeEnv
+		wantErr  error
+		wantForm Form
+	}{
+		{name: "local file", req: Request{Media: "/m/garbage.mp4"}, env: fakeEnv{probeErr: unreadable}, wantErr: ErrNotMedia},
+		{name: "reader", req: Request{Media: "media.mp4", Open: open}, env: fakeEnv{probeErr: unreadable}, wantErr: ErrNotMedia},
+		{name: "no audio or video", req: Request{Media: "/m/garbage.mp4"}, env: fakeEnv{streams: lyrics}, wantErr: ErrNotMedia},
+		{name: "no streams", req: Request{Media: "/m/garbage.mp4"}, env: fakeEnv{probeErr: utils.ErrNoMediaStreams}, wantErr: ErrNotMedia},
+		{name: "speaker", req: Request{Media: "/m/garbage.mp3", Speaker: true}, env: fakeEnv{probeErr: unreadable}, wantErr: ErrNotMedia},
+		{name: "probe timeout still plays", req: Request{Media: "/m/movie.mp4"}, env: fakeEnv{probeErr: context.DeadlineExceeded}, wantForm: FormDirectFile},
+		{name: "remote url plays directly", req: Request{Media: "https://media.example/garbage.mkv", External: true}, env: fakeEnv{probeErr: unreadable}, wantForm: FormDirectURL},
+		{name: "torrent is not judged", req: Request{Media: torrentPath}, env: fakeEnv{probeErr: unreadable}, wantForm: FormHLS},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			e := tc.env
+			e.have = true
+			e.install(t)
+			tc.req.EmbeddedSubtitle, tc.req.WorkDir = -1, t.TempDir()
+			p, err := Prepare(context.Background(), tc.req)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) || e.job != nil {
+					t.Fatalf("Prepare() error = %v, job %v; want %v and no job", err, e.job != nil, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Prepare() error = %v", err)
+			}
+			t.Cleanup(p.Cleanup)
+			if p.Form != tc.wantForm {
+				t.Fatalf("Prepare() form = %s, want %s", p.Form, tc.wantForm)
+			}
+		})
+	}
+}
+
+type nopSeekCloser struct{ io.ReadSeeker }
+
+func (nopSeekCloser) Close() error { return nil }
 
 func TestPrepareStdin(t *testing.T) {
 	tt := []struct {

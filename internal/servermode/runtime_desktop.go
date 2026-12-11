@@ -448,6 +448,9 @@ func (s *runtimeMediaServer) prepareAirPlay(ctx context.Context, request playbac
 			s.warn(err.Error())
 			return nil, fmt.Errorf("%w: %w: %w", playback.ErrUnsupported, playback.ErrFFmpegRequired, err)
 		}
+		if errors.Is(err, airplaymedia.ErrNotMedia) {
+			return nil, fmt.Errorf("%w: %w: %w", playback.ErrUnsupported, playback.ErrNotMedia, err)
+		}
 		if errors.Is(err, airplaymedia.ErrDolbyVisionFFmpeg) {
 			s.warn(err.Error())
 			return nil, fmt.Errorf("%w: %w", playback.ErrUnsupported, err)

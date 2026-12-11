@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -398,8 +399,15 @@ func formatDuration(t time.Duration) string {
 	return fmt.Sprintf("%02d:%02d:%02d.%03d", h, m, s, ms)
 }
 
-// ErrNoMediaStreams reports a probe without audio, video or subtitle streams.
-var ErrNoMediaStreams = errors.New("no media streams")
+var (
+	// ErrNoMediaStreams reports a probe without audio, video or subtitle streams.
+	ErrNoMediaStreams = errors.New("no media streams")
+	// ErrUnreadableMedia reports a local file or fd ffprobe rejected as
+	// invalid data: FFmpeg cannot play it either. I/O, permission and
+	// protocol errors are not it, nor URLs (the network) or pipes (an MP4
+	// with a trailing moov fails there yet plays from a file).
+	ErrUnreadableMedia = errors.New("FFmpeg cannot read the media")
+)
 
 // MediaStreams is the per-stream ffprobe view used by the AirPlay decision.
 type MediaStreams struct {
@@ -563,6 +571,10 @@ func isHTTPInput(input string) bool {
 	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
+// ffmpegInvalidData is FFmpeg's AVERROR_INVALIDDATA text: no demuxer can
+// read the input.
+const ffmpegInvalidData = "Invalid data found when processing input"
+
 func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Reader) (*MediaStreams, error) {
 	ffprobePath, err := ResolveFFprobePath(ffmpegPath)
 	if err != nil {
@@ -585,10 +597,15 @@ func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Read
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if err != nil {
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+		return parseMediaStreams(output)
+	case errors.As(err, &exitErr) && in != "pipe:0" && !isHTTPInput(in) && bytes.Contains(exitErr.Stderr, []byte(ffmpegInvalidData)):
+		return nil, fmt.Errorf("probeMediaStreams: %w: %w", ErrUnreadableMedia, err)
+	default:
 		return nil, fmt.Errorf("probeMediaStreams: %w", err)
 	}
-	return parseMediaStreams(output)
 }
 
 // parseMediaStreams decodes ffprobe -show_streams -show_format JSON.

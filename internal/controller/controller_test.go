@@ -206,6 +206,8 @@ type fakeServer struct {
 	queued playback.ServerRequest
 	// form is the media form Start reports, as an AirPlay server does.
 	form playback.MediaRoute
+	// startErr fails Start.
+	startErr error
 }
 
 func (s *fakeServer) Start(_ context.Context, request playback.ServerRequest) (playback.MediaRoute, error) {
@@ -213,9 +215,12 @@ func (s *fakeServer) Start(_ context.Context, request playback.ServerRequest) (p
 	s.routes++
 	s.last = request
 	id := "route-" + strconv.Itoa(s.routes)
-	form := s.form
+	form, startErr := s.form, s.startErr
 	s.mu.Unlock()
 	s.log.add("server:start:" + request.Target.ID)
+	if startErr != nil {
+		return playback.MediaRoute{}, startErr
+	}
 	return playback.MediaRoute{URL: "http://127.0.0.1/media", ID: id, MediaType: form.MediaType, Duration: form.Duration, Seekable: form.Seekable}, nil
 }
 func (s *fakeServer) Stop(context.Context) error { s.log.add("server:stop"); return nil }
@@ -1722,6 +1727,36 @@ func TestAirPlayUnplayableRetriesTranscoded(t *testing.T) {
 				t.Fatalf("retry did not play: %#v", snapshot)
 			}
 		})
+	}
+}
+
+// A file FFmpeg cannot read fails at once, without a transcoded retry, and
+// the card drops the previous item's progress.
+func TestAirPlayNotMediaFailsAndResetsProgress(t *testing.T) {
+	a := newAirPlayTest(t, nil)
+	a.c.SelectMedia(context.Background(), Mutation{}, testMedia("timer.mkv", mediamodel.MediaKindVideo))
+	if result := a.c.Play(context.Background(), PlayRequest{}); !result.OK() {
+		t.Fatal(result)
+	}
+	playing, _ := a.c.Snapshot(context.Background())
+	a.c.HandleMonitorEvent(context.Background(), playback.MonitorEvent{Generation: playing.Generation, Position: 48, Duration: 180})
+	awaitSnapshotState(t, a.c, func(s Snapshot) bool { return s.Position == 48 && s.Duration == 180 })
+
+	a.server.mu.Lock()
+	a.server.startErr = fmt.Errorf("startAirPlay: %w: %w", playback.ErrUnsupported, playback.ErrNotMedia)
+	a.server.mu.Unlock()
+	a.c.SelectMedia(context.Background(), Mutation{}, testMedia("garbage.mp4", mediamodel.MediaKindVideo))
+	result := a.c.Play(context.Background(), PlayRequest{})
+	if result.Message != "not a playable media file" {
+		t.Fatalf("result = %#v", result)
+	}
+	snapshot, _ := a.c.Snapshot(context.Background())
+	if snapshot.HasSession || snapshot.PlaybackState != PlaybackStateStopped || snapshot.LastError != "not a playable media file" ||
+		snapshot.Position != 0 || snapshot.Duration != 0 {
+		t.Fatalf("snapshot = %#v", snapshot)
+	}
+	if starts := count(a.log.snapshot(), "server:start:ap"); starts != 2 {
+		t.Fatalf("server starts = %d, want 2 (no transcoded retry)", starts)
 	}
 }
 

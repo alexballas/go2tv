@@ -193,9 +193,16 @@ func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
 	return d
 }
 
+// AirPlayImageExt reports an extension (with or without the dot) AirPlay
+// shows as a still video.
+func AirPlayImageExt(ext string) bool {
+	ext = strings.ToLower(strings.TrimPrefix(ext, "."))
+	return slices.Contains([]string{"jpg", "jpeg", "png", "gif", "webp", "bmp"}, ext)
+}
+
 func inferAirPlayKind(ext string, s *MediaStreams) string {
 	switch {
-	case slices.Contains([]string{"jpg", "jpeg", "png", "gif", "webp", "bmp"}, ext):
+	case AirPlayImageExt(ext):
 		return "image"
 	case s != nil && s.Video == nil && len(s.Audio) > 0:
 		return "audio"

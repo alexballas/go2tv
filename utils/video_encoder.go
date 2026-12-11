@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const transcodeEncoderProbeTimeout = 5 * time.Second
@@ -579,12 +580,35 @@ func joinVideoFilters(parts ...string) string {
 // ffmpegStderrTail bounds how much FFmpeg stderr an error message carries.
 const ffmpegStderrTail = 240
 
+// tailFFmpegStderr is the last whole lines of FFmpeg stderr that fit
+// ffmpegStderrTail, joined on one line. A longer last line keeps its end
+// from a word start.
 func tailFFmpegStderr(input string) string {
-	if input == "" {
+	var lines []string
+	for line := range strings.Lines(input) {
+		if line = strings.Join(strings.Fields(line), " "); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
 		return "no ffmpeg stderr output"
 	}
-	if len(input) <= ffmpegStderrTail {
-		return input
+	const sep = "; "
+	tail := lines[len(lines)-1]
+	if len(tail) > ffmpegStderrTail {
+		tail = tail[len(tail)-ffmpegStderrTail:]
+		switch i := strings.IndexByte(tail, ' '); {
+		case i >= 0:
+			tail = tail[i+1:]
+		default:
+			for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+				tail = tail[1:]
+			}
+		}
+		return "…" + tail
 	}
-	return input[len(input)-ffmpegStderrTail:]
+	for i := len(lines) - 2; i >= 0 && len(lines[i])+len(sep)+len(tail) <= ffmpegStderrTail; i-- {
+		tail = lines[i] + sep + tail
+	}
+	return tail
 }

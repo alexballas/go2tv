@@ -1,13 +1,17 @@
 package utils
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -197,6 +201,85 @@ func TestGetMediaStreamsWithFFprobe(t *testing.T) {
 		})
 	}
 }
+
+// Only a local file FFprobe finds invalid is unplayable media. Pipes,
+// URLs (torrent readers) and I/O failures such as permissions stay unjudged:
+// they may play.
+func TestGetMediaStreamsUnreadable(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	dir := t.TempDir()
+	garbage := make([]byte, 64<<10)
+	media := filepath.Join(dir, "garbage.mp4")
+	locked := filepath.Join(dir, "locked.mp4")
+	for _, name := range []string{media, locked} {
+		if err := os.WriteFile(name, garbage, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "garbage.mp4", time.Time{}, bytes.NewReader(garbage))
+	}))
+	defer srv.Close()
+	open := func(t *testing.T) *os.File {
+		f, err := os.Open(media)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		return f
+	}
+	tt := []struct {
+		name           string
+		skip           bool
+		probe          func(t *testing.T) (*MediaStreams, error)
+		wantUnreadable bool
+	}{
+		{name: "path", wantUnreadable: true, probe: func(*testing.T) (*MediaStreams, error) {
+			return GetMediaStreamsContext(context.Background(), ffmpeg, media)
+		}},
+		{name: "file reader", wantUnreadable: true, probe: func(t *testing.T) (*MediaStreams, error) {
+			return GetMediaStreamsReaderContext(context.Background(), ffmpeg, open(t))
+		}},
+		{name: "pipe reader", probe: func(t *testing.T) (*MediaStreams, error) {
+			return GetMediaStreamsReaderContext(context.Background(), ffmpeg, struct{ io.ReadSeeker }{open(t)})
+		}},
+		{name: "url reader", probe: func(t *testing.T) (*MediaStreams, error) {
+			return GetMediaStreamsReaderContext(context.Background(), ffmpeg, urlReader{open(t), srv.URL + "/garbage.mp4"})
+		}},
+		// Root and Windows ignore the mode.
+		{name: "permission denied", skip: runtime.GOOS == "windows" || os.Geteuid() == 0, probe: func(*testing.T) (*MediaStreams, error) {
+			return GetMediaStreamsContext(context.Background(), ffmpeg, locked)
+		}},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.skip {
+				t.Skip("file modes not enforced")
+			}
+			_, err := tc.probe(t)
+			if err == nil || errors.Is(err, ErrUnreadableMedia) != tc.wantUnreadable {
+				t.Fatalf("probe error = %v, want unreadable %v", err, tc.wantUnreadable)
+			}
+		})
+	}
+}
+
+// urlReader is a progressive source FFmpeg reads by URL (torrents).
+type urlReader struct {
+	io.ReadSeeker
+	url string
+}
+
+func (r urlReader) URL() string { return r.url }
 
 // TestIsChromecastCompatible tests codec compatibility checking
 func TestIsChromecastCompatible(t *testing.T) {
