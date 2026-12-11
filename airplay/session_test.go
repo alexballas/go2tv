@@ -300,17 +300,22 @@ func TestVolumeRequests(t *testing.T) {
 func TestSetupStatusMapping(t *testing.T) {
 	tt := []struct {
 		code int
-		want error
+		// model is the announced model, "" when unknown.
+		model string
+		want  error
 	}{
-		{400, ErrNotAccepted},
-		{401, ErrPasswordRequired},
-		{403, ErrDenied},
-		{470, ErrCredentialsRequired},
+		{400, "", ErrNotAccepted},
+		{400, "Mac14,3", ErrNotAccepted},
+		// No accept prompt to decline: telling the user to accept misleads.
+		{400, "ShairportSync", ErrSetupRefused},
+		{401, "", ErrPasswordRequired},
+		{403, "", ErrDenied},
+		{470, "", ErrCredentialsRequired},
 	}
 	for _, tc := range tt {
-		t.Run(fmt.Sprint(tc.code), func(t *testing.T) {
+		t.Run(fmt.Sprint(tc.code, tc.model), func(t *testing.T) {
 			// macOS holds SETUP while its accept prompt is up, then answers.
-			s, _ := testSession(t, Options{}, func(req *message, w net.Conn) {
+			s, _ := testSession(t, Options{Model: tc.model}, func(req *message, w net.Conn) {
 				time.Sleep(50 * time.Millisecond)
 				reply(w, req, tc.code, "")
 			})
@@ -321,7 +326,7 @@ func TestSetupStatusMapping(t *testing.T) {
 				_, err := s.setupRequest(context.Background(), map[string]any{"deviceID": "x"})
 				return err
 			})
-			if !errors.Is(err, tc.want) {
+			if !errors.Is(err, tc.want) || (tc.want == ErrSetupRefused && errors.Is(err, ErrNotAccepted)) {
 				t.Fatalf("setup error = %v, want %v", err, tc.want)
 			}
 			select {

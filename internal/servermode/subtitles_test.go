@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"go2tv.app/go2tv/v2/internal/airplaymedia"
+	"go2tv.app/go2tv/v2/internal/controller"
 	"go2tv.app/go2tv/v2/internal/mediaserver"
 	"go2tv.app/go2tv/v2/internal/mediasource"
 	"go2tv.app/go2tv/v2/internal/playback"
@@ -491,6 +492,7 @@ func TestAirPlayServerStartFailureCleansUp(t *testing.T) {
 		{"FFmpeg missing is unsupported", airplaymedia.ErrFFmpegRequired, playback.ErrUnsupported},
 		{"image without FFmpeg is unsupported", airplaymedia.ErrImageNeedsFFmpeg, playback.ErrUnsupported},
 		{"unreadable file is not media", airplaymedia.ErrNotMedia, playback.ErrNotMedia},
+		{"video for a speaker is audio-only", airplaymedia.ErrSpeakerAudioOnly, controller.ErrAudioOnly},
 		{"other failures pass through", context.DeadlineExceeded, context.DeadlineExceeded},
 	}
 	for _, tc := range tt {

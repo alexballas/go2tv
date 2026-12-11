@@ -179,8 +179,13 @@ func DialAudio(ctx context.Context, addr string, auth Auth, opts Options) (*Audi
 			// The socket watcher only starts with the stream.
 			a.ctrl.Close()
 		}
-		if errors.Is(err, ErrNotAccepted) && !opts.PTP {
+		refused := errors.Is(err, ErrNotAccepted) || errors.Is(err, ErrSetupRefused)
+		switch {
+		case refused && !opts.PTP:
 			err = ntpRefusal(ctx, addr, cmp.Or(a.s.Info().Model, opts.Model), err)
+		case errors.Is(err, ErrNotAccepted):
+			// PTP goes only to speakers that refused NTP: no accept prompt.
+			err = fmt.Errorf("%w: %v", ErrSetupRefused, err)
 		}
 		return nil, fmt.Errorf("DialAudio: %w", err)
 	}

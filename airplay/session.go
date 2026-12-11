@@ -1,6 +1,7 @@
 package airplay
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -73,6 +74,10 @@ var (
 	// ErrNotAccepted reports a session setup the receiver answered 400 after
 	// holding it: its accept prompt was declined or left unanswered.
 	ErrNotAccepted = errors.New("airplay: request not accepted on the receiver")
+	// ErrSetupRefused reports a session setup a non-Apple receiver answered
+	// 400: it has no accept prompt, so it cannot serve the session asked
+	// for (a PTP-only speaker asked for NTP, a speaker asked for video).
+	ErrSetupRefused = errors.New("airplay: receiver refused the session setup")
 	// ErrPasswordRequired reports a receiver protected by a password (401).
 	ErrPasswordRequired = errors.New("airplay: receiver requires a password")
 	// ErrDenied reports a receiver refusing this sender (403).
@@ -747,7 +752,7 @@ func (s *Session) setupRequest(ctx context.Context, body map[string]any) (map[st
 		if se, ok := errors.AsType[*StatusError](err); ok {
 			switch se.Code {
 			case 400:
-				err = fmt.Errorf("%w: %w", ErrNotAccepted, err)
+				err = fmt.Errorf("%w: %w", s.refusal(), err)
 			case 401:
 				err = fmt.Errorf("%w: %w", ErrPasswordRequired, err)
 			case 403:
@@ -765,6 +770,15 @@ func (s *Session) setupRequest(ctx context.Context, body map[string]any) (map[st
 		}
 	}
 	return reply, nil
+}
+
+// refusal is what a 400 SETUP reply means: only Apple receivers hold SETUP
+// behind an accept prompt, so a known other model refused the session.
+func (s *Session) refusal() error {
+	if m := cmp.Or(s.Info().Model, s.opts.Model); m != "" && !appleModel(m) {
+		return ErrSetupRefused
+	}
+	return ErrNotAccepted
 }
 
 // command sends one play queue command on the control stream.
