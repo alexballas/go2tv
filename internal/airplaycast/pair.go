@@ -73,12 +73,9 @@ type pairer interface {
 }
 
 func startPairing(ctx context.Context, addr, sender string) (pairer, error) {
-	p, err := airplay.StartPairing(ctx, addr)
+	p, err := airplay.StartPairing(ctx, addr, cmp.Or(sender, airplay.DefaultPairingName))
 	if err != nil {
 		return nil, err
-	}
-	if sender != "" {
-		p.Name = sender
 	}
 	return p, nil
 }

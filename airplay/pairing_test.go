@@ -256,7 +256,7 @@ func TestStartPairingErrors(t *testing.T) {
 			})
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			p, err := StartPairing(ctx, addr)
+			p, err := StartPairing(ctx, addr, DefaultPairingName)
 			if err == nil {
 				p.Close()
 			}
@@ -292,8 +292,10 @@ func TestFinish(t *testing.T) {
 			devID := []byte("B1CB83CE-75BB-4E87-873C-757630995176")
 			var k []byte
 			var name []byte
+			var promptName string
 			addr, f := listenPairPeer(t, func(m *message) pairReply {
 				if m.first[1] == "/pair-pin-start" {
+					promptName = m.headers.Get("X-Apple-Client-Name")
 					return pairReply{code: 200}
 				}
 				tlv := pairBodyTLV(t, m)
@@ -334,9 +336,13 @@ func TestFinish(t *testing.T) {
 			})
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			p, err := StartPairing(ctx, addr)
+			p, err := StartPairing(ctx, addr, DefaultPairingName)
 			if err != nil {
 				t.Fatalf("StartPairing: %v", err)
+			}
+			// macOS's accept prompt, raised by /pair-pin-start, shows this name.
+			if promptName != DefaultPairingName {
+				t.Fatalf("/pair-pin-start X-Apple-Client-Name = %q, want %q", promptName, DefaultPairingName)
 			}
 			cr, err := p.Finish(ctx, tc.pin)
 			if tc.err != nil {

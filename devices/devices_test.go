@@ -247,6 +247,7 @@ func TestAirPlayTargets(t *testing.T) {
 		{target: "airplay://[fe80::1]:7000", isAirPlay: true, err: ErrAirPlayTargetZone},
 		{target: "airplay://[fe80::1%en0]:7000", isAirPlay: true, err: ErrAirPlayTarget},
 		{target: "airplay://[2001:db8::1]:7000", isAirPlay: true, httpAddr: "http://[2001:db8::1]:7000"},
+		{target: "airplay://[::ffff:169.254.1.1]:7000", isAirPlay: true, httpAddr: "http://[::ffff:169.254.1.1]:7000"},
 	}
 	for _, tc := range tt {
 		t.Run(tc.target, func(t *testing.T) {

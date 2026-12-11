@@ -247,7 +247,7 @@ func AirPlayHTTPAddr(target string) (string, error) {
 	case (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "":
 		// Silently dropping them would cast somewhere the user did not mean.
 		return "", fmt.Errorf("AirPlayHTTPAddr %q: %w", target, ErrAirPlayTargetPath)
-	case ipErr == nil && ip.Is6() && ip.IsLinkLocalUnicast() && ip.Zone() == "":
+	case ipErr == nil && ip.Is6() && !ip.Is4In6() && ip.IsLinkLocalUnicast() && ip.Zone() == "":
 		return "", fmt.Errorf("AirPlayHTTPAddr %q: %w", target, ErrAirPlayTargetZone)
 	}
 	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {

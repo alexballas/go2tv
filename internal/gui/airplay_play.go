@@ -232,7 +232,11 @@ func airplayRunItem(ctx context.Context, screen *FyneScreen, actionID uint64, de
 	rt.mu.Lock()
 	rt.userClient, rt.userAction = client, actionID
 	rt.mu.Unlock()
-	screen.setAirPlayStatus(actionID, lang.L("Loading media…")+" · "+dev.name)
+	loading := lang.L("Loading media…")
+	if dev.name != "" {
+		loading += " · " + dev.name
+	}
+	screen.setAirPlayStatus(actionID, loading)
 	p, transcoded, err := airplayStartItem(ctx, screen, actionID, dev, client, in)
 	screen.clearAirPlayStatus(actionID)
 	if transcoded {

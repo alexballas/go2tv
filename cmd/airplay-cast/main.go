@@ -163,11 +163,10 @@ func pair(addr, name string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	fmt.Fprintln(os.Stderr, "requesting PIN (accept the request on the receiver if asked)...")
-	p, err := airplay.StartPairing(ctx, addr)
+	p, err := airplay.StartPairing(ctx, addr, name)
 	if err != nil {
 		return err
 	}
-	p.Name = name
 	fmt.Fprint(os.Stderr, "PIN shown on receiver: ")
 	pin, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil {
