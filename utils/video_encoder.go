@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const transcodeEncoderProbeTimeout = 5 * time.Second
@@ -596,8 +597,13 @@ func tailFFmpegStderr(input string) string {
 	tail := lines[len(lines)-1]
 	if len(tail) > ffmpegStderrTail {
 		tail = tail[len(tail)-ffmpegStderrTail:]
-		if i := strings.IndexByte(tail, ' '); i >= 0 {
+		switch i := strings.IndexByte(tail, ' '); {
+		case i >= 0:
 			tail = tail[i+1:]
+		default:
+			for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+				tail = tail[1:]
+			}
 		}
 		return "…" + tail
 	}

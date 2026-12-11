@@ -83,6 +83,8 @@ func TestPrepareSpeaker(t *testing.T) {
 		},
 		{name: "video refused", have: true, req: Request{Media: "/films/movie.mkv"}, wantErr: ErrSpeakerAudioOnly},
 		{name: "image refused", have: true, req: Request{Media: "/pics/cat.jpg"}, wantErr: ErrSpeakerAudioOnly},
+		{name: "gif refused", have: true, req: Request{Media: "/pics/cat.gif"}, wantErr: ErrSpeakerAudioOnly},
+		{name: "webp refused", have: true, req: Request{Media: "/pics/cat.WEBP"}, wantErr: ErrSpeakerAudioOnly},
 		{name: "FFmpeg required", req: Request{Media: "/music/song.mp3"}, wantErr: ErrFFmpegRequired},
 	}
 	for _, tc := range tt {

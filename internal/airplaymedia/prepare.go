@@ -905,6 +905,10 @@ func mediaKind(req Request, remote bool) string {
 	if remote {
 		ext = urlExt(req.Media)
 	}
+	if utils.AirPlayImageExt(ext) {
+		// Wider than mediamodel's images: GIF, WebP and BMP too.
+		return string(mediamodel.MediaKindImage)
+	}
 	return string(mediamodel.KindForPath("x" + ext))
 }
 

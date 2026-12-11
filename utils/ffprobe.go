@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -401,10 +402,10 @@ func formatDuration(t time.Duration) string {
 var (
 	// ErrNoMediaStreams reports a probe without audio, video or subtitle streams.
 	ErrNoMediaStreams = errors.New("no media streams")
-	// ErrUnreadableMedia reports an input ffprobe rejected (non-zero exit).
-	// For a local file FFmpeg cannot open it either; for a URL it may be the
-	// network. Pipes never report it: an MP4 with a trailing moov fails
-	// there yet plays from a file.
+	// ErrUnreadableMedia reports a local file or fd ffprobe rejected as
+	// invalid data: FFmpeg cannot play it either. I/O, permission and
+	// protocol errors are not it, nor URLs (the network) or pipes (an MP4
+	// with a trailing moov fails there yet plays from a file).
 	ErrUnreadableMedia = errors.New("FFmpeg cannot read the media")
 )
 
@@ -570,6 +571,10 @@ func isHTTPInput(input string) bool {
 	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
+// ffmpegInvalidData is FFmpeg's AVERROR_INVALIDDATA text: no demuxer can
+// read the input.
+const ffmpegInvalidData = "Invalid data found when processing input"
+
 func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Reader) (*MediaStreams, error) {
 	ffprobePath, err := ResolveFFprobePath(ffmpegPath)
 	if err != nil {
@@ -596,7 +601,7 @@ func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Read
 	switch {
 	case err == nil:
 		return parseMediaStreams(output)
-	case errors.As(err, &exitErr) && in != "pipe:0":
+	case errors.As(err, &exitErr) && in != "pipe:0" && !isHTTPInput(in) && bytes.Contains(exitErr.Stderr, []byte(ffmpegInvalidData)):
 		return nil, fmt.Errorf("probeMediaStreams: %w: %w", ErrUnreadableMedia, err)
 	default:
 		return nil, fmt.Errorf("probeMediaStreams: %w", err)

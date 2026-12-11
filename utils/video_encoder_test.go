@@ -277,6 +277,12 @@ func TestTailFFmpegStderr(t *testing.T) {
 			input: "frame=1 " + strings.Repeat("word ", 60) + "fatal end\n",
 			want:  "…" + strings.Repeat("word ", 46) + "fatal end",
 		},
+		{
+			// 241 bytes: the last 240 start inside the euro sign.
+			name:  "long last line without spaces stays valid UTF-8",
+			input: "€" + strings.Repeat("é", 119) + "\n",
+			want:  "…" + strings.Repeat("é", 119),
+		},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
