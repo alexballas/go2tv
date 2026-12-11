@@ -434,11 +434,22 @@ type hlsSegment struct {
 }
 
 type hlsMediaPlaylist struct {
-	segments []hlsSegment
-	endList  bool
+	segments       []hlsSegment
+	targetDuration float64
+	endList        bool
 }
 
-// parseMediaPlaylist reads segment URIs, EXTINF durations and ENDLIST.
+// duration is the listed media length in seconds.
+func (p hlsMediaPlaylist) duration() float64 {
+	var d float64
+	for _, s := range p.segments {
+		d += s.duration
+	}
+	return d
+}
+
+// parseMediaPlaylist reads segment URIs, EXTINF durations, TARGETDURATION
+// and ENDLIST.
 func parseMediaPlaylist(data []byte) hlsMediaPlaylist {
 	var p hlsMediaPlaylist
 	duration := -1.0
@@ -450,6 +461,10 @@ func parseMediaPlaylist(data []byte) hlsMediaPlaylist {
 			value, _, _ := strings.Cut(strings.TrimPrefix(line, "#EXTINF:"), ",")
 			if d, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
 				duration = d
+			}
+		case strings.HasPrefix(line, "#EXT-X-TARGETDURATION:"):
+			if d, err := strconv.ParseFloat(strings.TrimPrefix(line, "#EXT-X-TARGETDURATION:"), 64); err == nil {
+				p.targetDuration = d
 			}
 		case line == "#EXT-X-ENDLIST":
 			p.endList = true
