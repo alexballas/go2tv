@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"net/url"
 	"slices"
 	"sort"
@@ -50,6 +51,11 @@ var (
 	ErrAirPlayTarget = errors.New("invalid AirPlay target")
 	// ErrAirPlayTargetPort reports an AirPlay target without an explicit port.
 	ErrAirPlayTargetPort = errors.New("AirPlay target needs an explicit port, e.g. airplay://host:7000")
+	// ErrAirPlayTargetPath reports an AirPlay target with a path, query or fragment.
+	ErrAirPlayTargetPath = errors.New("AirPlay target takes no path, query or fragment, e.g. airplay://host:7000")
+	// ErrAirPlayTargetZone reports a link-local IPv6 target without a zone,
+	// which cannot be dialed.
+	ErrAirPlayTargetZone = errors.New("link-local IPv6 AirPlay target needs a zone, e.g. airplay://[fe80::1%25en0]:7000")
 )
 
 var (
@@ -207,9 +213,10 @@ func IsChromecastURL(deviceURL string) bool {
 }
 
 // IsAirPlayURL reports whether deviceURL is an AirPlay target (airplay:// scheme).
+// It does not parse the rest, so AirPlayHTTPAddr can explain a malformed one.
 func IsAirPlayURL(deviceURL string) bool {
-	u, err := url.Parse(deviceURL)
-	return err == nil && strings.EqualFold(u.Scheme, airplayScheme)
+	scheme, _, ok := strings.Cut(deviceURL, ":")
+	return ok && strings.EqualFold(scheme, airplayScheme)
 }
 
 // AirPlayTargetURL turns a discovered AirPlay Device.Addr ("http://ip:port")
@@ -226,12 +233,22 @@ func AirPlayTargetURL(httpAddr string) string {
 // "http://host:port" address the AirPlay stack and Device.Addr use.
 func AirPlayHTTPAddr(target string) (string, error) {
 	u, err := url.Parse(target)
-	if err != nil || !strings.EqualFold(u.Scheme, airplayScheme) || u.Hostname() == "" || u.User != nil {
+	if err != nil {
+		return "", fmt.Errorf("AirPlayHTTPAddr %q: %w: %w", target, ErrAirPlayTarget, err)
+	}
+	if !strings.EqualFold(u.Scheme, airplayScheme) || u.Hostname() == "" || u.User != nil {
 		return "", fmt.Errorf("AirPlayHTTPAddr %q: %w", target, ErrAirPlayTarget)
 	}
 	port := u.Port()
-	if port == "" {
+	ip, ipErr := netip.ParseAddr(u.Hostname())
+	switch {
+	case port == "":
 		return "", fmt.Errorf("AirPlayHTTPAddr %q: %w", target, ErrAirPlayTargetPort)
+	case (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "":
+		// Silently dropping them would cast somewhere the user did not mean.
+		return "", fmt.Errorf("AirPlayHTTPAddr %q: %w", target, ErrAirPlayTargetPath)
+	case ipErr == nil && ip.Is6() && ip.IsLinkLocalUnicast() && ip.Zone() == "":
+		return "", fmt.Errorf("AirPlayHTTPAddr %q: %w", target, ErrAirPlayTargetZone)
 	}
 	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
 		return "", fmt.Errorf("AirPlayHTTPAddr %q: %w", target, ErrAirPlayTarget)
