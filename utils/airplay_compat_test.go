@@ -35,6 +35,8 @@ func TestAirPlayDecide(t *testing.T) {
 		track   int
 		burn    bool
 		webVTT  bool
+		hdr     string
+		toneMap bool
 		reason  string
 	}{
 		{name: "row0 user transcode re-encodes audio too", fixture: "h264_aac.mp4", kind: "video",
@@ -97,8 +99,35 @@ func TestAirPlayDecide(t *testing.T) {
 		{name: "row13 dolby vision 8 in matroska remuxes as hvc1", fixture: "mkv_hevc_opus.mkv", kind: "video",
 			mutate: func(s *MediaStreams) { s.Video.DVProfile = 8 },
 			mode:   AirPlayRemux, tag: "hvc1", audio: "aac", track: 1},
-		{name: "row14 dolby vision 7 transcodes", fixture: "dv7.mkv", kind: "video",
-			mode: AirPlayTranscode, tag: "avc1", audio: "eac3", track: 1},
+		{name: "row14 dolby vision 7 transcodes, tone-mapping its HDR10 base", fixture: "dv7.mkv", kind: "video",
+			mode: AirPlayTranscode, tag: "avc1", audio: "eac3", track: 1, toneMap: true},
+		{name: "row14 dolby vision 7 keeps HDR with an HEVC 10-bit encoder", fixture: "dv7.mkv", kind: "video",
+			in:   AirPlayDecisionInput{HDREncoder: true},
+			mode: AirPlayTranscode, tag: "hvc1", audio: "eac3", track: 1, hdr: "smpte2084", reason: "keeping HDR"},
+		{name: "row16 hdr10 mkv remuxes keeping HDR", fixture: "hdr10.mkv", kind: "video",
+			mode: AirPlayRemux, tag: "hvc1", audio: "ac3", copyA: true, track: 1, hdr: "smpte2084", reason: "MKV container: remuxing to HLS, keeping HDR"},
+		{name: "row16 hdr10 with text subtitles tone-maps for webvtt", fixture: "hdr10.mkv", kind: "video",
+			in:   AirPlayDecisionInput{Subtitle: AirPlaySubtitleText, HDREncoder: true},
+			mode: AirPlayTranscode, tag: "avc1", audio: "ac3", copyA: true, track: 1, webVTT: true, toneMap: true, reason: "tone-mapping HDR to SDR"},
+		{name: "row16 hdr10 user transcode keeps HDR with an HEVC 10-bit encoder", fixture: "hdr10.mkv", kind: "video",
+			in:   AirPlayDecisionInput{ForceTranscode: true, HDREncoder: true},
+			mode: AirPlayTranscode, tag: "hvc1", audio: "aac", track: 1, hdr: "smpte2084", reason: "Transcoding requested, keeping HDR"},
+		{name: "row16 hdr10 user transcode tone-maps without one", fixture: "hdr10.mkv", kind: "video",
+			in:   AirPlayDecisionInput{ForceTranscode: true},
+			mode: AirPlayTranscode, tag: "avc1", audio: "aac", track: 1, toneMap: true, reason: "Transcoding requested, tone-mapping HDR to SDR"},
+		{name: "row16 hdr10 burn-in tone-maps", fixture: "hdr10.mkv", kind: "video",
+			in:   AirPlayDecisionInput{Subtitle: AirPlaySubtitleText, Burn: true, HDREncoder: true},
+			mode: AirPlayTranscode, tag: "avc1", audio: "ac3", copyA: true, track: 1, burn: true, toneMap: true},
+		{name: "row16 hdr10 retry forces SDR", fixture: "hdr10.mkv", kind: "video",
+			in:   AirPlayDecisionInput{ForceSDR: true, HDREncoder: true},
+			mode: AirPlayTranscode, tag: "avc1", audio: "aac", track: 1, toneMap: true, reason: "HDR did not start"},
+		{name: "row16 hlg mp4 plays directly", fixture: "hevc_hvc1_eac3.mp4", kind: "video",
+			mutate: func(s *MediaStreams) { s.Video.ColorTransfer = "arib-std-b67" },
+			mode:   AirPlayDirect, tag: "hvc1", audio: "eac3", copyA: true},
+		{name: "row16 hlg mp4 retry forces SDR", fixture: "hevc_hvc1_eac3.mp4", kind: "video",
+			mutate: func(s *MediaStreams) { s.Video.ColorTransfer = "arib-std-b67" },
+			in:     AirPlayDecisionInput{ForceSDR: true},
+			mode:   AirPlayTranscode, tag: "avc1", audio: "eac3", track: 1, toneMap: true},
 		{name: "row14 vp9 transcodes", fixture: "vp9.webm", kind: "video",
 			mode: AirPlayTranscode, tag: "avc1", audio: "aac", track: 1},
 		{name: "row14 hi10p transcodes", fixture: "hi10p.mp4", kind: "video",
@@ -133,9 +162,10 @@ func TestAirPlayDecide(t *testing.T) {
 			}
 			got := AirPlayDecide(in)
 			if got.Mode != tc.mode || got.VideoTag != tc.tag || got.AudioCodec != tc.audio ||
-				got.AudioCopy != tc.copyA || got.AudioTrack != tc.track || got.Burn != tc.burn || got.WebVTT != tc.webVTT {
-				t.Fatalf("AirPlayDecide() = %+v, want mode=%v tag=%q audio=%q copy=%v track=%d burn=%v webvtt=%v",
-					got, tc.mode, tc.tag, tc.audio, tc.copyA, tc.track, tc.burn, tc.webVTT)
+				got.AudioCopy != tc.copyA || got.AudioTrack != tc.track || got.Burn != tc.burn || got.WebVTT != tc.webVTT ||
+				got.HDR != tc.hdr || got.ToneMap != tc.toneMap {
+				t.Fatalf("AirPlayDecide() = %+v, want mode=%v tag=%q audio=%q copy=%v track=%d burn=%v webvtt=%v hdr=%q tonemap=%v",
+					got, tc.mode, tc.tag, tc.audio, tc.copyA, tc.track, tc.burn, tc.webVTT, tc.hdr, tc.toneMap)
 			}
 			if got.Reason == "" || !strings.Contains(got.Reason, tc.reason) {
 				t.Fatalf("Reason = %q, want it to contain %q", got.Reason, tc.reason)

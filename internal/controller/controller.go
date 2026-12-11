@@ -51,15 +51,17 @@ const (
 )
 
 type activeSession struct {
-	generation       uint64
-	target           playback.Device
-	itemID           string
-	media            MediaRef
-	subtitle         SubtitleRef
-	kind             mediamodel.MediaKind
-	transport        Transport
-	server           playback.ServerRequest
-	load             playback.LoadRequest
+	generation uint64
+	target     playback.Device
+	itemID     string
+	media      MediaRef
+	subtitle   SubtitleRef
+	kind       mediamodel.MediaKind
+	transport  Transport
+	server     playback.ServerRequest
+	load       playback.LoadRequest
+	// hdr: the AirPlay server kept HDR (playback.MediaRoute.HDR).
+	hdr              bool
 	routeIDs         []string
 	ctx              context.Context
 	cancel           context.CancelCauseFunc
@@ -1302,7 +1304,7 @@ type playCompletion struct {
 	err        error
 	request    PlayRequest
 	response   chan<- Result
-	// retry replays a failed load transcoded; see transcodeRetryable.
+	// retry replays a failed load transcoded; see airplayRetry.
 	retry *playRetry
 }
 
@@ -1310,6 +1312,8 @@ type playRetry struct {
 	target playback.Device
 	itemID string
 	media  MediaRef
+	// sdr tone-maps the replay to SDR.
+	sdr bool
 }
 
 type existingLoader interface {
@@ -1407,7 +1411,7 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 			return
 		}
 	}
-	serverRequest := playback.ServerRequest{Media: opener, MediaExt: media.extension(), MediaType: mediaMIME(media, item.MediaKind()), Transcode: transcode, Target: target, AudioTrack: audioTrack}
+	serverRequest := playback.ServerRequest{Media: opener, MediaExt: media.extension(), MediaType: mediaMIME(media, item.MediaKind()), Transcode: transcode, ForceSDR: airplay && request.forceSDR, Target: target, AudioTrack: audioTrack}
 	if item.MediaKind() == mediamodel.MediaKindImage {
 		serverRequest.ImageDuration = imageDuration
 	}
@@ -1532,13 +1536,13 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 	if err != nil {
 		_ = cleanupTransport(transport, c.cfg.MediaServer, c.cfg.OperationTimeout)
 		completion := playCompletion{generation: generation, operation: operation, err: err, request: request, response: response}
-		if transcodeRetryable(target, media, item.MediaKind(), transcode, err) {
-			completion.retry = &playRetry{target: target, itemID: item.ID(), media: media}
+		if retry, sdr := airplayRetry(target, media, item.MediaKind(), serverRequest, route.HDR, err); retry {
+			completion.retry = &playRetry{target: target, itemID: item.ID(), media: media, sdr: sdr}
 		}
 		c.completePlay(completion)
 		return
 	}
-	session := &activeSession{generation: generation, target: target, itemID: item.ID(), media: media, subtitle: subtitle, kind: item.MediaKind(), transport: transport, server: serverRequest, load: loadRequest, routeIDs: routeIDs, ctx: ctx, cancel: operation.cancel, reusable: true, imageReady: !rendererReportsImage(target), expectedDuration: int(loadRequest.Duration)}
+	session := &activeSession{generation: generation, target: target, itemID: item.ID(), media: media, subtitle: subtitle, kind: item.MediaKind(), transport: transport, server: serverRequest, load: loadRequest, hdr: route.HDR, routeIDs: routeIDs, ctx: ctx, cancel: operation.cancel, reusable: true, imageReady: !rendererReportsImage(target), expectedDuration: int(loadRequest.Duration)}
 	if gapless != nil {
 		queued, queueErr := c.queueGapless(ioCtx, session, gapless)
 		if queueErr != nil {
@@ -1595,12 +1599,25 @@ func rendererReportsImage(target playback.Device) bool {
 	return target.Protocol == "Chromecast" || target.Protocol == protocolAirPlay
 }
 
-// transcodeRetryable reports an untranscoded AirPlay video the receiver never
-// started. Receivers send no error for unplayable media, so a transcoded
-// replay is the only recovery short of failing.
-func transcodeRetryable(target playback.Device, media MediaRef, kind mediamodel.MediaKind, transcoded bool, err error) bool {
-	return target.Protocol == protocolAirPlay && !transcoded && media.Live == nil && media.OpenTranscode != nil &&
-		kind == mediamodel.MediaKindVideo && errors.Is(err, ErrUnplayable)
+// airplayRetry reports an AirPlay video the receiver never started that a
+// replay may play: tone-mapped to SDR (sdr) when the server kept HDR, else
+// transcoded when it was not. Receivers send no error for unplayable media,
+// so a replay is the only recovery short of failing.
+func airplayRetry(target playback.Device, media MediaRef, kind mediamodel.MediaKind, server playback.ServerRequest, hdr bool, err error) (retry, sdr bool) {
+	if target.Protocol != protocolAirPlay || media.Live != nil || media.OpenTranscode == nil ||
+		kind != mediamodel.MediaKindVideo || !errors.Is(err, ErrUnplayable) {
+		return false, false
+	}
+	sdr = hdr && !server.ForceSDR
+	return sdr || !server.Transcode, sdr
+}
+
+// retryMessage is the warning of an AirPlay replay.
+func retryMessage(name string, sdr bool) string {
+	if sdr {
+		return "Device did not start " + name + " as HDR; retrying tone-mapped to SDR"
+	}
+	return "Device could not play " + name + "; retrying with transcoding"
 }
 
 // ioTimeout bounds one load or seek on target.
@@ -2024,13 +2041,13 @@ func (c *Controller) completePlay(completion playCompletion) {
 			if retry := completion.retry; retry != nil {
 				s.active = nil
 				if c.cfg.Logger != nil {
-					c.cfg.Logger.Warning("Device could not play " + retry.media.Name + "; retrying with transcoding")
+					c.cfg.Logger.Warning(retryMessage(retry.media.Name, retry.sdr))
 					c.cfg.Logger.Debug("Playback failure detail: " + completion.err.Error())
 				}
 				completion.operation.finish()
 				actorResponded = true
 				request := s.replayRequest(retry.target, retry.itemID, retry.media)
-				request.RequestID, request.ctx, request.forceTranscode = completion.request.RequestID, completion.request.ctx, true
+				request.RequestID, request.ctx, request.forceTranscode, request.forceSDR = completion.request.RequestID, completion.request.ctx, true, retry.sdr
 				s.beginPlay(request, completion.response)
 				return
 			}
@@ -2832,16 +2849,21 @@ func (s *actorState) replayRequest(target playback.Device, itemID string, media 
 }
 
 // retryTranscoded replays an AirPlay video the receiver never started, now
-// transcoded. It reports whether the replay began.
+// transcoded or tone-mapped (airplayRetry). It reports whether the replay
+// began.
 func (s *actorState) retryTranscoded(previous *activeSession, err error) bool {
-	if s.mutation || !transcodeRetryable(previous.target, previous.media, previous.kind, previous.server.Transcode, err) {
+	if s.mutation {
+		return false
+	}
+	retry, sdr := airplayRetry(previous.target, previous.media, previous.kind, previous.server, previous.hdr, err)
+	if !retry {
 		return false
 	}
 	if s.controller.cfg.Logger != nil {
-		s.controller.cfg.Logger.Warning("Device could not play " + previous.media.Name + "; retrying with transcoding")
+		s.controller.cfg.Logger.Warning(retryMessage(previous.media.Name, sdr))
 	}
 	request := s.replayRequest(previous.target, previous.itemID, previous.media)
-	request.forceTranscode = true
+	request.forceTranscode, request.forceSDR = true, sdr
 	response := make(chan Result, 1)
 	generation := s.generation
 	s.beginPlay(request, response)

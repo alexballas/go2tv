@@ -257,6 +257,13 @@ radio streams play directly; other station codecs are relayed as AAC with FFmpeg
 If the receiver silently refuses a file that FFmpeg can convert, Go2TV retries
 once with a transcode.
 
+HDR10 and HLG video stays HDR when it plays directly or is remuxed. A transcode
+keeps HDR as 10-bit HEVC when an NVIDIA (NVENC) GPU is available; otherwise,
+and whenever subtitles are shown as a WebVTT track or burned in, Go2TV
+tone-maps it to SDR H.264 (FFmpeg's `zscale` filter gives correct colors;
+without it colors look washed out). If the receiver does not start HDR
+video, Go2TV retries once tone-mapped to SDR.
+
 In the interactive screen, `p` pauses, `←`/`→` seek, `m` mutes and
 `PgUp`/`PgDn` change the volume. go2tv-lite prints playback state changes and
 exits when the media ends.
@@ -297,9 +304,10 @@ answer PTP timing" when a firewall drops them):
 
 Known AirPlay limitations:
 
-- Receivers report no error for media they cannot play; they just never start.
-  Go2TV gives up after about 20 seconds with "could not play" (and retries once
-  with a transcode when FFmpeg can convert the file). A local file FFmpeg cannot
+- Receivers report no error for media they cannot play; they just never start
+  (or stay paused). Go2TV gives up after about 20 seconds with "could not play"
+  (and retries once with a transcode, or tone-mapped to SDR for HDR video, when
+  FFmpeg can convert the file). A local file FFmpeg cannot
   read fails at once with "not a playable media file".
 - While a remuxed or transcoded stream is still being produced the receiver reports
   no duration, so Go2TV shows FFmpeg's. Seeking past the produced part restarts

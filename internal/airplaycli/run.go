@@ -301,8 +301,8 @@ func (r *runner) storedPassword(addr, pairingID string) bool {
 	return err == nil && ok && rec.Password != ""
 }
 
-// start prepares, serves and queues req. A direct play the receiver refuses
-// is retried once as a transcode.
+// start prepares, serves and queues req. Media the receiver refuses is
+// retried once (Prepared.Retry): HDR tone-mapped to SDR, else transcoded.
 func (r *runner) start(ctx context.Context, req airplaymedia.Request) (*airplaymedia.Prepared, error) {
 	p, err := r.d.prepare(ctx, req)
 	if err != nil {
@@ -313,10 +313,15 @@ func (r *runner) start(ctx context.Context, req airplaymedia.Request) (*airplaym
 	}
 	r.say("Starting playback on " + r.name + "…")
 	err = r.load(ctx, p)
-	if err != nil && errors.Is(err, airplay.ErrCouldNotPlay) && p.TranscodeFallback && ctx.Err() == nil {
+	if retry, ok := p.Retry(req); ok && err != nil && errors.Is(err, airplay.ErrCouldNotPlay) && ctx.Err() == nil {
 		p.Cleanup()
-		r.say("The receiver could not play it directly, transcoding…")
-		req.ForceTranscode = true
+		switch {
+		case retry.ForceSDR:
+			r.say("The receiver did not start HDR, tone-mapping to SDR…")
+		default:
+			r.say("The receiver could not play it directly, transcoding…")
+		}
+		req = retry
 		if p, err = r.d.prepare(ctx, req); err != nil {
 			return nil, err
 		}

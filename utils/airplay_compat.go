@@ -63,6 +63,12 @@ type AirPlayDecisionInput struct {
 	Subtitle       AirPlaySubtitleNeed
 	Burn           bool
 	ForceTranscode bool
+	// ForceSDR transcodes HDR video tone-mapped to SDR H.264: the retry of
+	// HDR output the receiver never started.
+	ForceSDR bool
+	// HDREncoder: a hardware HEVC Main 10 encoder is available
+	// (AirPlayHDREncoderAvailable), so an HDR transcode can stay HDR.
+	HDREncoder bool
 }
 
 // AirPlayDecision tells the producer what to build.
@@ -87,12 +93,34 @@ type AirPlayDecision struct {
 	Deinterlace bool
 	// WebVTT adds an HLS WebVTT rendition; select it with SelectSubtitle(0).
 	WebVTT bool
+	// HDR is the PQ/HLG transfer kept in HLS output (smpte2084 or
+	// arib-std-b67), "" for SDR. Receivers start HDR HLS only from the media
+	// playlist, so it never has WebVTT.
+	HDR string
+	// ToneMap maps HDR video to SDR H.264 (Mode is AirPlayTranscode).
+	ToneMap bool
 	// Reason is a short user-facing explanation.
 	Reason string
 }
 
 // NeedsFFmpeg reports whether the decision needs FFmpeg to produce output.
 func (d AirPlayDecision) NeedsFFmpeg() bool { return d.Mode != AirPlayDirect }
+
+const (
+	airPlayHDRKept     = ", keeping HDR"
+	airPlayHDRToneMaps = ", tone-mapping HDR to SDR"
+)
+
+// SDR is an HDR transcode tone-mapped to SDR H.264 instead, for when the
+// HEVC Main 10 encoder fails. Other decisions are returned as-is.
+func (d AirPlayDecision) SDR() AirPlayDecision {
+	if d.Mode != AirPlayTranscode || d.HDR == "" {
+		return d
+	}
+	d.HDR, d.ToneMap, d.VideoTag = "", true, "avc1"
+	d.Reason = strings.Replace(d.Reason, airPlayHDRKept, airPlayHDRToneMaps, 1)
+	return d
+}
 
 const (
 	airPlayMaxWidth    = 4096
@@ -137,17 +165,27 @@ func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
 	}
 	burn := in.Subtitle == AirPlaySubtitleBitmap || (in.Burn && in.Subtitle != AirPlaySubtitleNone)
 	webVTT := in.Subtitle == AirPlaySubtitleText && !burn
+	t := airPlayTranscoder{s: s, audio: audio, audioNum: audioNum, burn: burn, webVTT: webVTT}
+	if s != nil && s.Video.HDR() {
+		t.hdr = s.Video.ColorTransfer
+		// WebVTT needs the master playlist, which HDR does not start from;
+		// burned text would glare at HDR peak white.
+		t.keepHDR = in.HDREncoder && !in.ForceSDR && !burn && !webVTT
+	}
+	forceSDR := in.ForceSDR && t.hdr != ""
 
-	// User toggle or subtitles that only burn-in can show.
-	if in.ForceTranscode || burn {
+	// User toggle, HDR retry or subtitles that only burn-in can show.
+	if in.ForceTranscode || forceSDR || burn {
 		reason := "Transcoding requested"
 		switch {
+		case forceSDR:
+			reason = "HDR did not start: transcoding"
 		case in.Subtitle == AirPlaySubtitleBitmap:
 			reason = "Image-based subtitles: transcoding to burn them in"
 		case burn:
 			reason = "Burning in subtitles: transcoding"
 		}
-		return airPlayTranscode(s, audio, audioNum, in.ForceTranscode, burn, webVTT, reason)
+		return t.decide(in.ForceTranscode || forceSDR, reason)
 	}
 
 	// Probe failed or ffprobe missing.
@@ -155,13 +193,13 @@ func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
 		if AirPlayDirectExt(ext) {
 			return AirPlayDecision{Mode: AirPlayDirect, Reason: "Media not probed: playing directly"}
 		}
-		return airPlayTranscode(s, audio, audioNum, true, false, webVTT, "Unknown media format: transcoding")
+		return t.decide(true, "Unknown media format: transcoding")
 	}
 
 	v := s.Video
 	tag, videoOK, why := airPlayVideoTarget(v)
 	if !videoOK {
-		return airPlayTranscode(s, audio, audioNum, false, false, webVTT, why+": transcoding")
+		return t.decide(false, why+": transcoding")
 	}
 
 	mp4 := airPlayMP4Container(ext, s.FormatNames)
@@ -175,8 +213,12 @@ func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
 		return d
 	}
 
+	if t.hdr != "" && webVTT {
+		return t.decide(false, "Subtitles on HDR video: transcoding")
+	}
+
 	// Video copies into fMP4 HLS.
-	d := AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, VideoTag: tag, WebVTT: webVTT}
+	d := AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, VideoTag: tag, WebVTT: webVTT, HDR: t.hdr}
 	setAirPlayAudio(&d, s, audio, audioNum, false)
 	switch {
 	case webVTT:
@@ -189,6 +231,9 @@ func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
 		d.Reason = "Selected audio track: remuxing to HLS"
 	default:
 		d.Reason = audioCodecName(audio.Codec) + " audio: converting to " + audioCodecName(d.AudioCodec)
+	}
+	if d.HDR != "" {
+		d.Reason += airPlayHDRKept
 	}
 	return d
 }
@@ -381,10 +426,30 @@ func airPlayAudioStream(s *MediaStreams, track int) (*AudioStream, int) {
 	return &s.Audio[0], 1
 }
 
-func airPlayTranscode(s *MediaStreams, audio *AudioStream, audioNum int, encodeAudio, burn, webVTT bool, reason string) AirPlayDecision {
-	d := AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", Burn: burn, WebVTT: webVTT, Reason: reason}
-	d.Deinterlace = s != nil && s.Video != nil && airPlayInterlaced(s.Video.FieldOrder)
-	setAirPlayAudio(&d, s, audio, audioNum, encodeAudio)
+// airPlayTranscoder builds the transcode decisions of one item.
+type airPlayTranscoder struct {
+	s            *MediaStreams
+	audio        *AudioStream
+	audioNum     int
+	burn, webVTT bool
+	// hdr is the source's HDR transfer, "" for SDR; keepHDR encodes it as
+	// HEVC Main 10, else it is tone-mapped.
+	hdr     string
+	keepHDR bool
+}
+
+func (t airPlayTranscoder) decide(encodeAudio bool, reason string) AirPlayDecision {
+	d := AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", Burn: t.burn, WebVTT: t.webVTT, Reason: reason}
+	d.Deinterlace = t.s != nil && t.s.Video != nil && airPlayInterlaced(t.s.Video.FieldOrder)
+	switch {
+	case t.keepHDR:
+		d.VideoTag, d.HDR = "hvc1", t.hdr
+		d.Reason += airPlayHDRKept
+	case t.hdr != "":
+		d.ToneMap = true
+		d.Reason += airPlayHDRToneMaps
+	}
+	setAirPlayAudio(&d, t.s, t.audio, t.audioNum, encodeAudio)
 	return d
 }
 

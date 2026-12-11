@@ -348,8 +348,9 @@ type PlayRequest struct {
 	target      *playback.Device
 	media       *MediaRef
 	queueMedia  bool
-	// forceTranscode retries media the device could not play as served.
-	forceTranscode bool
+	// forceTranscode retries media the device could not play as served;
+	// forceSDR also tone-maps HDR the AirPlay device never started.
+	forceTranscode, forceSDR bool
 }
 
 // MediaArtworkLoader lazily resolves normalized artwork for one media item.

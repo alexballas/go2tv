@@ -63,6 +63,12 @@ func TestParseMediaStreams(t *testing.T) {
 			audio:   []AudioStream{{Index: 1, Codec: "truehd", Channels: 8, SampleRate: 48000}},
 			formats: "matroska",
 		},
+		{
+			fixture: "hdr10.mkv",
+			video:   &VideoStream{Codec: "hevc", Profile: "Main 10", PixFmt: "yuv420p10le", FieldOrder: "progressive", ColorTransfer: "smpte2084", Level: 60, BitDepth: 10, Width: 320, Height: 240, FPS: 25},
+			audio:   []AudioStream{{Index: 1, Codec: "ac3", Channels: 2, SampleRate: 48000}},
+			formats: "matroska",
+		},
 	}
 	for _, tc := range tt {
 		t.Run(tc.fixture, func(t *testing.T) {

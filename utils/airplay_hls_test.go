@@ -129,6 +129,36 @@ func TestAirPlayHLSArgs(t *testing.T) {
 			},
 		},
 		{
+			name: "hdr transcode encodes HEVC Main 10 keeping PQ, decoded to system memory",
+			args: airPlayHLSArgs{d: AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "hvc1", HDR: "smpte2084", AudioCodec: "aac"}},
+			plan: airPlayHDREncoderCandidates("linux")[0],
+			hw:   cudaDownloadDecoder,
+			want: [][]string{
+				{"-hwaccel", "cuda", "-i", "movie.mkv"},
+				{"-vf", joinVideoFilters(softwareTranscodeScaleFilter, "format=p010le")},
+				{"-c:v", "hevc_nvenc", "-profile:v", "main10"},
+				{"-force_key_frames", "expr:gte(t,n_forced*2)"},
+				{"-tag:v", "hvc1", "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc"},
+			},
+			absent: []string{"-hwaccel_output_format"},
+		},
+		{
+			name: "tone-map runs after downscaling, burned text after it",
+			args: airPlayHLSArgs{d: AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", ToneMap: true, Burn: true, AudioCodec: "aac"},
+				toneMap: airPlayToneMapFilter, burn: &subtitleBurn{filter: "subtitles='movie.srt'", cleanup: func() {}}},
+			plan: software,
+			want: [][]string{{"-vf", joinVideoFilters(softwareTranscodeScaleFilter, airPlayToneMapFilter, "subtitles='movie.srt'", "format=yuv420p")}},
+			// HDR signaling would stall the receiver on SDR H.264.
+			absent: []string{"-color_trc", "-tag:v"},
+		},
+		{
+			name: "tone-map before a bitmap overlay",
+			args: airPlayHLSArgs{d: AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", ToneMap: true, Burn: true}, toneMap: airPlaySDRTagFilter,
+				burn: &subtitleBurn{bitmap: &EmbeddedSubtitle{Track: 0, Bitmap: true}, cleanup: func() {}}},
+			plan: software,
+			want: [][]string{{"-filter_complex", "[0:v:0]" + airPlaySDRTagFilter + "[pre];[0:s:0][pre]scale2ref[sub][video];[video][sub]overlay=eof_action=pass," + softwareTranscodeScaleFilter + ",format=yuv420p[out]"}},
+		},
+		{
 			// A -copyts offset would become an initial empty edit in fMP4.
 			name:   "seek restarts the output at zero",
 			args:   airPlayHLSArgs{in: "movie.mkv", seek: 30, d: AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, VideoTag: "avc1", AudioCopy: true, AudioCodec: "aac"}},
@@ -265,7 +295,7 @@ func TestStartAirPlayHLSWithFFmpeg(t *testing.T) {
 			if origin := job.Origin(); origin < tc.origin[0] || origin > tc.origin[1] {
 				t.Fatalf("Origin = %v, want within %v", origin, tc.origin)
 			}
-			master, err := os.ReadFile(filepath.Join(dir, job.Master()))
+			master, err := os.ReadFile(filepath.Join(dir, hlsMasterName))
 			if err != nil {
 				t.Fatalf("read master: %v", err)
 			}
@@ -470,7 +500,7 @@ func TestStartAirPlayHLSSourcesWithFFmpeg(t *testing.T) {
 			if err := job.Err(); err != nil || !job.Complete() {
 				t.Fatalf("finished job: err %v, complete %v", err, job.Complete())
 			}
-			master, err := os.ReadFile(filepath.Join(dir, job.Master()))
+			master, err := os.ReadFile(filepath.Join(dir, hlsMasterName))
 			if err != nil {
 				t.Fatalf("read master: %v", err)
 			}
@@ -481,6 +511,110 @@ func TestStartAirPlayHLSSourcesWithFFmpeg(t *testing.T) {
 			}
 		})
 	}
+}
+
+// HDR output must reach the receiver as the media playlist with its PQ
+// signaling intact; SDR output as the master, with no HDR tags left.
+func TestStartAirPlayHLSHDRWithFFmpeg(t *testing.T) {
+	ffmpeg := requireFFmpegTools(t)
+	source := renderTestMedia(t, ffmpeg, "hdr10.mkv",
+		"-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=4", "-f", "lavfi", "-i", "sine=f=440:d=4",
+		"-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
+		"-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-c:a", "ac3", "-shortest")
+	streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if !streams.Video.HDR() {
+		t.Fatalf("source not probed as HDR: %+v", *streams.Video)
+	}
+	hdrEncoder := AirPlayHDREncoderAvailable(ffmpeg)
+	tt := []struct {
+		name string
+		in   AirPlayDecisionInput
+		// brokenHDR makes the HDR encoder fail to start.
+		brokenHDR   bool
+		needEncoder bool
+		playlist    string
+		codec       string
+		transfer    string
+	}{
+		{name: "remux keeps HDR", playlist: "stream.m3u8", codec: "hevc", transfer: "smpte2084"},
+		{name: "transcode without HDR encoder tone-maps", in: AirPlayDecisionInput{ForceTranscode: true}, playlist: "master.m3u8", codec: "h264", transfer: "bt709"},
+		{name: "transcode keeps HDR on HEVC Main 10", in: AirPlayDecisionInput{ForceTranscode: true, HDREncoder: true}, needEncoder: true,
+			playlist: "stream.m3u8", codec: "hevc", transfer: "smpte2084"},
+		{name: "failed HDR encoder falls back to tone-mapped SDR", in: AirPlayDecisionInput{ForceTranscode: true, HDREncoder: true}, brokenHDR: true,
+			playlist: "master.m3u8", codec: "h264", transfer: "bt709"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.needEncoder && !hdrEncoder {
+				t.Skip("no hardware HEVC Main 10 encoder")
+			}
+			if tc.brokenHDR {
+				key := transcodeEncoderCacheKey(ffmpeg, videoEncoderProfileAirPlayHDR)
+				old, had := transcodeVideoEncoderCache.Load(key)
+				transcodeVideoEncoderCache.Store(key, videoEncoderPlan{codec: "hevc_nvenc", hardware: true, codecArgs: []string{"-c:v", "no_such_encoder"}})
+				t.Cleanup(func() {
+					transcodeVideoEncoderCache.Delete(key)
+					if had {
+						transcodeVideoEncoderCache.Store(key, old)
+					}
+				})
+			}
+			in := tc.in
+			in.Streams, in.Ext = streams, "mkv"
+			d := AirPlayDecide(in)
+			dir := filepath.Join(t.TempDir(), "job")
+			job, err := StartAirPlayHLS(t.Context(), source, &TranscodeOptions{FFmpegPath: ffmpeg}, d, dir)
+			if err != nil {
+				t.Fatalf("StartAirPlayHLS: %v", err)
+			}
+			t.Cleanup(func() { _ = job.Close() })
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			if err := job.Ready(ctx); err != nil {
+				t.Fatalf("Ready: %v", err)
+			}
+			if got := job.Playlist(); got != tc.playlist {
+				t.Fatalf("Playlist = %q, want %q (%s)", got, tc.playlist, d.Reason)
+			}
+			out := firstHLSFragment(t, dir)
+			got, err := GetMediaStreamsContext(t.Context(), ffmpeg, out)
+			if err != nil {
+				t.Fatalf("probe output: %v", err)
+			}
+			v := got.Video
+			if v.Codec != tc.codec || v.ColorTransfer != tc.transfer {
+				t.Fatalf("output %s %s, want %s %s", v.Codec, v.ColorTransfer, tc.codec, tc.transfer)
+			}
+			if tc.codec == "hevc" && (v.Tag != "hvc1" || v.BitDepth != 10) {
+				t.Fatalf("HDR output tag %q depth %d, want hvc1 10-bit", v.Tag, v.BitDepth)
+			}
+		})
+	}
+}
+
+// firstHLSFragment joins init.mp4 and the first segment into a probe-able MP4.
+func firstHLSFragment(t *testing.T, dir string) string {
+	t.Helper()
+	playlist, err := readMediaPlaylist(filepath.Join(dir, hlsStreamName))
+	if err != nil || len(playlist.segments) == 0 {
+		t.Fatalf("media playlist: %v %+v", err, playlist)
+	}
+	var data []byte
+	for _, name := range []string{hlsInitName, playlist.segments[0].uri} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = append(data, b...)
+	}
+	out := filepath.Join(t.TempDir(), "first.mp4")
+	if err := os.WriteFile(out, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // Close must stop a stalled FFmpeg, release a waiting Ready and the input.

@@ -194,12 +194,15 @@ type LoadRequest struct {
 }
 
 type ServerRequest struct {
-	Media        SourceOpener
-	MediaExt     string
-	MediaType    string
-	Subtitle     SourceOpener
-	SubtitleExt  string
-	Transcode    bool
+	Media       SourceOpener
+	MediaExt    string
+	MediaType   string
+	Subtitle    SourceOpener
+	SubtitleExt string
+	Transcode   bool
+	// ForceSDR: an AirPlay server tone-maps HDR video to SDR (the retry of
+	// HDR output the receiver never started).
+	ForceSDR     bool
 	SeekOffset   int
 	Duration     float64
 	BurnSubtitle bool
@@ -249,6 +252,9 @@ type MediaRoute struct {
 	// Transcoded: the server re-encodes the media while serving it (AirPlay
 	// HLS), even when the request did not ask to transcode.
 	Transcoded bool
+	// HDR: the AirPlay output keeps HDR; a receiver that never starts it
+	// may play it with ServerRequest.ForceSDR.
+	HDR bool
 }
 
 type realClock struct{}

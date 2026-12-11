@@ -42,8 +42,10 @@ func TestAirPlayPlayAction(t *testing.T) {
 		name string
 		// verdicts are the start results of successive Loads; stale makes the
 		// first Load end after a newer action began (Stop while loading).
-		verdicts     []error
-		stale        bool
+		verdicts []error
+		stale    bool
+		// hdr prepares HDR output, retried as SDR.
+		hdr          bool
 		wantPrepares int
 		wantPlaying  bool
 	}{
@@ -52,6 +54,9 @@ func TestAirPlayPlayAction(t *testing.T) {
 		{name: "refused start is retried transcoded",
 			verdicts:     []error{fmt.Errorf("WaitStarted: %w: %w", airplay.ErrCouldNotPlay, airplay.ErrStartTimeout), nil},
 			wantPrepares: 2, wantPlaying: true},
+		{name: "refused HDR start is retried as SDR",
+			verdicts: []error{fmt.Errorf("WaitStarted: %w: %w", airplay.ErrCouldNotPlay, airplay.ErrStartTimeout), nil},
+			hdr:      true, wantPrepares: 2, wantPlaying: true},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -100,6 +105,7 @@ func TestAirPlayPlayAction(t *testing.T) {
 					Form: airplaymedia.FormDirectFile, Path: req.Media, MediaType: "video/mp4",
 					PlayType: airplay.MediaTypeFile, Seekable: true, SubtitleTrack: -1,
 					TranscodeFallback: !req.ForceTranscode,
+					SDRFallback:       tc.hdr && !req.ForceSDR,
 				}
 				requests, prepared = append(requests, req), append(prepared, p)
 				return p, nil
@@ -147,8 +153,8 @@ func TestAirPlayPlayAction(t *testing.T) {
 				return
 			}
 
-			if !requests[1].ForceTranscode {
-				t.Fatal("retry was not transcoded")
+			if retry := requests[1]; retry.ForceSDR != tc.hdr || retry.ForceTranscode == tc.hdr {
+				t.Fatalf("retry ForceSDR=%v ForceTranscode=%v, want SDR %v", retry.ForceSDR, retry.ForceTranscode, tc.hdr)
 			}
 			if state := screen.getScreenState(); state != "Playing" {
 				t.Fatalf("screen state = %q, want Playing", state)

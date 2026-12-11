@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go2tv.app/go2tv/v2/internal/mediasource"
@@ -48,6 +50,8 @@ type HLSJob struct {
 	done   chan struct{}
 
 	origin float64
+	// hdr is set while production keeps HDR; final before Ready.
+	hdr *atomic.Bool
 	// Written by the job goroutine before ready/done close.
 	subtitles bool
 	err       error
@@ -60,8 +64,19 @@ type HLSJob struct {
 // Dir is the output directory, served as-is (HTTPserver.AddAirPlayHLS).
 func (j *HLSJob) Dir() string { return j.dir }
 
-// Master is the master playlist name inside Dir.
-func (j *HLSJob) Master() string { return hlsMasterName }
+// Playlist is the playlist to queue, inside Dir: master.m3u8, or for HDR
+// output stream.m3u8, the media playlist. Receivers start HDR HLS only from
+// it (verified on macOS). Valid after Ready.
+func (j *HLSJob) Playlist() string {
+	if j.HDR() {
+		return hlsStreamName
+	}
+	return hlsMasterName
+}
+
+// HDR reports HDR output (PQ or HLG). Valid after Ready: an HDR encode that
+// fails to start falls back to tone-mapped SDR.
+func (j *HLSJob) HDR() bool { return j.hdr != nil && j.hdr.Load() }
 
 // Ready waits until init.mp4, the first segment and master.m3u8 exist.
 func (j *HLSJob) Ready(ctx context.Context) error {
@@ -150,6 +165,8 @@ type hlsJobSpec struct {
 	playlist string
 	// cleanup runs after run returned, before Done closes.
 	cleanup func()
+	// hdr backs HLSJob.HDR; nil for SDR producers.
+	hdr *atomic.Bool
 }
 
 // startHLSJob runs spec on a context cancelled by cancel (and Close).
@@ -157,6 +174,7 @@ func startHLSJob(ctx context.Context, cancel context.CancelCauseFunc, spec hlsJo
 	j := &HLSJob{
 		dir:    spec.dir,
 		origin: spec.origin,
+		hdr:    spec.hdr,
 		cancel: cancel,
 		ready:  make(chan struct{}),
 		done:   make(chan struct{}),
@@ -211,7 +229,9 @@ func startHLSJob(ctx context.Context, cancel context.CancelCauseFunc, spec hlsJo
 // StartAirPlayHLS writes d (AirPlayRemux or AirPlayTranscode) as fMP4 EVENT
 // HLS into dir: init.mp4, seg_NNNNN.m4s, stream.m3u8, a go2tv master.m3u8
 // with CODECS from init.mp4 and, for d.WebVTT with opts.SubsPath, a WebVTT
-// rendition (subs.m3u8 + subs.vtt).
+// rendition (subs.m3u8 + subs.vtt). HDR output (d.HDR) is queued from
+// stream.m3u8 (HLSJob.Playlist); an HDR transcode whose encoder fails to
+// start is tone-mapped to SDR instead.
 //
 // input is a file path, torrent logical path, http(s) URL or reader; once
 // started the job owns an io.Closer reader and closes it when production
@@ -293,17 +313,23 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 
 	var plan videoEncoderPlan
 	var hw string
-	if transcode {
-		plan, err = selectTranscodeVideoEncoder(opts.FFmpegPath, videoEncoderProfileAirPlay)
-		if err != nil {
-			return fail(err)
-		}
-		hw = selectTranscodeVideoDecoder(opts.FFmpegPath, plan, burn.enabled(), in, false)
-		hw = rotationSafeTranscodeDecoder(jobCtx, opts.FFmpegPath, input, in, hw, logger)
-		if d.Deinterlace {
-			a.deint, hw = airPlayDeinterlacer(opts.FFmpegPath, hw)
+	if transcode && d.HDR != "" {
+		if plan, err = selectAirPlayHDREncoder(opts.FFmpegPath); err != nil {
+			logger.WarnContext(ctx, "HDR encoder unavailable: tone-mapping to SDR", "function", "StartAirPlayHLS", "error", err)
+			a.d = d.SDR()
 		}
 	}
+	if transcode {
+		if a.d.HDR == "" {
+			if plan, err = selectTranscodeVideoEncoder(opts.FFmpegPath, videoEncoderProfileAirPlay); err != nil {
+				return fail(err)
+			}
+		}
+		a.toneMap = airPlayToneMap(opts.FFmpegPath, a.d)
+		hw = a.decoder(jobCtx, input, plan, logger)
+	}
+	hdr := &atomic.Bool{}
+	hdr.Store(a.d.HDR != "")
 	// Transcodes start exactly at the seek; copies at the keyframe before.
 	origin := float64(a.seek)
 	if !transcode && a.seek > 0 {
@@ -329,9 +355,28 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 			logger.DebugContext(ctx, "airplay hls remux", "args", args)
 			return runFFmpegToDir(ctx, &ff, input, in, args)
 		}
-		return runWithEncoderFallback(ctx, in, plan, videoEncoderProfileAirPlay, hw, a.build, logger, func(args []string) (bool, error) {
+		attempt := func(args []string) (bool, error) {
 			return runHLSAttempt(ctx, &ff, input, in, dir, args)
-		})
+		}
+		if a.d.HDR == "" {
+			return runWithEncoderFallback(ctx, in, plan, videoEncoderProfileAirPlay, hw, a.build, logger, attempt)
+		}
+		err := runWithEncoderFallback(ctx, in, plan, videoEncoderProfileAirPlayHDR, hw, a.build, logger, attempt)
+		if err == nil || ctx.Err() != nil || in == "pipe:0" || hlsSegmentWritten(dir) {
+			return err
+		}
+		// Nothing reached a receiver yet: tone-map to SDR instead.
+		logger.WarnContext(ctx, "HDR encode failed: tone-mapping to SDR", "function", "StartAirPlayHLS", "error", err)
+		sdr := a
+		sdr.d = a.d.SDR()
+		sdrPlan, selErr := selectTranscodeVideoEncoder(sdr.ffmpeg, videoEncoderProfileAirPlay)
+		if selErr != nil {
+			return fmt.Errorf("SDR fallback: %w (HDR: %w)", selErr, err)
+		}
+		sdr.toneMap = airPlayToneMap(sdr.ffmpeg, sdr.d)
+		sdrHW := sdr.decoder(ctx, input, sdrPlan, logger)
+		hdr.Store(false)
+		return runWithEncoderFallback(ctx, in, sdrPlan, videoEncoderProfileAirPlay, sdrHW, sdr.build, logger, attempt)
 	}
 	ready := func(j *HLSJob) (bool, error) {
 		return airPlayHLSReady(j, dir, vtt, sourceDuration, origin)
@@ -347,7 +392,68 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 			_ = owned.Close()
 		}
 	}
-	return startHLSJob(jobCtx, cancel, hlsJobSpec{dir: dir, origin: origin, run: run, ready: ready, playlist: hlsStreamName, cleanup: cleanup}), nil
+	return startHLSJob(jobCtx, cancel, hlsJobSpec{dir: dir, origin: origin, run: run, ready: ready, playlist: hlsStreamName, cleanup: cleanup, hdr: hdr}), nil
+}
+
+// decoder picks the hardware decoder of a transcode with plan and sets the
+// deinterlacer. HDR and tone-mapped output decode to system memory: their
+// CPU filters (10-bit scale, zscale) cannot run on full-GPU frames.
+func (a *airPlayHLSArgs) decoder(ctx context.Context, input any, plan videoEncoderPlan, logger *slog.Logger) string {
+	var hw string
+	switch {
+	case a.d.HDR != "":
+		if a.in != "pipe:0" && plan.codec == "hevc_nvenc" && ffmpegHwaccelAvailable(a.ffmpeg, "cuda") {
+			hw = cudaDownloadDecoder
+		}
+	default:
+		var subs string
+		if a.burn != nil {
+			subs = a.burn.enabled()
+		}
+		hw = selectTranscodeVideoDecoder(a.ffmpeg, plan, subs, a.in, false)
+		hw = rotationSafeTranscodeDecoder(ctx, a.ffmpeg, input, a.in, hw, logger)
+		if a.d.ToneMap {
+			hw = downloadDecoder(hw)
+		}
+	}
+	if a.d.Deinterlace {
+		a.deint, hw = airPlayDeinterlacer(a.ffmpeg, hw)
+	}
+	return hw
+}
+
+// downloadDecoder swaps a full-GPU decoder for its download variant.
+func downloadDecoder(hw string) string {
+	switch hw {
+	case "cuda":
+		return cudaDownloadDecoder
+	case "vaapi":
+		return vaapiDownloadDecoder
+	default:
+		return hw
+	}
+}
+
+const (
+	// airPlayToneMapFilter maps PQ/HLG to BT.709 SDR (verified on macOS).
+	airPlayToneMapFilter = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+	// airPlaySDRTagFilter only relabels HDR frames as BT.709: colors wash
+	// out, but receivers start it. Encoders take color tags from frames.
+	airPlaySDRTagFilter = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+)
+
+// airPlayToneMap is the tone-mapping filter of d, "" without one.
+func airPlayToneMap(ffmpeg string, d AirPlayDecision) string {
+	switch {
+	case !d.ToneMap:
+		return ""
+	case ffmpegFilterAvailable(ffmpeg, "zscale") && ffmpegFilterAvailable(ffmpeg, "tonemap"):
+		return airPlayToneMapFilter
+	case ffmpegFilterAvailable(ffmpeg, "setparams"):
+		return airPlaySDRTagFilter
+	default:
+		return ""
+	}
 }
 
 // airPlayFFmpegInput resolves input like ServeChromecastTranscodedStream.
@@ -510,6 +616,8 @@ type airPlayHLSArgs struct {
 	// deint is the software deinterlacer of interlaced transcodes, "" for
 	// progressive sources; GPU paths use their own variant.
 	deint string
+	// toneMap maps HDR to SDR (d.ToneMap); it runs on CPU frames.
+	toneMap string
 }
 
 func (a airPlayHLSArgs) burning() bool {
@@ -551,7 +659,7 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 			args = append(args, "-strict", "unofficial")
 		}
 	case overlay:
-		args = append(args, a.burn.videoArgs(a.deint, softwareTranscodeScaleFilter, plan.filterTail, a.track)...)
+		args = append(args, a.burn.videoArgs(joinVideoFilters(a.deint, a.toneMap), softwareTranscodeScaleFilter, plan.filterTail, a.track)...)
 		args = append(args, plan.codecArgs...)
 	default:
 		var vf string
@@ -565,12 +673,23 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 			if burning {
 				subs = a.burn.videoFilter(copyTS)
 			}
-			// Deinterlace first: burned text must not be combed or blended.
-			vf = joinVideoFilters(a.deint, subs, softwareTranscodeScaleFilter, plan.filterTail)
+			switch {
+			case a.toneMap != "":
+				// Tone-map after downscaling (float RGB is costly) and burn
+				// text after it, so it stays SDR white.
+				vf = joinVideoFilters(a.deint, softwareTranscodeScaleFilter, a.toneMap, subs, plan.filterTail)
+			default:
+				// Deinterlace first: burned text must not be combed or blended.
+				vf = joinVideoFilters(a.deint, subs, softwareTranscodeScaleFilter, plan.filterTail)
+			}
 		}
 		args = append(args, "-vf", vf)
 		args = append(args, a.maps()...)
 		args = append(args, plan.codecArgs...)
+	}
+	if transcode && a.d.HDR != "" {
+		// Keep the source's PQ/HLG signaling; hvc1 is what AVPlayer plays.
+		args = append(args, "-tag:v", "hvc1", "-color_primaries", "bt2020", "-color_trc", a.d.HDR, "-colorspace", "bt2020nc")
 	}
 	args = append(args, a.audioArgs()...)
 	if copyTS && a.seek > 0 {

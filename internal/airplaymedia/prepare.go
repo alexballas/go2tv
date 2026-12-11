@@ -96,7 +96,9 @@ type Request struct {
 	// BurnSubtitles renders the subtitle into the video (transcode).
 	BurnSubtitles  bool
 	ForceTranscode bool
-	SubtitleSize   utils.SubtitleSize
+	// ForceSDR transcodes HDR video tone-mapped to SDR (Prepared.Retry).
+	ForceSDR     bool
+	SubtitleSize utils.SubtitleSize
 	// AudioTrack is the one-based audio track override, 0 = default.
 	AudioTrack  int
 	SeekSeconds int
@@ -126,7 +128,10 @@ type Request struct {
 // (*utils.HLSJob).
 type Job interface {
 	Dir() string
-	Master() string
+	// Playlist is the playlist to queue inside Dir.
+	Playlist() string
+	// HDR reports HDR output.
+	HDR() bool
 	Ready(ctx context.Context) error
 	Done() <-chan struct{}
 	Err() error
@@ -140,6 +145,21 @@ type Job interface {
 // (airplaycast.LoadRequest.Transcoded).
 func (p *Prepared) Transcoded() bool {
 	return (p.Form == FormHLS || p.Form == FormLiveHLS) && p.Decision.Mode == utils.AirPlayTranscode
+}
+
+// Retry returns req changed to retry p after the receiver never started it
+// (airplay.ErrCouldNotPlay): tone-mapped to SDR for HDR output, else
+// transcoded. ok is false when no retry can help.
+func (p *Prepared) Retry(req Request) (retry Request, ok bool) {
+	switch {
+	case p.SDRFallback:
+		req.ForceSDR = true
+	case p.TranscodeFallback:
+		req.ForceTranscode = true
+	default:
+		return req, false
+	}
+	return req, true
 }
 
 // LoadRequest is how to load p once Register returned mediaURL.
@@ -190,6 +210,9 @@ type Prepared struct {
 	// TranscodeFallback: a refused start (airplay.ErrCouldNotPlay) may retry
 	// with Request.ForceTranscode.
 	TranscodeFallback bool
+	// SDRFallback: the output keeps HDR, so a refused start may retry
+	// tone-mapped to SDR (Request.ForceSDR). It wins over TranscodeFallback.
+	SDRFallback bool
 	// Reason is a short user-facing explanation of the decision.
 	Reason string
 	// Speaker marks media prepared for an AirPlay speaker
@@ -229,6 +252,7 @@ var (
 	keepsDolbyVision = func(ctx context.Context, ffmpeg string) bool {
 		return utils.FFmpegAtLeast(ctx, ffmpeg, 6, 1)
 	}
+	hdrEncoder  = utils.AirPlayHDREncoderAvailable
 	probe       = utils.GetMediaStreamsContext
 	probeReader = utils.GetMediaStreamsReaderContext
 	startHLS    = func(ctx context.Context, input any, opts *utils.TranscodeOptions, d utils.AirPlayDecision, dir string) (Job, error) {
@@ -500,12 +524,19 @@ func (b *builder) local() error {
 		Kind:           b.kind,
 		AudioTrack:     audioOverride(streams, req.AudioTrack),
 		ForceTranscode: req.ForceTranscode,
+		ForceSDR:       req.ForceSDR,
 	}
 	note, err := b.subtitles(streams, &in)
 	if err != nil {
 		return err
 	}
 	d := utils.AirPlayDecide(in)
+	if d.ToneMap && !req.ForceSDR && b.have && hdrEncoder(b.ffmpeg) {
+		// Probed only now: most HDR plays directly or remuxes.
+		in.HDREncoder = true
+		d = utils.AirPlayDecide(in)
+	}
+	hdr := streams != nil && streams.Video.HDR()
 	if d.NeedsFFmpeg() && !b.have {
 		if d.Mode == utils.AirPlayStill {
 			return ErrImageNeedsFFmpeg
@@ -525,6 +556,9 @@ func (b *builder) local() error {
 	}
 	p.TranscodeFallback = b.have && !req.ForceTranscode &&
 		(d.Mode == utils.AirPlayDirect || d.Mode == utils.AirPlayRemux)
+	// Direct HDR plays on macOS; were it refused, SDR is the safer retry.
+	p.SDRFallback = b.have && hdr && !d.ToneMap &&
+		(d.Mode == utils.AirPlayDirect || d.Mode == utils.AirPlayRemux || d.Mode == utils.AirPlayTranscode)
 
 	switch d.Mode {
 	case utils.AirPlayDirect:
@@ -784,6 +818,12 @@ func (b *builder) startHLS(d utils.AirPlayDecision, input any) error {
 	p.Job = job
 	if err := job.Ready(b.ctx); err != nil {
 		return err
+	}
+	if d.HDR != "" && !job.HDR() {
+		// The HDR encoder failed to start: the job tone-mapped instead.
+		sdr := d.SDR()
+		p.Reason = strings.Replace(p.Reason, d.Reason, sdr.Reason, 1)
+		d, p.SDRFallback = sdr, false
 	}
 	p.Decision = d
 	p.Reason = cmp.Or(p.Reason, d.Reason)

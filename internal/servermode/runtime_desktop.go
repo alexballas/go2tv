@@ -413,6 +413,7 @@ func (s *runtimeMediaServer) prepareAirPlay(ctx context.Context, request playbac
 		EmbeddedSubtitle: -1,
 		BurnSubtitles:    request.BurnSubtitle,
 		ForceTranscode:   request.Transcode,
+		ForceSDR:         request.ForceSDR,
 		SubtitleSize:     utils.SubtitleSizeMedium,
 		AudioTrack:       request.AudioTrack,
 		SeekSeconds:      request.SeekOffset,
@@ -467,7 +468,7 @@ func (s *runtimeMediaServer) prepareAirPlay(ctx context.Context, request playbac
 // serveAirPlay mounts the prepared output and describes it to the controller.
 func (s *runtimeMediaServer) serveAirPlay(ctx context.Context, request playback.ServerRequest, item *airplayItem) (playback.MediaRoute, error) {
 	p := item.prepared
-	result := playback.MediaRoute{MediaType: p.MediaType, Seekable: p.Seekable, Transcoded: p.Transcoded()}
+	result := playback.MediaRoute{MediaType: p.MediaType, Seekable: p.Seekable, Transcoded: p.Transcoded(), HDR: p.SDRFallback}
 	if !p.Image {
 		// The receiver reports 0 while an EVENT playlist grows.
 		result.Duration = p.Duration
@@ -495,7 +496,7 @@ func (s *runtimeMediaServer) serveAirPlay(ctx context.Context, request playback.
 			return playback.MediaRoute{}, err
 		}
 		item.routeID, result.ID = route.ID, route.ID
-		result.URL = route.URL + p.Job.Master()
+		result.URL = route.URL + p.Job.Playlist()
 		result.Offset = p.Offset
 		if p.SubtitleTrack >= 0 {
 			// Signals the rendition to select; the master references it.
