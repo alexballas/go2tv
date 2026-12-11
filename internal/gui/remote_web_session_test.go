@@ -628,8 +628,10 @@ func TestWireDevicesCarriesAirPlayIdentity(t *testing.T) {
 		// receiver as needing a PIN.
 		{name: "airplay carries announced pairing mode", in: devices.Device{ID: "AA:BB:CC:DD:EE:FF", Name: "TV", Addr: "http://192.168.1.41:7000", Type: devices.DeviceTypeAirPlay}, info: &airplay.ReceiverInfo{Features: airplay.Features{1 << airplay.FeatureSystemPairing}}, want: true, wantID: "AA:BB:CC:DD:EE:FF", wantMode: managedsession.PairingModeTransient},
 		{name: "airplay carries announced deviceid and model", in: devices.Device{ID: "PSI-1", Name: "Pi", Addr: "http://192.168.1.42:7000", Type: devices.DeviceTypeAirPlay}, info: &airplay.ReceiverInfo{DeviceID: "B8:27:EB:52:99:F0", Model: "ShairportSync"}, want: true, wantID: "PSI-1", wantMode: managedsession.PairingModePIN, wantDeviceID: "B8:27:EB:52:99:F0", wantModel: "ShairportSync"},
-		{name: "airplay bad model keeps device", in: devices.Device{ID: "PSI-1", Name: "Pi", Addr: "http://192.168.1.42:7000", Type: devices.DeviceTypeAirPlay}, info: &airplay.ReceiverInfo{Model: "bad\x00model"}, want: true},
-		{name: "airplay bad id keeps device", in: devices.Device{ID: "bad id", Name: "Mac", Addr: "http://192.168.1.40:7000", Type: devices.DeviceTypeAirPlay}, want: true},
+		// One bad TXT value must not drop the valid ones: the pairing id
+		// finds the stored pairing, the mode spares a PIN prompt.
+		{name: "airplay bad model keeps device and valid fields", in: devices.Device{ID: "PSI-1", Name: "Pi", Addr: "http://192.168.1.42:7000", Type: devices.DeviceTypeAirPlay}, info: &airplay.ReceiverInfo{DeviceID: "B8:27:EB:52:99:F0", Model: "bad\x00model", Features: airplay.Features{1 << airplay.FeatureSystemPairing}}, want: true, wantID: "PSI-1", wantMode: managedsession.PairingModeTransient, wantDeviceID: "B8:27:EB:52:99:F0"},
+		{name: "airplay bad id keeps device and valid fields", in: devices.Device{ID: "bad id", Name: "Mac", Addr: "http://192.168.1.40:7000", Type: devices.DeviceTypeAirPlay}, info: &airplay.ReceiverInfo{Model: "Mac14,3", Features: airplay.Features{1 << airplay.FeatureSystemPairing}}, want: true, wantMode: managedsession.PairingModeTransient, wantModel: "Mac14,3"},
 		{name: "airplay bad endpoint dropped", in: devices.Device{ID: "AA:BB", Name: "Mac", Addr: "192.168.1.40:7000", Type: devices.DeviceTypeAirPlay}},
 		{name: "chromecast id not sent", in: devices.Device{ID: "cc-uuid", Name: "Cast", Addr: "http://192.168.1.30:8009", Type: devices.DeviceTypeChromecast}, want: true},
 	}
