@@ -20,7 +20,7 @@ type AudioSession interface {
 	Pause(ctx context.Context) error
 	Resume(ctx context.Context) error
 	SetVolume(ctx context.Context, pct float64) error
-	Volume(ctx context.Context) (float64, error)
+	ReadVolumeDB(ctx context.Context) (float64, error)
 	Status() airplay.Status
 	Info() airplay.ReceiverInfo
 	Done() <-chan struct{}
@@ -165,7 +165,9 @@ func (s *speaker) Seek(ctx context.Context, d time.Duration) error {
 func (s *speaker) SetVolume(ctx context.Context, pct float64) error {
 	return s.audio.SetVolume(ctx, pct)
 }
-func (s *speaker) Volume(ctx context.Context) (float64, error) { return s.audio.Volume(ctx) }
+func (s *speaker) ReadVolumeDB(ctx context.Context) (float64, error) {
+	return s.audio.ReadVolumeDB(ctx)
+}
 
 // SelectSubtitle does nothing: speakers have no subtitles.
 func (s *speaker) SelectSubtitle(context.Context, int) error { return nil }
@@ -220,6 +222,9 @@ func (c *Client) loadSpeakerLocked(ctx context.Context, req LoadRequest) error {
 	if err == nil {
 		c.applyVolume(ctx, sp)
 		err = sp.WaitStarted(ctx)
+	}
+	if err == nil {
+		c.readReceiverVolume(sp)
 	}
 	if sp.ptp {
 		c.notePTP(err)

@@ -40,17 +40,17 @@ func (f *fakeSession) Play(_ context.Context, rawURL string, _ airplay.PlayOptio
 	f.plays = append(f.plays, rawURL)
 	return nil
 }
-func (f *fakeSession) WaitStarted(context.Context) error         { return f.start }
-func (f *fakeSession) Pause(context.Context) error               { return nil }
-func (f *fakeSession) Resume(context.Context) error              { return nil }
-func (f *fakeSession) Seek(context.Context, time.Duration) error { return nil }
-func (f *fakeSession) SetVolume(context.Context, float64) error  { return nil }
-func (f *fakeSession) Volume(context.Context) (float64, error)   { return 0, nil }
-func (f *fakeSession) SelectSubtitle(context.Context, int) error { return nil }
-func (f *fakeSession) Info() airplay.ReceiverInfo                { return airplay.ReceiverInfo{} }
-func (f *fakeSession) Done() <-chan struct{}                     { return f.done }
-func (f *fakeSession) Err() error                                { return nil }
-func (f *fakeSession) Status() airplay.Status                    { return f.rcv.status() }
+func (f *fakeSession) WaitStarted(context.Context) error             { return f.start }
+func (f *fakeSession) Pause(context.Context) error                   { return nil }
+func (f *fakeSession) Resume(context.Context) error                  { return nil }
+func (f *fakeSession) Seek(context.Context, time.Duration) error     { return nil }
+func (f *fakeSession) SetVolume(context.Context, float64) error      { return nil }
+func (f *fakeSession) ReadVolumeDB(context.Context) (float64, error) { return 0, nil }
+func (f *fakeSession) SelectSubtitle(context.Context, int) error     { return nil }
+func (f *fakeSession) Info() airplay.ReceiverInfo                    { return airplay.ReceiverInfo{} }
+func (f *fakeSession) Done() <-chan struct{}                         { return f.done }
+func (f *fakeSession) Err() error                                    { return nil }
+func (f *fakeSession) Status() airplay.Status                        { return f.rcv.status() }
 func (f *fakeSession) PlaybackInfo(context.Context) (airplay.Status, error) {
 	return f.rcv.status(), nil
 }

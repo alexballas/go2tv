@@ -687,10 +687,11 @@ func (s *apSession) SetVolume(context.Context, float64) error {
 	return s.volErr
 }
 
-func (s *apSession) Volume(context.Context) (float64, error) {
+// ReadVolumeDB reads a muted receiver.
+func (s *apSession) ReadVolumeDB(context.Context) (float64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return 0, s.volErr
+	return airplay.VolumeDB(0), s.volErr
 }
 
 func (s *apSession) SelectSubtitle(_ context.Context, id int) error {
@@ -1021,9 +1022,17 @@ func TestAirPlayStatusReportsReceiverMute(t *testing.T) {
 	if err := ap.Load(t.Context(), playback.LoadRequest{MediaURL: "http://h/song.mp3", MediaType: "audio/mpeg"}); err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	st, err := ap.Status(t.Context())
-	if err != nil || !st.VolumeKnown || !st.Muted {
-		t.Fatalf("status = %+v, %v; want known and muted", st, err)
+	// The level is read in the background once the item plays.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		st, err := ap.Status(t.Context())
+		if err == nil && st.VolumeKnown && st.Muted {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("status = %+v, %v; want known and muted", st, err)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

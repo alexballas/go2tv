@@ -47,7 +47,7 @@ type Session interface {
 	Resume(ctx context.Context) error
 	Seek(ctx context.Context, d time.Duration) error
 	SetVolume(ctx context.Context, pct float64) error
-	Volume(ctx context.Context) (float64, error)
+	ReadVolumeDB(ctx context.Context) (float64, error)
 	SelectSubtitle(ctx context.Context, id int) error
 	PlaybackInfo(ctx context.Context) (airplay.Status, error)
 	Status() airplay.Status
@@ -147,6 +147,10 @@ type Client struct {
 	volumeSet   bool // re-apply volume on new items
 	muted       bool
 	volumeNo    bool // receiver rejected SET volume
+	readNo      bool // receiver failed a background volume read
+
+	// bg tracks background volume reads; Close waits for them.
+	bg sync.WaitGroup
 
 	closeCtx    context.Context
 	closeCancel context.CancelFunc
@@ -544,12 +548,11 @@ func (c *Client) playLocked(ctx context.Context, req LoadRequest, mt airplay.Med
 			c.log.Warn("airplay: select subtitle", "track", req.SubtitleTrack, "error", err)
 		}
 	}
+	c.readReceiverVolume(sess)
 	return nil
 }
 
 // applyVolume re-applies the level set through this client to a new item.
-// Without one it reads the receiver's level: receivers keep it across
-// sessions, so one left muted (by go2tv or another sender) starts muted.
 func (c *Client) applyVolume(ctx context.Context, sess Session) {
 	c.stateMu.Lock()
 	set, no, level := c.volumeSet, c.volumeNo, c.volume
@@ -557,18 +560,7 @@ func (c *Client) applyVolume(ctx context.Context, sess Session) {
 		level = 0
 	}
 	c.stateMu.Unlock()
-	switch {
-	case no:
-		return
-	case !set:
-		v, err := sess.Volume(ctx)
-		if err != nil {
-			c.log.Debug("airplay: read volume", "error", err)
-			return
-		}
-		c.stateMu.Lock()
-		c.noteReceiverVolume(v)
-		c.stateMu.Unlock()
+	if !set || no {
 		return
 	}
 	if err := c.sendVolume(ctx, sess, level); err != nil {
@@ -576,13 +568,44 @@ func (c *Client) applyVolume(ctx context.Context, sess Session) {
 	}
 }
 
-// noteReceiverVolume records a level read from the receiver. Receivers have
-// no mute flag: the lowest level counts as muted, keeping the remembered
-// level (else defaultUnmuteLevel) for unmute. The caller holds stateMu.
-func (c *Client) noteReceiverVolume(pct float64) {
-	level := int(pct + 0.5)
-	if level > 0 {
-		c.volume, c.volumeKnown, c.muted = level, true, false
+// readReceiverVolume reads the receiver level in the background once an
+// item plays, unless a level was set through this client. Receivers keep it
+// across sessions, so one left muted (by go2tv or another sender) starts
+// muted. Load never waits for it, and a receiver that fails it once is not
+// asked again: an unanswered read ends the session.
+func (c *Client) readReceiverVolume(sess Session) {
+	c.stateMu.Lock()
+	skip := c.volumeSet || c.volumeNo || c.readNo
+	c.stateMu.Unlock()
+	if skip {
+		return
+	}
+	c.bg.Go(func() {
+		db, err := sess.ReadVolumeDB(c.closeCtx)
+		c.stateMu.Lock()
+		defer c.stateMu.Unlock()
+		switch {
+		case c.sess != sess:
+			// Stopped or replaced meanwhile.
+		case err != nil:
+			c.readNo = true
+			c.log.Debug("airplay: read volume", "error", err)
+		default:
+			c.noteReceiverVolume(db)
+		}
+	})
+}
+
+// noteReceiverVolume records a level read from the receiver; a level set
+// through this client meanwhile wins. Receivers have no mute flag: a level
+// below their range (airplay.MutedDB) is muted, keeping the remembered level
+// (else defaultUnmuteLevel) for unmute. The caller holds stateMu.
+func (c *Client) noteReceiverVolume(db float64) {
+	if c.volumeSet {
+		return
+	}
+	if !airplay.MutedDB(db) {
+		c.volume, c.volumeKnown, c.muted = int(airplay.VolumePercent(db)+0.5), true, false
 		return
 	}
 	if !c.volumeKnown || c.volume <= 0 {
@@ -737,12 +760,12 @@ func (c *Client) Volume(ctx context.Context) (int, error) {
 		return level, nil
 	}
 	err := c.control(ctx, "Volume", func(ctx context.Context, sess Session) error {
-		v, err := sess.Volume(ctx)
+		db, err := sess.ReadVolumeDB(ctx)
 		if err != nil {
 			return err
 		}
 		c.stateMu.Lock()
-		c.noteReceiverVolume(v)
+		c.noteReceiverVolume(db)
 		level = c.volume
 		c.stateMu.Unlock()
 		return nil
@@ -863,6 +886,8 @@ func (c *Client) Close() error {
 	_ = c.ForceClose()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Load starts reads under mu: none begins after this.
+	c.bg.Wait()
 	return nil
 }
 

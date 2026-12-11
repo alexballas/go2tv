@@ -28,8 +28,11 @@ type fakeSession struct {
 	waitErr   error
 	waitBlock bool
 	volErr    error
-	recvVol   float64 // receiver level Volume reads when recvKnown
+	recvDB    float64 // receiver level ReadVolumeDB answers when recvKnown
 	recvKnown bool
+	readGate  chan struct{} // ReadVolumeDB waits for it, when set
+	reading   chan struct{} // closed once ReadVolumeDB is called, when set
+	reads     int
 	plays     []airplay.PlayOptions
 	urls      []string
 	subs      []int
@@ -96,13 +99,33 @@ func (f *fakeSession) SetVolume(_ context.Context, pct float64) error {
 	return f.volErr
 }
 
-func (f *fakeSession) Volume(context.Context) (float64, error) {
+func (f *fakeSession) ReadVolumeDB(ctx context.Context) (float64, error) {
+	f.mu.Lock()
+	f.reads++
+	gate, reading := f.readGate, f.reading
+	f.mu.Unlock()
+	if reading != nil {
+		close(reading)
+	}
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.recvKnown {
 		return 0, airplay.ErrVolumeUnsupported
 	}
-	return f.recvVol, nil
+	return f.recvDB, nil
+}
+
+func (f *fakeSession) readCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reads
 }
 
 func (f *fakeSession) SelectSubtitle(_ context.Context, id int) error {
@@ -868,22 +891,26 @@ func TestLoadReadsReceiverVolume(t *testing.T) {
 	ctx := context.Background()
 	tt := []struct {
 		name       string
-		receiver   float64
+		receiverDB float64
 		wantMuted  bool
 		wantVolume int
+		// wantUnmute is the level unmute sends.
+		wantUnmute int
 	}{
 		// An earlier session's mute (-144 dB) outlives it.
-		{name: "left muted", receiver: 0, wantMuted: true, wantVolume: defaultUnmuteLevel},
-		{name: "audible", receiver: 70, wantVolume: 70},
+		{name: "left muted", receiverDB: airplay.VolumeDB(0), wantMuted: true, wantVolume: defaultUnmuteLevel, wantUnmute: defaultUnmuteLevel},
+		{name: "lowest audible level is not muted", receiverDB: -30, wantVolume: 0, wantUnmute: defaultUnmuteLevel},
+		{name: "audible", receiverDB: airplay.VolumeDB(70), wantVolume: 70, wantUnmute: 70},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &fakeDialer{next: func(int) (*fakeSession, error) {
 				s := newFakeSession()
-				s.recvVol, s.recvKnown = tc.receiver, true
+				s.recvDB, s.recvKnown = tc.receiverDB, true
 				return s, nil
 			}}
 			c := loadedClient(t, d)
+			c.bg.Wait()
 			st, err := c.GetStatus(ctx)
 			if err != nil || !st.VolumeKnown || st.Muted != tc.wantMuted || st.Volume != tc.wantVolume {
 				t.Fatalf("status = %+v, %v; want known, muted %v, volume %d", st, err, tc.wantMuted, tc.wantVolume)
@@ -894,10 +921,58 @@ func TestLoadReadsReceiverVolume(t *testing.T) {
 			if err := c.SetMuted(ctx, false); err != nil {
 				t.Fatalf("unmute: %v", err)
 			}
-			if got := d.session(0).volumes; !slices.Equal(got, []float64{float64(tc.wantVolume)}) {
-				t.Fatalf("unmute sent %v, want [%d]", got, tc.wantVolume)
+			if got := d.session(0).volumes; !slices.Equal(got, []float64{float64(tc.wantUnmute)}) {
+				t.Fatalf("unmute sent %v, want [%d]", got, tc.wantUnmute)
 			}
 		})
+	}
+}
+
+// The level read never holds up Load, and a level the user sets while it is
+// in flight wins over the (muted) reading.
+func TestReceiverVolumeReadLosesToSetVolume(t *testing.T) {
+	ctx := context.Background()
+	gate, reading := make(chan struct{}), make(chan struct{})
+	d := &fakeDialer{next: func(i int) (*fakeSession, error) {
+		s := newFakeSession()
+		s.recvDB, s.recvKnown = airplay.VolumeDB(0), true
+		if i == 0 {
+			s.readGate, s.reading = gate, reading
+		}
+		return s, nil
+	}}
+	c := loadedClient(t, d) // returns with the read still blocked
+	<-reading
+	if err := c.SetVolume(ctx, 60); err != nil {
+		t.Fatalf("SetVolume: %v", err)
+	}
+	close(gate)
+	c.bg.Wait()
+	st, err := c.GetStatus(ctx)
+	if err != nil || st.Muted || st.Volume != 60 {
+		t.Fatalf("status = %+v, %v; want unmuted at 60", st, err)
+	}
+	if err := c.Load(ctx, LoadRequest{URL: "http://h/b.mp4", SubtitleTrack: -1}); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := d.session(1).volumes; !slices.Equal(got, []float64{60}) {
+		t.Fatalf("next item levels = %v, want [60]", got)
+	}
+}
+
+// A receiver that fails the read is not asked again: an unanswered read
+// would end the session.
+func TestReceiverVolumeReadFailureNotRetried(t *testing.T) {
+	ctx := context.Background()
+	d := &fakeDialer{} // ReadVolumeDB fails
+	c := loadedClient(t, d)
+	c.bg.Wait()
+	if err := c.Load(ctx, LoadRequest{URL: "http://h/b.mp4", SubtitleTrack: -1}); err != nil {
+		t.Fatalf("Load after failed read: %v", err)
+	}
+	c.bg.Wait()
+	if n := d.session(0).readCount() + d.session(1).readCount(); n != 1 {
+		t.Fatalf("receiver asked %d times, want 1", n)
 	}
 }
 

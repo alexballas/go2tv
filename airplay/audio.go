@@ -456,6 +456,11 @@ func (a *AudioSession) Volume(ctx context.Context) (float64, error) {
 	return a.s.Volume(ctx)
 }
 
+// ReadVolumeDB reads the speaker volume in dB (see MutedDB).
+func (a *AudioSession) ReadVolumeDB(ctx context.Context) (float64, error) {
+	return a.s.ReadVolumeDB(ctx)
+}
+
 // Status reports the current item. Position is what the speaker plays now:
 // it holds at the start until the first packets have crossed the buffer.
 func (a *AudioSession) Status() Status {

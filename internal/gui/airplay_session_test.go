@@ -33,7 +33,7 @@ func (s *fakeAirPlaySession) Pause(context.Context) error                       
 func (s *fakeAirPlaySession) Resume(context.Context) error                            { return nil }
 func (s *fakeAirPlaySession) Seek(context.Context, time.Duration) error               { return nil }
 func (s *fakeAirPlaySession) SetVolume(context.Context, float64) error                { return nil }
-func (s *fakeAirPlaySession) Volume(context.Context) (float64, error)                 { return 0, nil }
+func (s *fakeAirPlaySession) ReadVolumeDB(context.Context) (float64, error)           { return 0, nil }
 func (s *fakeAirPlaySession) SelectSubtitle(context.Context, int) error               { return nil }
 func (s *fakeAirPlaySession) PlaybackInfo(context.Context) (airplay.Status, error) {
 	return airplay.Status{}, nil

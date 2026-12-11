@@ -1843,7 +1843,8 @@ func TestAirPlayFinishedItemReleasesReceiver(t *testing.T) {
 }
 
 // AirPlay has no mute flag: a receiver left at its lowest level by an earlier
-// session must show as muted, and a later level change as unmuted.
+// session must show as muted, a later level change as unmuted, and the end of
+// the session clears it.
 func TestAirPlayReceiverVolumeReachesSnapshot(t *testing.T) {
 	a := newAirPlayTest(t, nil)
 	ctx := context.Background()
@@ -1870,6 +1871,14 @@ func TestAirPlayReceiverVolumeReachesSnapshot(t *testing.T) {
 			awaitSnapshotState(t, a.c, func(s Snapshot) bool { return s.Muted == tc.muted && s.Volume == tc.volume })
 		})
 	}
+	// Mute is per session, as in the GUI: it must not outlive it.
+	if result := a.c.SetMute(ctx, Mutation{}, true); !result.OK() {
+		t.Fatal(result)
+	}
+	if result := a.c.Stop(ctx, Mutation{}); !result.OK() {
+		t.Fatal(result)
+	}
+	awaitSnapshotState(t, a.c, func(s Snapshot) bool { return !s.HasSession && !s.Muted })
 }
 
 // Unlike Chromecast, AirPlay burns subtitles on request without transcoding.
