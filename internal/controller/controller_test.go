@@ -1916,6 +1916,67 @@ func TestAirPlayReceiverVolumeReachesSnapshot(t *testing.T) {
 	awaitSnapshotState(t, a.c, func(s Snapshot) bool { return !s.HasSession && !s.Muted })
 }
 
+// An AirPlay receiver read as muted must not leave a DLNA TV shown as muted
+// once its session ended: DLNA monitors never report mute to clear it.
+func TestAirPlayMuteDoesNotStickToOtherRenderer(t *testing.T) {
+	ctx := context.Background()
+	monitors := make(chan playback.MonitorConfig, 16)
+	c := New(Config{
+		Discovery: newFakeDiscovery(
+			playback.Device{ID: "ap", Name: "Living Room", Protocol: "AirPlay"},
+			playback.Device{ID: "tv", Name: "TV", Protocol: "DLNA"},
+		),
+		TransportFactory: &airplayFactory{fakeFactory: &fakeFactory{log: &eventLog{}}},
+		MediaServer:      &fakeServer{log: &eventLog{}},
+		OperationTimeout: time.Second,
+		RunMonitor: func(ctx context.Context, cfg playback.MonitorConfig, _ playback.Device, _ Transport) {
+			monitors <- cfg
+			<-ctx.Done()
+		},
+	})
+	t.Cleanup(c.Close)
+	awaitDevices(t, c, 2)
+	for _, result := range []Result{
+		c.SelectDevice(ctx, Mutation{}, "ap"),
+		c.SelectMedia(ctx, Mutation{}, testMedia("song.mp3", mediamodel.MediaKindAudio)),
+		c.Play(ctx, PlayRequest{}),
+	} {
+		if !result.OK() {
+			t.Fatal(result)
+		}
+	}
+	playing, _ := c.Snapshot(ctx)
+	c.HandleMonitorEvent(ctx, playback.MonitorEvent{Generation: playing.Generation, State: PlaybackStatePlaying, Volume: 50, VolumeKnown: true, Muted: true})
+	awaitSnapshotState(t, c, func(s Snapshot) bool { return s.Muted })
+	for _, result := range []Result{
+		c.Stop(ctx, Mutation{}),
+		c.SelectDevice(ctx, Mutation{}, "tv"),
+	} {
+		if !result.OK() {
+			t.Fatal(result)
+		}
+	}
+	awaitSnapshotState(t, c, func(s Snapshot) bool { return !s.HasSession })
+	tt := []struct {
+		name  string
+		call  func() Result
+		muted bool
+	}{
+		{name: "TV volume set: not muted", call: func() Result { return c.SetVolume(ctx, Mutation{}, 30) }},
+		{name: "TV muted: muted", call: func() Result { return c.SetMute(ctx, Mutation{}, true) }, muted: true},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			if result := tc.call(); !result.OK() {
+				t.Fatal(result)
+			}
+			if s, _ := c.Snapshot(ctx); s.Muted != tc.muted {
+				t.Fatalf("snapshot muted = %v, want %v", s.Muted, tc.muted)
+			}
+		})
+	}
+}
+
 // Unlike Chromecast, AirPlay burns subtitles on request without transcoding.
 func TestAirPlaySubtitleBurnFollowsPolicy(t *testing.T) {
 	tt := []struct {
