@@ -212,7 +212,7 @@ func TestEventsDriveStatus(t *testing.T) {
 	}
 	reply := make(chan map[string]any, 1)
 	s.mu.Lock()
-	s.waiting[7] = reply
+	s.waiting[7] = infoWaiter{reply: reply}
 	s.mu.Unlock()
 
 	var in bytes.Buffer

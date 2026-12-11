@@ -28,6 +28,7 @@ func newFakeAirPlaySession() *fakeAirPlaySession {
 }
 
 func (s *fakeAirPlaySession) Play(context.Context, string, airplay.PlayOptions) error { return nil }
+func (s *fakeAirPlaySession) Clear(context.Context) error                             { return nil }
 func (s *fakeAirPlaySession) WaitStarted(context.Context) error                       { return nil }
 func (s *fakeAirPlaySession) Pause(context.Context) error                             { return nil }
 func (s *fakeAirPlaySession) Resume(context.Context) error                            { return nil }

@@ -648,6 +648,7 @@ func (s *apSession) Play(_ context.Context, _ string, po airplay.PlayOptions) er
 	s.played <- struct{}{}
 	return nil
 }
+func (s *apSession) Clear(context.Context) error { return nil }
 
 func (s *apSession) WaitStarted(ctx context.Context) error {
 	s.mu.Lock()

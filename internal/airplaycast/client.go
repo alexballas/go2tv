@@ -1,7 +1,7 @@
 // Package airplaycast is the AirPlay facade go2tv consumers (GUI, CLI, server
 // mode) use, the way castprotocol serves Chromecast. It resolves credentials,
-// redials per item (the play queue appends, it does not replace) and maps
-// receiver state onto the Chromecast vocabulary.
+// replaces items on the open session and maps receiver state onto the
+// Chromecast vocabulary.
 package airplaycast
 
 import (
@@ -48,6 +48,7 @@ var volumeReadWait = 3 * time.Second
 // Session is the part of *airplay.Session the client uses.
 type Session interface {
 	Play(ctx context.Context, rawURL string, po airplay.PlayOptions) error
+	Clear(ctx context.Context) error
 	WaitStarted(ctx context.Context) error
 	Pause(ctx context.Context) error
 	Resume(ctx context.Context) error
@@ -487,11 +488,11 @@ func (c *Client) closeSessionLocked() {
 }
 
 // Load plays req, connecting first when needed. An item already queued is
-// replaced by a fresh session. It returns once the receiver plays the item,
-// or with its verdict: errors.Is airplay.ErrCouldNotPlay (offer transcode),
-// airplay.ErrCannotFetch (receiver cannot reach the URL) or airplay.ErrRefused. HLS
-// queued as a stream and refused is retried once as a file. Cancelling ctx
-// force-closes the client.
+// removed from the receiver's play queue first, keeping the session. It
+// returns once the receiver plays the item, or with its verdict: errors.Is
+// airplay.ErrCouldNotPlay (offer transcode), airplay.ErrCannotFetch (receiver
+// cannot reach the URL) or airplay.ErrRefused. HLS queued as a stream and
+// refused is retried once as a file. Cancelling ctx force-closes the client.
 func (c *Client) Load(ctx context.Context, req LoadRequest) error {
 	if c.forced.Load() {
 		return fmt.Errorf("Load: %w", net.ErrClosed)
@@ -527,13 +528,15 @@ func (c *Client) loadLocked(ctx context.Context, req LoadRequest) error {
 	if c.cfg.AudioOnly {
 		return c.loadSpeakerLocked(ctx, req)
 	}
+	kept := false
 	switch {
 	case c.liveSession() == nil:
 		if err := c.connectLocked(ctx); err != nil {
 			return err
 		}
 	case c.played:
-		if err := c.redialLocked(ctx); err != nil {
+		var err error
+		if kept, err = c.clearLocked(ctx); err != nil {
 			return err
 		}
 	}
@@ -542,9 +545,16 @@ func (c *Client) loadLocked(ctx context.Context, req LoadRequest) error {
 		mt = airplay.MediaTypeFile
 	}
 	err := c.playLocked(ctx, req, mt)
+	if err != nil && kept && ctx.Err() == nil && c.liveSession() == nil {
+		// The receiver took the removal, then dropped the session.
+		c.log.Info("airplay: session lost replacing the item, reconnecting", "error", err)
+		if err = c.redialLocked(ctx); err == nil {
+			err = c.playLocked(ctx, req, mt)
+		}
+	}
 	if err != nil && errors.Is(err, airplay.ErrCouldNotPlay) && streamingHLS(req.URL, mt) && ctx.Err() == nil {
 		c.log.Info("airplay: receiver refused HLS as a stream, retrying as file", "error", err)
-		if err = c.redialLocked(ctx); err == nil {
+		if _, err = c.clearLocked(ctx); err == nil {
 			err = c.playLocked(ctx, req, airplay.MediaTypeFile)
 		}
 	}
@@ -553,6 +563,32 @@ func (c *Client) loadLocked(ctx context.Context, req LoadRequest) error {
 		return err
 	}
 	return nil
+}
+
+// clearLocked readies the session for the next item (skip, seek restart,
+// retry); kept reports the session was kept. A new one costs a new pairing,
+// which macOS holds behind its accept prompt again unless the user accepted
+// moments before (verified live). A failed item need not go: the receiver
+// dropped it. A receiver refusing the removal gets a new session.
+func (c *Client) clearLocked(ctx context.Context) (kept bool, err error) {
+	sess := c.liveSession()
+	if sess == nil {
+		return false, c.redialLocked(ctx)
+	}
+	err = sess.Clear(ctx)
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
+		return false, err
+	case c.liveSession() == sess && sess.Status().Failed:
+		// The receiver dropped it; one played to its end stays queued.
+		c.log.Debug("airplay: failed item not removed", "error", err)
+	default:
+		c.log.Info("airplay: could not remove the queued item, reconnecting", "error", err)
+		return false, c.redialLocked(ctx)
+	}
+	c.played = false
+	return true, nil
 }
 
 func (c *Client) redialLocked(ctx context.Context) error {

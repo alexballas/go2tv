@@ -293,6 +293,10 @@ func eventItem(ev map[string]any) (string, bool) {
 	if id, ok := ev["uuid"].(string); ok {
 		return id, true
 	}
+	// macOS: itemPlayedToEnd {uuid: {uuid: X}}.
+	if id, ok := nested(ev, "uuid", "uuid").(string); ok {
+		return id, true
+	}
 	return "", false
 }
 

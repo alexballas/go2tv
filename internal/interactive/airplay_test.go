@@ -37,6 +37,8 @@ func (f *fakeAirPlay) Play(context.Context, string, airplay.PlayOptions) error {
 	}
 	return nil
 }
+func (f *fakeAirPlay) Clear(context.Context) error { return nil }
+
 func (f *fakeAirPlay) WaitStarted(ctx context.Context) error {
 	if f.hold == nil {
 		return nil

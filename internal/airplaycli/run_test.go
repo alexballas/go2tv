@@ -35,12 +35,25 @@ type fakeSession struct {
 }
 
 func (f *fakeSession) Play(_ context.Context, rawURL string, _ airplay.PlayOptions) error {
+	start := f.rcv.nextStart()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.plays = append(f.plays, rawURL)
+	f.start = start
 	return nil
 }
-func (f *fakeSession) WaitStarted(context.Context) error             { return f.start }
+
+func (f *fakeSession) Clear(context.Context) error {
+	f.rcv.mu.Lock()
+	defer f.rcv.mu.Unlock()
+	return f.rcv.clearErr
+}
+
+func (f *fakeSession) WaitStarted(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.start
+}
 func (f *fakeSession) Pause(context.Context) error                   { return nil }
 func (f *fakeSession) Resume(context.Context) error                  { return nil }
 func (f *fakeSession) Seek(context.Context, time.Duration) error     { return nil }
@@ -78,6 +91,8 @@ type fakeReceiver struct {
 	password string
 	// dialErr, when set, fails every later dial.
 	dialErr error
+	// clearErr, when set, refuses to remove a queued item.
+	clearErr error
 }
 
 func (r *fakeReceiver) dial(_ context.Context, _ string, auth airplay.Auth, _ airplay.Options) (airplaycast.Session, error) {
@@ -90,12 +105,21 @@ func (r *fakeReceiver) dial(_ context.Context, _ string, auth airplay.Auth, _ ai
 		return nil, fmt.Errorf("pair-setup: %w: %w", airplay.ErrWrongPIN, airplay.ErrPairingRejected)
 	}
 	s := &fakeSession{rcv: r, done: make(chan struct{})}
-	if len(r.startErrs) > 0 {
-		s.start, r.startErrs = r.startErrs[0], r.startErrs[1:]
-	}
 	r.sessions = append(r.sessions, s)
 	r.auths = append(r.auths, auth)
 	return s, nil
+}
+
+// nextStart is how the receiver answers the next queued item.
+func (r *fakeReceiver) nextStart() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.startErrs) == 0 {
+		return nil
+	}
+	err := r.startErrs[0]
+	r.startErrs = r.startErrs[1:]
+	return err
 }
 
 func (r *fakeReceiver) status() airplay.Status {
@@ -501,12 +525,13 @@ func TestSessionSkipFailedRestartReportsCause(t *testing.T) {
 	declined := fmt.Errorf("pair-pin-start: %w", airplay.ErrPairingDeclined)
 	tt := []struct {
 		name      string
-		dialErr   error   // the restart's redial fails
-		startErrs []error // per session WaitStarted
+		clearErr  error   // the receiver keeps the item: the restart reconnects
+		dialErr   error   // that reconnect fails
+		startErrs []error // per item WaitStarted
 		wantErr   error
 		wantHint  string
 	}{
-		{name: "unanswered accept prompt names it", dialErr: declined, wantErr: airplay.ErrPairingDeclined,
+		{name: "unanswered accept prompt names it", clearErr: errors.New("removePlayQueueItem: status 501"), dialErr: declined, wantErr: airplay.ErrPairingDeclined,
 			wantHint: "accept the AirPlay request on 192.0.2.1"},
 		{name: "refused restart item names it", startErrs: []error{nil, airplay.ErrCouldNotPlay}, wantErr: airplay.ErrCouldNotPlay,
 			wantHint: "format not supported"},
@@ -526,7 +551,7 @@ func TestSessionSkipFailedRestartReportsCause(t *testing.T) {
 			}
 			ui := uiFunc(func(ctx context.Context, s *Session) error {
 				rcv.mu.Lock()
-				rcv.dialErr = tc.dialErr
+				rcv.clearErr, rcv.dialErr = tc.clearErr, tc.dialErr
 				rcv.mu.Unlock()
 				if _, err := s.Skip(ctx, 30); err == nil {
 					t.Fatal("Skip succeeded, want the restart to fail")

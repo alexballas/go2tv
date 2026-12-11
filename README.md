@@ -234,10 +234,12 @@ with the receiver and saves it with the pairings; if the password changes, it
 asks again.
 
 On a Mac, the receiver first shows **"… would like to AirPlay to this Mac"**. It
-appears on first use and again after about 15 minutes idle. Go2TV waits and
-prints `Accept the AirPlay request on <device>`. Click **Accept** within about 15
-seconds, or the cast fails as declined. In **System Settings → General → AirDrop &
-Handoff**, set **Allow AirPlay for** to **Anyone on the same network**.
+appears on first use and again after about 15 minutes idle; seeks and the next
+item reuse the open connection, so it normally does not return mid-cast. Go2TV
+waits and prints `Accept the AirPlay request on <device>`. Click **Accept**
+within about 15 seconds, or the cast fails as declined. In **System Settings →
+General → AirDrop & Handoff**, set **Allow AirPlay for** to **Anyone on the same
+network**.
 
 Pairings are saved in `go2tv/airplay-pairings.json` under the user configuration
 directory (`~/.config` on Linux, `~/Library/Application Support` on macOS,
