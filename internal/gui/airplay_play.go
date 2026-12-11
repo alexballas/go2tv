@@ -233,11 +233,10 @@ func airplayPlayAction(screen *FyneScreen, actionID uint64, dev devType, ctx con
 // airplayRunItem prepares, serves and loads in on client, then publishes the
 // item and starts its watcher. Shared by play, seek restarts and skips.
 func airplayRunItem(ctx context.Context, screen *FyneScreen, actionID uint64, dev devType, client *airplaycast.Client, in airplayPlayInput) {
-	rt := airplayRT(screen)
-	rt.mu.Lock()
-	rt.userClient, rt.userAction = client, actionID
-	rt.loadAction = actionID
-	rt.mu.Unlock()
+	if !airplayBeginLoad(screen, actionID, client) {
+		airplayAbandonClient(screen, actionID, client)
+		return
+	}
 	loading := lang.L("Loading media…")
 	if dev.name != "" {
 		loading += " · " + dev.name
@@ -274,6 +273,7 @@ func airplayRunItem(ctx context.Context, screen *FyneScreen, actionID uint64, de
 		go old.Cleanup()
 	}
 
+	rt := airplayRT(screen)
 	rt.mu.Lock()
 	rt.item, rt.device, rt.hasItem = in, dev, true
 	rt.progClient, rt.progAction, rt.duration, rt.seekable = nil, 0, 0, false
@@ -291,7 +291,7 @@ func airplayRunItem(ctx context.Context, screen *FyneScreen, actionID uint64, de
 	setPlayPauseView("Pause", screen)
 	airplayItemStarted(screen, in)
 	// Before the watcher: its first poll shows the applied mute state.
-	airplayApplyIntent(screen, airplayTakeIntent(screen, actionID))
+	airplayFinishStartup(screen, actionID)
 	airplayStartWatcher(screen, actionID, client)
 }
 

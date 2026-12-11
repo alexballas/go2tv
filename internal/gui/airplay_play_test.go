@@ -415,11 +415,14 @@ func TestAirPlaySessionEndsWithoutNextItem(t *testing.T) {
 }
 
 // loadingFakeAirPlaySession holds the item's start until released and
-// records the volume levels sent; it answers no volume read.
+// records the volume levels sent; it answers no volume read. With setting
+// set, the first level sent waits for resume.
 type loadingFakeAirPlaySession struct {
 	*fakeAirPlaySession
 	loading chan struct{}
 	release chan struct{}
+	setting chan struct{}
+	resume  chan struct{}
 	mu      sync.Mutex
 	levels  []float64
 }
@@ -440,8 +443,13 @@ func (s *loadingFakeAirPlaySession) WaitStarted(ctx context.Context) error {
 
 func (s *loadingFakeAirPlaySession) SetVolume(_ context.Context, level float64) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.levels = append(s.levels, level)
+	first := len(s.levels) == 1
+	s.mu.Unlock()
+	if first && s.setting != nil {
+		close(s.setting)
+		<-s.resume
+	}
 	return nil
 }
 
@@ -459,9 +467,11 @@ func TestAirPlayVolumePressWhileLoading(t *testing.T) {
 	device := devType{id: psi, name: "iMac", addr: "http://192.0.2.10:7000", deviceType: devices.DeviceTypeAirPlay}
 
 	tt := []struct {
-		name       string
-		presses    []string // "mute" toggles the button, "up" steps the volume
-		stop       bool     // Stop while loading
+		name    string
+		presses []string // "mute" toggles the button, "up" steps the volume
+		stop    bool     // Stop while loading
+		// applying are presses made while the held ones are being applied.
+		applying   []string
 		wantLevels []float64
 		wantMuted  bool
 	}{
@@ -471,6 +481,9 @@ func TestAirPlayVolumePressWhileLoading(t *testing.T) {
 			wantLevels: []float64{airplayDefaultVolume + airplayVolumeStep}},
 		{name: "unmute takes the held mute back", presses: []string{"mute", "mute"}},
 		{name: "stop while loading drops the held mute", presses: []string{"mute"}, stop: true},
+		// The unmute must not overtake the held mute still being applied.
+		{name: "unmute while held presses apply goes last", presses: []string{"up", "mute"}, applying: []string{"mute"},
+			wantLevels: []float64{airplayDefaultVolume + airplayVolumeStep, 0, airplayDefaultVolume + airplayVolumeStep}},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -489,6 +502,9 @@ func TestAirPlayVolumePressWhileLoading(t *testing.T) {
 				fakeAirPlaySession: newFakeAirPlaySession(),
 				loading:            make(chan struct{}),
 				release:            make(chan struct{}),
+			}
+			if len(tc.applying) > 0 {
+				sess.setting, sess.resume = make(chan struct{}), make(chan struct{})
 			}
 			withAirPlaySeams(t, func(context.Context, string, airplay.Auth, airplay.Options) (airplaycast.Session, error) {
 				return sess, nil
@@ -525,15 +541,18 @@ func TestAirPlayVolumePressWhileLoading(t *testing.T) {
 				defer endStartup()
 				airplayPlayAction(screen, actionID, device, ctx, airplayPlayInput{MediaPath: "/media/movie.mp4", MediaType: "video/mp4"})
 			}()
-			<-sess.loading
-			for _, press := range tc.presses {
-				switch press {
-				case "mute":
-					airplayMuteAction(screen, !screen.isMuted())
-				case "up":
-					airplayVolumeAction(screen, true)
+			pressAll := func(presses []string) {
+				for _, press := range presses {
+					switch press {
+					case "mute":
+						airplayMuteAction(screen, !screen.isMuted())
+					case "up":
+						airplayVolumeAction(screen, true)
+					}
 				}
 			}
+			<-sess.loading
+			pressAll(tc.presses)
 			wantState := "Playing"
 			switch {
 			case tc.stop:
@@ -543,6 +562,26 @@ func TestAirPlayVolumePressWhileLoading(t *testing.T) {
 				wantState = ""
 			default:
 				close(sess.release)
+			}
+			if len(tc.applying) > 0 {
+				<-sess.setting
+				pressed := make(chan struct{})
+				go func() {
+					defer close(pressed)
+					pressAll(tc.applying)
+				}()
+				var raced bool
+				select {
+				case <-pressed:
+				case <-time.After(5 * time.Second):
+					raced = true
+				}
+				close(sess.resume)
+				if raced {
+					<-pressed
+					<-done
+					t.Fatal("press while held presses apply raced them to the receiver")
+				}
 			}
 			<-done
 			fyne.DoAndWait(func() {})
@@ -565,5 +604,36 @@ func TestAirPlayVolumePressWhileLoading(t *testing.T) {
 				t.Fatalf("mute button muted = %v, want %v", got, tc.wantMuted)
 			}
 		})
+	}
+}
+
+// An older skip or restart reaching its load after a newer item began must
+// not keep the cast "starting" once the newer item plays (presses would be
+// held, then dropped), nor close the newer item's client.
+func TestAirPlayStaleLoadAfterNewerItem(t *testing.T) {
+	screen := newQueueMediaSelectionTestScreen()
+	client := airplaycast.New(airplaycast.Config{Addr: "192.0.2.10:7000", PairingID: "PSI"})
+	t.Cleanup(func() { _ = client.ForceClose() })
+	screen.airplayClient = client
+
+	older := screen.nextChromecastActionID()
+	newer := screen.nextChromecastActionID()
+	if !airplayBeginLoad(screen, newer, client) {
+		t.Fatal("newer item refused its load")
+	}
+	if airplayBeginLoad(screen, older, client) {
+		t.Fatal("older item took over the newer load")
+	}
+	airplayAbandonClient(screen, older, client)
+	airplayFinishStartup(screen, newer)
+
+	if screen.airplayCastStarting() {
+		t.Fatal("cast still starting after the newer item played")
+	}
+	if airplayDeferMute(screen, true) {
+		t.Fatal("mute press held after the newer item played")
+	}
+	if screen.airplayClient != client {
+		t.Fatal("stale item closed the newer item's client")
 	}
 }
