@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -73,8 +74,11 @@ func TestPairTarget(t *testing.T) {
 		// has no screen; its fixed PIN is not shown); refused: yet it
 		// refuses them, so it needs a PIN after all.
 		transient, refused bool
-		wantErr            error
-		wantAddr           string
+		// ptpErr makes the receiver a speaker that refuses NTP timing after
+		// the PIN-less pair-setup, and fails the PTP retry with ptpErr.
+		ptpErr   error
+		wantErr  error
+		wantAddr string
 	}{
 		{name: "http target rejected", target: "http://192.0.2.1:7000", wantErr: devices.ErrAirPlayTarget},
 		{name: "no terminal for the PIN", target: "airplay://192.0.2.1:7000", noTTY: true, wantErr: ErrNoTTY},
@@ -82,6 +86,10 @@ func TestPairTarget(t *testing.T) {
 		{name: "PIN-less receiver needs no pairing", target: "airplay://192.0.2.1:7000", noTTY: true, transient: true},
 		{name: "announced PIN-less but refused: PIN pairing", target: "airplay://192.0.2.1:7000", transient: true, refused: true,
 			wantAddr: "http://192.0.2.1:7000"},
+		{name: "PIN-less speaker without PTP ports needs no pairing", target: "airplay://192.0.2.1:7000", noTTY: true,
+			transient: true, ptpErr: airplay.ErrPTPPorts},
+		{name: "PIN-less speaker without PTP support needs no pairing", target: "airplay://192.0.2.1:7000", noTTY: true,
+			transient: true, ptpErr: airplay.ErrNeedsPTP},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -115,6 +123,15 @@ func TestPairTarget(t *testing.T) {
 						rcv.password = "secret" // takes no PIN-less session
 					}
 					cfg.Dial = rcv.dial
+					if tc.ptpErr != nil {
+						cfg.AudioOnly = true
+						cfg.DialAudio = func(_ context.Context, _ string, _ airplay.Auth, opts airplay.Options) (airplaycast.AudioSession, error) {
+							if opts.PTP {
+								return nil, fmt.Errorf("DialAudio: usePTP: %w", tc.ptpErr)
+							}
+							return nil, fmt.Errorf("DialAudio: %w: %w", airplay.ErrNeedsPTP, airplay.ErrNotAccepted)
+						}
+					}
 					return airplaycast.New(cfg)
 				},
 			}
