@@ -634,6 +634,69 @@ func TestStartAirPlayHLSHDRWithFFmpeg(t *testing.T) {
 	}
 }
 
+// An open-GOP HEVC segment starts at a CRA followed by leading pictures
+// that present before it. FFmpeg's DASH sidx fixup moved the CRA onto the
+// first leading picture's time: frames out of order at every segment.
+func TestStartAirPlayHLSOpenGOPKeepsFrameTimes(t *testing.T) {
+	ffmpeg := requireFFmpegTools(t)
+	source := renderTestMedia(t, ffmpeg, "open-gop.mkv", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=14",
+		"-c:v", "libx265", "-x265-params", "log-level=error:keyint=50:min-keyint=50:scenecut=0:open-gop=1:bframes=4")
+	streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	d := AirPlayDecide(AirPlayDecisionInput{Streams: streams, Ext: "mkv"})
+	if d.Mode != AirPlayRemux {
+		t.Fatalf("decision = %s (%s), want remux", d.Mode, d.Reason)
+	}
+	dir := filepath.Join(t.TempDir(), "job")
+	job, err := StartAirPlayHLS(t.Context(), source, &TranscodeOptions{FFmpegPath: ffmpeg}, d, dir)
+	if err != nil {
+		t.Fatalf("StartAirPlayHLS: %v", err)
+	}
+	t.Cleanup(func() { _ = job.Close() })
+	select {
+	case <-job.Done():
+	case <-time.After(time.Minute):
+		t.Fatal("job did not finish")
+	}
+	if !job.Complete() {
+		t.Fatalf("job incomplete: %v", job.Err())
+	}
+
+	playlist, err := readMediaPlaylist(filepath.Join(dir, hlsStreamName))
+	if err != nil || len(playlist.segments) < 2 {
+		t.Fatalf("media playlist: %v, %d segments, want 2+", err, len(playlist.segments))
+	}
+	var data []byte
+	names := []string{hlsInitName}
+	for _, s := range playlist.segments {
+		names = append(names, s.uri)
+	}
+	for _, name := range names {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = append(data, b...)
+	}
+	joined := filepath.Join(t.TempDir(), "all.mp4")
+	if err := os.WriteFile(joined, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ffprobe, _ := ResolveFFprobePath(ffmpeg)
+	out, err := exec.Command(ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts", "-of", "csv=p=0", joined).Output()
+	if err != nil {
+		t.Fatalf("ffprobe: %v", err)
+	}
+	pts := strings.Fields(string(out))
+	slices.Sort(pts)
+	if dup := len(pts) - len(slices.Compact(slices.Clone(pts))); dup > 0 {
+		t.Fatalf("%d of %d frames share a presentation time", dup, len(pts))
+	}
+}
+
 // firstHLSFragment joins init.mp4 and the first segment into a probe-able MP4.
 func firstHLSFragment(t *testing.T, dir string) string {
 	t.Helper()
