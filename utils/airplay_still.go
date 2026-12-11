@@ -47,8 +47,8 @@ func RenderStillVideo(ctx context.Context, ffmpegPath string, input any, dur tim
 	return nil
 }
 
-// stillVideoEncoder prefers libx264 (-tune stillimage); FFmpeg builds without
-// it use the AirPlay transcode encoder (hardware).
+// stillVideoEncoder prefers libx264; FFmpeg builds without it use the AirPlay
+// transcode encoder (hardware).
 func stillVideoEncoder(ffmpegPath string) (*videoEncoderPlan, error) {
 	if _, err := exec.LookPath(ffmpegPath); err != nil {
 		return nil, err
@@ -69,7 +69,8 @@ func stillVideoEncoder(ffmpegPath string) (*videoEncoderPlan, error) {
 
 // stillVideoArgs renders the first frame (the loop filter also covers GIFs
 // and pipes, where the image2 -loop option does not exist). plan nil means
-// libx264.
+// libx264, untuned: -tune stillimage (its deblock/AQ settings) made macOS
+// receivers decode wrong colors.
 func stillVideoArgs(ffmpegPath, in string, dur time.Duration, out string, plan *videoEncoderPlan) []string {
 	args := []string{ffmpegPath, "-hide_banner", "-nostats", "-loglevel", "error"}
 	tail := "format=yuv420p"
@@ -88,7 +89,7 @@ func stillVideoArgs(ffmpegPath, in string, dur time.Duration, out string, plan *
 		"-t", strconv.FormatFloat(dur.Seconds(), 'f', 3, 64),
 	)
 	if plan == nil {
-		args = append(args, "-c:v", "libx264", "-tune", "stillimage", "-profile:v", "high", "-level", "4.1", "-preset", "veryfast")
+		args = append(args, "-c:v", "libx264", "-profile:v", "high", "-level", "4.1", "-preset", "veryfast")
 	} else {
 		args = append(args, plan.codecArgs...)
 	}

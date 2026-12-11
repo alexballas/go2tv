@@ -101,13 +101,10 @@ func (in airplayPlayInput) kind() string {
 	return string(mediamodel.KindForPath(in.MediaPath))
 }
 
-// visual reports video or image media, which audio-only receivers refuse.
-func (in airplayPlayInput) visual() bool {
-	switch in.kind() {
-	case string(mediamodel.MediaKindImage), string(mediamodel.MediaKindVideo):
-		return true
-	}
-	return false
+// image reports image media, which speakers refuse. Video is refused by
+// Prepare: a sniffed video type may be audio in a video container.
+func (in airplayPlayInput) image() bool {
+	return in.kind() == string(mediamodel.MediaKindImage)
 }
 
 // airplayBaseRequest maps in onto a Prepare request; the platform hook
@@ -213,7 +210,7 @@ func airplayPlayAction(screen *FyneScreen, actionID uint64, dev devType, ctx con
 		return
 	}
 	screen.setActiveDevice(dev)
-	if dev.isAudioOnly && in.visual() {
+	if dev.isAudioOnly && in.image() {
 		airplayFailItem(ctx, screen, actionID, errors.New(lang.L("Video/Image file not supported by audio-only device")))
 		return
 	}

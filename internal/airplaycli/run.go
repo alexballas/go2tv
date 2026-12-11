@@ -246,7 +246,9 @@ func (r *runner) connect(ctx context.Context, addr string) error {
 			r.say("Accept the AirPlay request on " + r.name)
 		},
 	}
-	info, ok := r.d.lookup(addr)
+	// /info when mDNS missed the target: a speaker taken for a video
+	// receiver gets a play queue SETUP it refuses.
+	info, ok := r.d.receiverInfo(ctx, addr)
 	if ok {
 		cfg.PairingID, cfg.Mode = info.PairingID, info.PairingMode()
 		cfg.DeviceID, cfg.Model = info.DeviceID, info.Model

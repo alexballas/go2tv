@@ -383,13 +383,14 @@ func airPlayMP4Container(ext string, formats []string) bool {
 	return len(formats) == 0 || slices.Contains(formats, "mov") || slices.Contains(formats, "mp4")
 }
 
-// airPlayDirectAudio is audio AVPlayer decodes inside MP4/MOV.
+// airPlayDirectAudio is audio AVPlayer decodes inside MP4/MOV. MP3 is not:
+// macOS receivers play the video silently.
 func airPlayDirectAudio(a *AudioStream, mov bool) bool {
 	if a.Channels > airPlayMaxChannels {
 		return false
 	}
 	switch a.Codec {
-	case "aac", "mp3", "ac3", "eac3", "alac", "flac":
+	case "aac", "ac3", "eac3", "alac", "flac":
 		return true
 	default:
 		return mov && strings.HasPrefix(a.Codec, "pcm_")

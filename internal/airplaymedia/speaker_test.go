@@ -39,13 +39,14 @@ type speakerWant struct {
 
 func TestPrepareSpeaker(t *testing.T) {
 	tt := []struct {
-		name    string
-		have    bool
-		streams *utils.MediaStreams // nil: one MP3 track
-		req     Request
-		want    speakerWant
-		probed  bool
-		wantErr error
+		name     string
+		have     bool
+		streams  *utils.MediaStreams // nil: one MP3 track
+		probeErr error
+		req      Request
+		want     speakerWant
+		probed   bool
+		wantErr  error
 	}{
 		{
 			// No remux, transcode or subtitles: the client decodes the file as served.
@@ -81,7 +82,28 @@ func TestPrepareSpeaker(t *testing.T) {
 			req:  Request{Media: "http://radio.example/stream", MediaType: "audio/ogg", Live: true, SeekSeconds: 10},
 			want: speakerWant{Form: FormDirectURL, URL: "http://radio.example/stream", MediaType: "audio/ogg", Live: true},
 		},
-		{name: "video refused", have: true, req: Request{Media: "/films/movie.mkv"}, wantErr: ErrSpeakerAudioOnly},
+		{
+			// Sniffed MIME and extension name the container: WMA, MKA and
+			// MP3 in MP4 hold only audio.
+			name: "audio in a video container plays", have: true,
+			req:    Request{Media: "/music/tone.wma", MediaType: "video/x-ms-wmv"},
+			want:   speakerWant{Form: FormDirectFile, Path: "/music/tone.wma", MediaType: "video/x-ms-wmv", Duration: 200, Seekable: true},
+			probed: true,
+		},
+		{
+			name: "remote audio in a video container plays", have: true,
+			req:    Request{Media: "https://example.com/mp3_in.m4a", MediaType: "video/mp4"},
+			want:   speakerWant{Form: FormDirectURL, URL: "https://example.com/mp3_in.m4a", MediaType: "video/mp4", Duration: 200, Seekable: true},
+			probed: true,
+		},
+		{name: "video refused", have: true, streams: h264AAC("matroska"), req: Request{Media: "/films/movie.mkv"}, wantErr: ErrSpeakerAudioOnly},
+		{name: "remote video refused", have: true, streams: h264AAC("mov"), req: Request{Media: "https://example.com/movie.mp4", MediaType: "video/mp4"}, wantErr: ErrSpeakerAudioOnly},
+		{
+			// Network probe failures cannot rule out video.
+			name: "unprobed remote video refused", have: true, probeErr: errors.New("timeout"),
+			req: Request{Media: "https://example.com/movie.mkv"}, wantErr: ErrSpeakerAudioOnly,
+		},
+		{name: "live video refused", have: true, req: Request{Media: "http://tv.example/live.ts", MediaType: "video/mp2t", Live: true}, wantErr: ErrSpeakerAudioOnly},
 		{name: "image refused", have: true, req: Request{Media: "/pics/cat.jpg"}, wantErr: ErrSpeakerAudioOnly},
 		{name: "gif refused", have: true, req: Request{Media: "/pics/cat.gif"}, wantErr: ErrSpeakerAudioOnly},
 		{name: "webp refused", have: true, req: Request{Media: "/pics/cat.WEBP"}, wantErr: ErrSpeakerAudioOnly},
@@ -89,7 +111,7 @@ func TestPrepareSpeaker(t *testing.T) {
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			e := fakeEnv{have: tc.have, streams: cmp.Or(tc.streams, mp3Streams())}
+			e := fakeEnv{have: tc.have, streams: cmp.Or(tc.streams, mp3Streams()), probeErr: tc.probeErr}
 			e.install(t)
 			tc.req.Speaker, tc.req.EmbeddedSubtitle, tc.req.WorkDir = true, -1, t.TempDir()
 			p, err := Prepare(context.Background(), tc.req)

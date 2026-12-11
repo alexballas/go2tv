@@ -445,16 +445,18 @@ func (s *runtimeMediaServer) prepareAirPlay(ctx context.Context, request playbac
 	prepared, err := prepareAirPlayMedia(ctx, req)
 	if err != nil {
 		item.cleanup()
-		if errors.Is(err, airplaymedia.ErrFFmpegRequired) || errors.Is(err, airplaymedia.ErrImageNeedsFFmpeg) {
+		switch {
+		case errors.Is(err, airplaymedia.ErrFFmpegRequired), errors.Is(err, airplaymedia.ErrImageNeedsFFmpeg):
 			s.warn(err.Error())
 			return nil, fmt.Errorf("%w: %w: %w", playback.ErrUnsupported, playback.ErrFFmpegRequired, err)
-		}
-		if errors.Is(err, airplaymedia.ErrNotMedia) {
+		case errors.Is(err, airplaymedia.ErrNotMedia):
 			return nil, fmt.Errorf("%w: %w: %w", playback.ErrUnsupported, playback.ErrNotMedia, err)
-		}
-		if errors.Is(err, airplaymedia.ErrDolbyVisionFFmpeg) {
+		case errors.Is(err, airplaymedia.ErrDolbyVisionFFmpeg):
 			s.warn(err.Error())
 			return nil, fmt.Errorf("%w: %w", playback.ErrUnsupported, err)
+		case errors.Is(err, airplaymedia.ErrSpeakerAudioOnly):
+			// The extension said audio; the probe found video.
+			return nil, fmt.Errorf("%w: %w", controller.ErrAudioOnly, err)
 		}
 		return nil, err
 	}

@@ -119,8 +119,8 @@ type Request struct {
 	LogOutput io.Writer
 	// Speaker prepares for an AirPlay speaker: the source is served or
 	// passed as-is for the client to decode with FFmpeg (no remux,
-	// transcode or subtitles). Video and images fail with
-	// ErrSpeakerAudioOnly.
+	// transcode or subtitles). Images and media with a video stream fail
+	// with ErrSpeakerAudioOnly.
 	Speaker bool
 }
 
@@ -346,10 +346,13 @@ func (b *builder) speaker() error {
 	req, p := b.req, b.p
 	// Unprobed (stdin, live) keeps the choice; probed drops a bad one below.
 	p.Speaker, p.AudioTrack = true, audioOverride(nil, req.AudioTrack)
+	// MIME type and extension name the container, not its streams (WMA,
+	// MKA, MP3 in MP4): the probe below refuses only real video.
+	video := b.kind == string(mediamodel.MediaKindVideo) && req.Stdin == nil
 	switch {
 	case !b.have:
 		return ErrSpeakerNeedsFFmpeg
-	case b.kind == string(mediamodel.MediaKindImage), b.kind == string(mediamodel.MediaKindVideo) && req.Stdin == nil:
+	case b.kind == string(mediamodel.MediaKindImage), video && req.Live:
 		return ErrSpeakerAudioOnly
 	}
 	p.Decision = utils.AirPlayDecision{Mode: utils.AirPlayDirect, Reason: speakerReason}
@@ -394,10 +397,13 @@ func (b *builder) speaker() error {
 	}
 	p.Start = seconds(req.SeekSeconds)
 	streams, err := b.probe()
-	if err != nil {
+	switch {
+	case err != nil:
 		return err
-	}
-	if streams != nil {
+	case video && (streams == nil || streams.Video != nil):
+		// Unprobed video stays refused; cover art is no video stream.
+		return ErrSpeakerAudioOnly
+	case streams != nil:
 		p.Duration = streams.Duration
 		p.AudioTrack = audioOverride(streams, req.AudioTrack)
 	}
