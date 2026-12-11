@@ -626,7 +626,7 @@ func TestWaitStarted(t *testing.T) {
 // behind its accept prompt again.
 func TestClear(t *testing.T) {
 	old := removeAckWait
-	removeAckWait = 10 * time.Millisecond
+	removeAckWait = time.Minute
 	t.Cleanup(func() { removeAckWait = old })
 	tt := []struct {
 		name       string
@@ -640,13 +640,19 @@ func TestClear(t *testing.T) {
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
+			var sess atomic.Pointer[Session]
 			s, rec := testSession(t, Options{}, func(req *message, w net.Conn) {
+				cmd, _ := decodeEvent(req.body)
 				code := 200
-				if cmd, err := decodeEvent(req.body); err == nil && cmd["type"] == "removePlayQueueItem" {
+				if cmd["type"] == "removePlayQueueItem" {
 					code = tc.removeCode
 				}
 				reply(w, req, code, "")
+				if code == 200 {
+					ackRemovals(&sess, cmd)
+				}
 			})
+			sess.Store(s)
 			ctx := context.Background()
 			var first string
 			if tc.queued {
@@ -684,6 +690,70 @@ func TestClear(t *testing.T) {
 			}
 			if err != nil || s.Status().ItemID == first {
 				t.Fatalf("Play after Clear = %v, item %s (first %s)", err, s.Status().ItemID, first)
+			}
+		})
+	}
+}
+
+// ackRemovals reports removals as macOS does: the removed item named as left.
+func ackRemovals(sess *atomic.Pointer[Session], cmd map[string]any) {
+	if cmd["type"] != "removePlayQueueItem" {
+		return
+	}
+	item, _ := cmd["item"].(map[string]any)
+	go sess.Load().handleEvent(map[string]any{"type": "notification", "name": "currentItemChanged",
+		"reason": "ReasonRemoveFromPlayqueue", "itemBefore": map[string]any{"uuid": item["uuid"]}})
+}
+
+// A receiver may answer a removal 200 without reporting it, and keep
+// playing the item: Play would queue behind it. Clear then asks what plays.
+func TestClearChecksUnreportedRemoval(t *testing.T) {
+	old := removeAckWait
+	removeAckWait = 10 * time.Millisecond
+	t.Cleanup(func() { removeAckWait = old })
+	tt := []struct {
+		name string
+		info func(removed string) map[string]any
+		want error
+	}{
+		{name: "still current", info: func(removed string) map[string]any {
+			return map[string]any{"playbackState": "playing", "item": map[string]any{"uuid": removed}}
+		}, want: ErrNotRemoved},
+		{name: "unnamed item still playing", info: func(string) map[string]any {
+			return map[string]any{"playbackState": "playing", "rate": 1.0}
+		}, want: ErrNotRemoved},
+		{name: "queue empty", info: func(string) map[string]any {
+			return map[string]any{"playbackState": "stopped"}
+		}},
+		{name: "another item current", info: func(string) map[string]any {
+			return map[string]any{"playbackState": "playing", "item": map[string]any{"uuid": "OTHER"}}
+		}},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			var sess atomic.Pointer[Session]
+			var removed atomic.Value
+			s, _ := testSession(t, Options{}, func(req *message, w net.Conn) {
+				reply(w, req, 200, "")
+				cmd, _ := decodeEvent(req.body)
+				if cmd["type"] == "playbackInfo" {
+					go sess.Load().handleEvent(map[string]any{"kind": "response", "messageID": cmd["messageID"],
+						"info": tc.info(removed.Load().(string))})
+				}
+			})
+			sess.Store(s)
+			ctx := context.Background()
+			if err := s.Play(ctx, "http://h/a.mp4", PlayOptions{}); err != nil {
+				t.Fatalf("Play: %v", err)
+			}
+			removed.Store(s.Status().ItemID)
+			err := s.Clear(ctx)
+			if !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
+				t.Fatalf("Clear = %v, want %v", err, tc.want)
+			}
+			// A kept item stays queued: no second item behind it.
+			if err := s.Play(ctx, "http://h/b.mp4", PlayOptions{}); (tc.want != nil) != errors.Is(err, ErrItemQueued) {
+				t.Fatalf("Play after Clear = %v, want queued %v", err, tc.want != nil)
 			}
 		})
 	}
@@ -745,7 +815,7 @@ func TestClearWaitsForRemoval(t *testing.T) {
 // playbackInfo replies to requests sent after it was queued.
 func TestInfoReplyNamesReplacingItem(t *testing.T) {
 	oldPoll, oldAck := startPoll, removeAckWait
-	startPoll, removeAckWait = 10*time.Millisecond, 10*time.Millisecond
+	startPoll, removeAckWait = 10*time.Millisecond, time.Minute
 	t.Cleanup(func() { startPoll, removeAckWait = oldPoll, oldAck })
 	tt := []struct {
 		state string
@@ -759,7 +829,9 @@ func TestInfoReplyNamesReplacingItem(t *testing.T) {
 			var sess atomic.Pointer[Session]
 			s, _ := testSession(t, Options{StartTimeout: 300 * time.Millisecond}, func(req *message, w net.Conn) {
 				reply(w, req, 200, "")
-				if cmd, err := decodeEvent(req.body); err == nil && cmd["type"] == "playbackInfo" {
+				cmd, _ := decodeEvent(req.body)
+				ackRemovals(&sess, cmd)
+				if cmd["type"] == "playbackInfo" {
 					go sess.Load().handleEvent(map[string]any{"kind": "response", "messageID": cmd["messageID"],
 						"info": map[string]any{"playbackState": tc.state, "rate": 1.0}})
 				}
@@ -826,7 +898,13 @@ func TestUnnamedEventsAfterClear(t *testing.T) {
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			s, _ := testSession(t, Options{StartTimeout: 100 * time.Millisecond}, nil)
+			var sess atomic.Pointer[Session]
+			s, _ := testSession(t, Options{StartTimeout: 100 * time.Millisecond}, func(req *message, w net.Conn) {
+				reply(w, req, 200, "")
+				cmd, _ := decodeEvent(req.body)
+				ackRemovals(&sess, cmd)
+			})
+			sess.Store(s)
 			ctx := context.Background()
 			if err := s.Play(ctx, "http://h/a.m3u8", PlayOptions{}); err != nil {
 				t.Fatalf("Play: %v", err)

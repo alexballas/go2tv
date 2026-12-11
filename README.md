@@ -235,7 +235,7 @@ asks again.
 
 On a Mac, the receiver first shows **"… would like to AirPlay to this Mac"**. It
 appears on first use and again after about 15 minutes idle; seeks and the next
-item reuse the open connection, so it normally does not return mid-cast. Go2TV
+item normally reuse the open connection, so it does not return mid-cast. Go2TV
 waits and prints `Accept the AirPlay request on <device>`. Click **Accept**
 within about 15 seconds, or the cast fails as declined. In **System Settings →
 General → AirDrop & Handoff**, set **Allow AirPlay for** to **Anyone on the same
