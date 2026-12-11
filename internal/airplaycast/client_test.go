@@ -924,8 +924,8 @@ func TestLoadReadsReceiverVolume(t *testing.T) {
 	}{
 		// An earlier session's mute (-144 dB) outlives it.
 		{name: "left muted", receiverDB: airplay.VolumeDB(0), wantMuted: true, wantVolume: defaultUnmuteLevel, wantUnmute: defaultUnmuteLevel},
-		{name: "lowest audible level is not muted", receiverDB: -30, wantVolume: 0, wantUnmute: defaultUnmuteLevel},
-		{name: "lowest level on non-Apple receiver is not muted", infoModel: "ShairportSync", receiverDB: -30, wantVolume: 0, wantUnmute: defaultUnmuteLevel},
+		{name: "unknown model at floor is not muted", receiverDB: -30, wantVolume: 0, wantUnmute: defaultUnmuteLevel},
+		{name: "info model wins over discovery", cfgModel: "iMac19,1", infoModel: "ShairportSync", receiverDB: -30, wantVolume: 0, wantUnmute: defaultUnmuteLevel},
 		// macOS answers -30 after a -144 mute.
 		{name: "Apple receiver at floor is muted", cfgModel: "iMac19,1", receiverDB: -30, wantMuted: true, wantVolume: defaultUnmuteLevel, wantUnmute: defaultUnmuteLevel},
 		{name: "Apple receiver by info at floor is muted", infoModel: "AppleTV11,1", receiverDB: -30, wantMuted: true, wantVolume: defaultUnmuteLevel, wantUnmute: defaultUnmuteLevel},

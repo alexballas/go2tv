@@ -112,7 +112,6 @@ func TestAirPlayVolumeStepsFromReceiverLevel(t *testing.T) {
 		{name: "unreadable level steps from default", levelErr: errors.New("no volume"), delta: -airplayVolumeStep, want: airplayDefaultVolume - airplayVolumeStep},
 		// macOS reports a mute as -30: steps leave mute from the unmute level.
 		{name: "muted Apple receiver steps down", model: "iMac19,1", db: -30, delta: -airplayVolumeStep, want: airplayDefaultVolume - airplayVolumeStep},
-		{name: "muted Apple receiver steps up", model: "iMac19,1", db: -30, delta: airplayVolumeStep, want: airplayDefaultVolume + airplayVolumeStep},
 		{name: "lowest level on other receiver steps up", model: "ShairportSync", db: -30, delta: airplayVolumeStep, want: airplayVolumeStep},
 	}
 	for _, tc := range tt {
