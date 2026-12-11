@@ -10,6 +10,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/mattn/go-runewidth"
 
+	"go2tv.app/go2tv/v2/airplay"
 	"go2tv.app/go2tv/v2/internal/airplaycast"
 	"go2tv.app/go2tv/v2/internal/airplaycli"
 	"go2tv.app/go2tv/v2/utils"
@@ -23,6 +24,9 @@ const (
 	airplayDefaultVolume = 50
 	// airplayControlTimeout bounds one key action.
 	airplayControlTimeout = 15 * time.Second
+	// airplayLoadWait bounds a key action while buffering: it can wait for
+	// a restart's load (accept prompt, then a transcode starting).
+	airplayLoadWait = airplay.DefaultAcceptTimeout + airplaycast.TranscodeStartTimeout + airplayControlTimeout
 
 	volumeUnsupportedNote = "Volume not supported by this device"
 )
@@ -264,11 +268,23 @@ func (p *AirPlayScreen) control() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(p.ctx, airplayControlTimeout)
 }
 
+// controlWhile is control for an action taken in state. While buffering the
+// client can be busy loading a restart: note shows meanwhile and the action
+// gets as long as a load.
+func (p *AirPlayScreen) controlWhile(state, note string) (context.Context, context.CancelFunc) {
+	if state != airplaycast.StateBuffering {
+		return p.control()
+	}
+	p.note.set(note)
+	p.EmitMsg(p.getLastAction())
+	return context.WithTimeout(p.ctx, airplayLoadWait)
+}
+
 func (p *AirPlayScreen) togglePause() {
 	p.mu.RLock()
 	state := p.last.PlayerState
 	p.mu.RUnlock()
-	ctx, cancel := p.control()
+	ctx, cancel := p.controlWhile(state, "Pausing after buffering…")
 	defer cancel()
 	switch state {
 	case airplaycast.StatePlaying:
@@ -286,6 +302,7 @@ func (p *AirPlayScreen) togglePause() {
 			p.EmitMsg(p.getLastAction())
 			return
 		}
+		p.note.set("Paused")
 		p.EmitMsg("Paused")
 	default:
 		p.note.set("Nothing playing yet")
@@ -295,14 +312,14 @@ func (p *AirPlayScreen) togglePause() {
 
 func (p *AirPlayScreen) changeVolume(delta int) {
 	p.mu.RLock()
-	level, known, unsupported := p.volume, p.volumeKnown, p.volumeNo
+	level, known, unsupported, state := p.volume, p.volumeKnown, p.volumeNo, p.last.PlayerState
 	p.mu.RUnlock()
 	if unsupported {
 		p.note.set(volumeUnsupportedNote)
 		p.EmitMsg(p.getLastAction())
 		return
 	}
-	ctx, cancel := p.control()
+	ctx, cancel := p.controlWhile(state, "Changing volume after buffering…")
 	defer cancel()
 	if !known {
 		// Step from the receiver's level: a guess can step the wrong way.

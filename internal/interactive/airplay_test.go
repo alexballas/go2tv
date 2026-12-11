@@ -24,10 +24,28 @@ type fakeAirPlay struct {
 	set      []float64
 	pauses   int
 	done     chan struct{}
+	// played is told of each Play; hold, when set, delays the start.
+	played chan struct{}
+	hold   chan struct{}
 }
 
-func (f *fakeAirPlay) Play(context.Context, string, airplay.PlayOptions) error { return nil }
-func (f *fakeAirPlay) WaitStarted(context.Context) error                       { return nil }
+func (f *fakeAirPlay) Play(context.Context, string, airplay.PlayOptions) error {
+	if f.played != nil {
+		f.played <- struct{}{}
+	}
+	return nil
+}
+func (f *fakeAirPlay) WaitStarted(ctx context.Context) error {
+	if f.hold == nil {
+		return nil
+	}
+	select {
+	case <-f.hold:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 func (f *fakeAirPlay) Pause(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -102,15 +120,36 @@ func TestAirPlayVolumeStepsFromReceiverLevel(t *testing.T) {
 	}
 }
 
-func TestAirPlayPauseWhileBuffering(t *testing.T) {
-	rcv := &fakeAirPlay{}
+func TestAirPlayPauseWhileRestartLoads(t *testing.T) {
+	rcv := &fakeAirPlay{played: make(chan struct{}, 1), hold: make(chan struct{})}
 	p := newFakeAirPlayScreen(t, rcv)
+	loaded := make(chan error, 1)
+	go func() {
+		loaded <- p.sess.Client.Load(context.Background(), airplaycast.LoadRequest{URL: "http://192.0.2.2/a.mp4", SubtitleTrack: -1})
+	}()
+	<-rcv.played // the restart holds the client until its item starts
 	p.last.PlayerState = airplaycast.StateBuffering
-	p.togglePause()
+	paused := make(chan struct{})
+	go func() {
+		p.togglePause()
+		close(paused)
+	}()
+	deadline := time.Now().Add(time.Second)
+	for p.note.get() != "Pausing after buffering…" {
+		if time.Now().After(deadline) {
+			t.Fatalf("note %q while the restart loads, want the pause acknowledged", p.note.get())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(rcv.hold)
+	if err := <-loaded; err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	<-paused
 	rcv.mu.Lock()
 	defer rcv.mu.Unlock()
 	if rcv.pauses != 1 {
-		t.Fatalf("receiver paused %d times, want 1", rcv.pauses)
+		t.Fatalf("receiver paused %d times after the load, want 1", rcv.pauses)
 	}
 }
 

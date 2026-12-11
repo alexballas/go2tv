@@ -487,12 +487,12 @@ func (s *Session) restartAt(ctx context.Context, restart func(context.Context, i
 	p, err := restart(ctx, sec)
 	if err != nil {
 		err = fmt.Errorf("%w: %w", ErrRestartFailed, err)
-		s.Watch.LoadDone(0)
 		if !s.Client.IsConnected() {
 			// A failed Load closed the session: end with why, not with
 			// the lost connection the next polls report.
 			s.Watch.Fail(err)
 		}
+		s.Watch.LoadDone(0)
 		return err
 	}
 	old := s.setMedia(p)

@@ -23,6 +23,7 @@ type skipper struct {
 	running bool
 	delta   int
 	timer   *time.Timer
+	gen     uint64 // of timer; a fire of an older one is stale
 	seek    func(delta int)
 }
 
@@ -30,11 +31,15 @@ func (s *skipper) add(delta int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.delta += delta
-	if s.timer != nil {
+	if s.timer != nil && s.timer.Stop() {
 		s.timer.Reset(skipSettle)
 		return
 	}
-	s.timer = time.AfterFunc(skipSettle, s.fire)
+	// No timer, or it already fired: arm a new one so the fire running
+	// now sees it is stale.
+	s.gen++
+	gen := s.gen
+	s.timer = time.AfterFunc(skipSettle, func() { s.fire(gen) })
 }
 
 func (s *skipper) pending() int {
@@ -43,25 +48,34 @@ func (s *skipper) pending() int {
 	return s.delta
 }
 
-func (s *skipper) fire() {
+func (s *skipper) fire(gen uint64) {
 	s.mu.Lock()
-	s.timer = nil
-	if s.running || s.delta == 0 {
-		s.mu.Unlock() // a running seek fires the rest when done
+	if gen != s.gen {
+		s.mu.Unlock() // a later press armed a newer timer
 		return
 	}
-	delta := s.delta
-	s.delta, s.running = 0, true
+	s.timer = nil
 	s.mu.Unlock()
+	s.drain()
+}
 
-	s.seek(delta)
+// drain runs the settled skips; a running seek drains what arrives during it.
+func (s *skipper) drain() {
+	for {
+		s.mu.Lock()
+		if s.running || s.delta == 0 || s.timer != nil {
+			s.mu.Unlock()
+			return
+		}
+		delta := s.delta
+		s.delta, s.running = 0, true
+		s.mu.Unlock()
 
-	s.mu.Lock()
-	s.running = false
-	again := s.delta != 0 && s.timer == nil
-	s.mu.Unlock()
-	if again {
-		s.fire()
+		s.seek(delta)
+
+		s.mu.Lock()
+		s.running = false
+		s.mu.Unlock()
 	}
 }
 
