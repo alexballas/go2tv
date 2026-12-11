@@ -68,7 +68,14 @@ func TestAirPlayHLSArgs(t *testing.T) {
 			want: [][]string{{"-ss", "30", "-readrate", "4", "-readrate_initial_burst", "30", "-i", "movie.mkv"}},
 		},
 		{
-			name:   "transcode is never paced",
+			// Unpaced, macOS stops loading the finished media playlist.
+			name: "hdr transcode is paced like a copy",
+			args: airPlayHLSArgs{in: "movie.mkv", pace: true, d: AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "hvc1", HDR: "smpte2084"}},
+			plan: airPlayHDREncoderCandidates("linux")[0],
+			want: [][]string{{"-readrate", "4", "-readrate_initial_burst", "30", "-i", "movie.mkv"}},
+		},
+		{
+			name:   "sdr transcode is never paced",
 			args:   airPlayHLSArgs{pace: true, d: AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1"}},
 			plan:   software,
 			absent: []string{"-readrate", "-readrate_initial_burst"},

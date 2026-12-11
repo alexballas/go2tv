@@ -36,8 +36,11 @@ const (
 	hlsSegmentPrefix = "seg_"
 	// hlsMinBandwidth keeps BANDWIDTH plausible for tiny first segments.
 	hlsMinBandwidth = 64000
-	// Stream copies run ahead of playback at this rate, after a burst of
-	// source seconds that fills the first segments for a fast start.
+	// Stream copies and HDR transcodes run ahead of playback at this rate,
+	// after a burst of source seconds that fills the first segments for a
+	// fast start. Unpaced HDR transcodes stall macOS: handed a finished
+	// media playlist within seconds, it stops loading segments a minute in
+	// (verified live).
 	hlsCopyReadRate  = "4"
 	hlsCopyReadBurst = "30"
 )
@@ -276,8 +279,8 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 	if in != "pipe:0" {
 		// Pipes cannot seek; callers restart from 0.
 		a.seek = max(opts.SeekSeconds, 0)
-		// Older FFmpeg rejects unknown options: copy unpaced there.
-		a.pace = !transcode && ffmpegOptionAvailable(opts.FFmpegPath, "readrate_initial_burst")
+		// Older FFmpeg rejects unknown options: unpaced there.
+		a.pace = ffmpegOptionAvailable(opts.FFmpegPath, "readrate_initial_burst")
 	}
 
 	if transcode && d.Burn {
@@ -614,8 +617,9 @@ type airPlayHLSArgs struct {
 	track  int // one-based audio track, 0 = first
 	seek   int
 	burn   *subtitleBurn
-	// pace limits a stream copy to readRate x realtime after an initial
-	// burst: unpaced, a copy writes a second full movie at disk speed.
+	// pace limits a stream copy or HDR transcode to readRate x realtime
+	// after an initial burst (FFmpeg supports it; build decides): unpaced,
+	// a copy writes a second full movie at disk speed.
 	pace bool
 	// deint is the software deinterlacer of interlaced transcodes, "" for
 	// progressive sources; GPU paths use their own variant.
@@ -643,7 +647,7 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 	if a.seek > 0 {
 		args = append(args, "-ss", strconv.Itoa(a.seek))
 	}
-	if a.pace && !transcode {
+	if a.pace && (!transcode || a.d.HDR != "") {
 		args = append(args, "-readrate", hlsCopyReadRate, "-readrate_initial_burst", hlsCopyReadBurst)
 	}
 	if copyTS {
