@@ -93,9 +93,13 @@ func ParseCredentials(s string) (Credentials, error) {
 	return Credentials{ReceiverKey: raw[0], Seed: raw[1], ReceiverID: raw[2], ClientID: raw[3]}, nil
 }
 
+// pairHeaders names the sender in X-Apple-Client-Name, as owntone and pair_ap
+// do (shairport-sync reads it from AirPlay 2 POSTs): /pair-pin-start raises
+// macOS's accept prompt before SETUP sends a name.
 func pairHeaders(hkp string) []header {
 	return []header{
 		{"User-Agent", "AirPlay/320.20"},
+		{"X-Apple-Client-Name", DefaultPairingName},
 		{"Connection", "keep-alive"},
 		{"X-Apple-HKP", hkp},
 		{"Content-Type", contentOctet},

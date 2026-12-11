@@ -181,6 +181,10 @@ func TestPairTransient(t *testing.T) {
 					t.Errorf("%s X-Apple-HKP = %q, want 4", m.first[1], hkp)
 				}
 				if m.first[1] == "/pair-pin-start" {
+					// macOS's accept prompt shows this name.
+					if name := m.headers.Get("X-Apple-Client-Name"); name != DefaultPairingName {
+						t.Errorf("/pair-pin-start X-Apple-Client-Name = %q, want %q", name, DefaultPairingName)
+					}
 					return pairReply{code: 200, delay: tc.promptDelay}
 				}
 				tlv := pairBodyTLV(t, m)
