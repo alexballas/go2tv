@@ -16,10 +16,12 @@ import (
 	"go2tv.app/go2tv/v2/internal/airplaycli"
 )
 
-// fakeAirPlay is a receiver session that answers volume reads with level.
+// fakeAirPlay is a receiver session of model that answers volume reads
+// with db.
 type fakeAirPlay struct {
 	mu       sync.Mutex
-	level    float64
+	model    string
+	db       float64
 	levelErr error
 	set      []float64
 	pauses   int
@@ -61,7 +63,7 @@ func (f *fakeAirPlay) SetVolume(_ context.Context, pct float64) error {
 	return nil
 }
 func (f *fakeAirPlay) ReadVolumeDB(context.Context) (float64, error) {
-	return airplay.VolumeDB(f.level), f.levelErr
+	return f.db, f.levelErr
 }
 func (f *fakeAirPlay) SelectSubtitle(context.Context, int) error {
 	return nil
@@ -70,7 +72,7 @@ func (f *fakeAirPlay) PlaybackInfo(context.Context) (airplay.Status, error) {
 	return airplay.Status{}, nil
 }
 func (f *fakeAirPlay) Status() airplay.Status     { return airplay.Status{} }
-func (f *fakeAirPlay) Info() airplay.ReceiverInfo { return airplay.ReceiverInfo{} }
+func (f *fakeAirPlay) Info() airplay.ReceiverInfo { return airplay.ReceiverInfo{Model: f.model} }
 func (f *fakeAirPlay) Done() <-chan struct{}      { return f.done }
 func (f *fakeAirPlay) Err() error                 { return nil }
 func (f *fakeAirPlay) Close() error               { return nil }
@@ -99,18 +101,22 @@ func newFakeAirPlayScreen(t *testing.T, rcv *fakeAirPlay) *AirPlayScreen {
 func TestAirPlayVolumeStepsFromReceiverLevel(t *testing.T) {
 	tt := []struct {
 		name     string
-		level    float64
+		model    string
+		db       float64
 		levelErr error
 		delta    int
 		want     float64
 	}{
-		{name: "quiet receiver steps down", level: 13, delta: -airplayVolumeStep, want: 8},
-		{name: "quiet receiver steps up", level: 13, delta: airplayVolumeStep, want: 18},
+		{name: "quiet receiver steps down", db: airplay.VolumeDB(13), delta: -airplayVolumeStep, want: 8},
+		{name: "quiet receiver steps up", db: airplay.VolumeDB(13), delta: airplayVolumeStep, want: 18},
 		{name: "unreadable level steps from default", levelErr: errors.New("no volume"), delta: -airplayVolumeStep, want: airplayDefaultVolume - airplayVolumeStep},
+		// macOS reports a mute as -30: steps leave mute from the unmute level.
+		{name: "muted Apple receiver steps down", model: "iMac19,1", db: -30, delta: -airplayVolumeStep, want: airplayDefaultVolume - airplayVolumeStep},
+		{name: "lowest level on other receiver steps up", model: "ShairportSync", db: -30, delta: airplayVolumeStep, want: airplayVolumeStep},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			rcv := &fakeAirPlay{level: tc.level, levelErr: tc.levelErr}
+			rcv := &fakeAirPlay{model: tc.model, db: tc.db, levelErr: tc.levelErr}
 			p := newFakeAirPlayScreen(t, rcv)
 			p.changeVolume(tc.delta)
 			rcv.mu.Lock()

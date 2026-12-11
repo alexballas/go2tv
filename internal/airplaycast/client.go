@@ -5,6 +5,7 @@
 package airplaycast
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -605,6 +606,7 @@ func (c *Client) readReceiverVolume(sess Session) {
 	}
 	c.bg.Go(func() {
 		db, err := sess.ReadVolumeDB(c.closeCtx)
+		model := c.model(sess)
 		c.stateMu.Lock()
 		defer c.stateMu.Unlock()
 		switch {
@@ -620,7 +622,7 @@ func (c *Client) readReceiverVolume(sess Session) {
 				c.readNo = true
 			}
 		default:
-			c.noteReceiverVolume(db)
+			c.noteReceiverVolume(db, model)
 		}
 	})
 }
@@ -630,15 +632,20 @@ func timedOut(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)
 }
 
-// noteReceiverVolume records a level read from the receiver; a level set
-// through this client meanwhile wins. Receivers have no mute flag: a level
-// below their range (airplay.MutedDB) is muted, keeping the remembered level
+// model is the receiver model: /info's, else discovery's.
+func (c *Client) model(sess Session) string {
+	return cmp.Or(sess.Info().Model, c.cfg.Model)
+}
+
+// noteReceiverVolume records a level read from a receiver of the given
+// model; a level set through this client meanwhile wins. Receivers have no
+// mute flag: airplay.MutedDB tells a mute, which keeps the remembered level
 // (else defaultUnmuteLevel) for unmute. The caller holds stateMu.
-func (c *Client) noteReceiverVolume(db float64) {
+func (c *Client) noteReceiverVolume(db float64, model string) {
 	if c.volumeSet {
 		return
 	}
-	if !airplay.MutedDB(db) {
+	if !airplay.MutedDB(db, model) {
 		c.volume, c.volumeKnown, c.muted = int(airplay.VolumePercent(db)+0.5), true, false
 		return
 	}
@@ -798,8 +805,9 @@ func (c *Client) Volume(ctx context.Context) (int, error) {
 		if err != nil {
 			return err
 		}
+		model := c.model(sess)
 		c.stateMu.Lock()
-		c.noteReceiverVolume(db)
+		c.noteReceiverVolume(db, model)
 		level = c.volume
 		c.stateMu.Unlock()
 		return nil

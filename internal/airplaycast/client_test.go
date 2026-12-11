@@ -32,6 +32,7 @@ type fakeSession struct {
 	volErr    error
 	recvDB    float64 // receiver level ReadVolumeDB answers when recvKnown
 	recvKnown bool
+	model     string // Info().Model
 	// readErr fails ReadVolumeDB, then ends the session when readEnds.
 	readErr   error
 	readEnds  bool
@@ -168,7 +169,7 @@ func (f *fakeSession) setStatus(st airplay.Status) {
 	f.st = st
 }
 
-func (f *fakeSession) Info() airplay.ReceiverInfo { return airplay.ReceiverInfo{} }
+func (f *fakeSession) Info() airplay.ReceiverInfo { return airplay.ReceiverInfo{Model: f.model} }
 func (f *fakeSession) Done() <-chan struct{}      { return f.done }
 func (f *fakeSession) Err() error                 { return nil }
 
@@ -912,26 +913,37 @@ func TestVolume(t *testing.T) {
 func TestLoadReadsReceiverVolume(t *testing.T) {
 	ctx := context.Background()
 	tt := []struct {
-		name       string
-		receiverDB float64
-		wantMuted  bool
-		wantVolume int
+		name string
+		// cfgModel is discovery's model, infoModel the session's /info.
+		cfgModel, infoModel string
+		receiverDB          float64
+		wantMuted           bool
+		wantVolume          int
 		// wantUnmute is the level unmute sends.
 		wantUnmute int
 	}{
 		// An earlier session's mute (-144 dB) outlives it.
 		{name: "left muted", receiverDB: airplay.VolumeDB(0), wantMuted: true, wantVolume: defaultUnmuteLevel, wantUnmute: defaultUnmuteLevel},
-		{name: "lowest audible level is not muted", receiverDB: -30, wantVolume: 0, wantUnmute: defaultUnmuteLevel},
+		{name: "unknown model at floor is not muted", receiverDB: -30, wantVolume: 0, wantUnmute: defaultUnmuteLevel},
+		{name: "info model wins over discovery", cfgModel: "iMac19,1", infoModel: "ShairportSync", receiverDB: -30, wantVolume: 0, wantUnmute: defaultUnmuteLevel},
+		// macOS answers -30 after a -144 mute.
+		{name: "Apple receiver at floor is muted", cfgModel: "iMac19,1", receiverDB: -30, wantMuted: true, wantVolume: defaultUnmuteLevel, wantUnmute: defaultUnmuteLevel},
+		{name: "Apple receiver by info at floor is muted", infoModel: "AppleTV11,1", receiverDB: -30, wantMuted: true, wantVolume: defaultUnmuteLevel, wantUnmute: defaultUnmuteLevel},
+		{name: "Apple receiver audible", cfgModel: "iMac19,1", receiverDB: airplay.VolumeDB(1), wantVolume: 1, wantUnmute: 1},
 		{name: "audible", receiverDB: airplay.VolumeDB(70), wantVolume: 70, wantUnmute: 70},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &fakeDialer{next: func(int) (*fakeSession, error) {
 				s := newFakeSession()
-				s.recvDB, s.recvKnown = tc.receiverDB, true
+				s.recvDB, s.recvKnown, s.model = tc.receiverDB, true, tc.infoModel
 				return s, nil
 			}}
-			c := loadedClient(t, d)
+			c := New(Config{Addr: "http://" + testAddr, PairingID: "PSI", Model: tc.cfgModel, Mode: airplay.PairingTransient, Dial: d.dial, Probe: noProbe(t)})
+			t.Cleanup(func() { _ = c.ForceClose() })
+			if err := c.Load(ctx, LoadRequest{URL: "http://h/a.mp4", SubtitleTrack: -1}); err != nil {
+				t.Fatalf("Load: %v", err)
+			}
 			c.bg.Wait()
 			st, err := c.GetStatus(ctx)
 			if err != nil || !st.VolumeKnown || st.Muted != tc.wantMuted || st.Volume != tc.wantVolume {
