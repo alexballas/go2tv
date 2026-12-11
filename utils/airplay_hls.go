@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -577,7 +578,10 @@ func airPlayHLSReady(j *HLSJob, dir string, vtt []byte, sourceDuration, origin f
 		}
 		shifted := shiftWebVTT(vtt, int64(math.Round(origin*1000)))
 		duration := max(sourceDuration-origin, lastCueEnd(shifted))
-		if err := writeFileAtomic(filepath.Join(dir, hlsSubsVTT), withTimestampMap(splitWebVTTCues(shifted, cueSplitMillis), mpegts)); err != nil {
+		// Cuts stop at the media end, or a bound when its length is unknown.
+		limit := cmp.Or(max(sourceDuration-origin, 0), cueSplitUnknownEnd)
+		split := splitWebVTTCues(shifted, cueSplitMillis, int64(math.Round(limit*1000)))
+		if err := writeFileAtomic(filepath.Join(dir, hlsSubsVTT), withTimestampMap(split, mpegts)); err != nil {
 			return false, fmt.Errorf("airPlayHLSReady: %w", err)
 		}
 		if err := writeFileAtomic(filepath.Join(dir, hlsSubsPlaylist), subtitlePlaylist(duration)); err != nil {
