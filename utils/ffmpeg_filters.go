@@ -105,13 +105,24 @@ func ffmpegFilterSet(ffmpegPath string) (map[string]struct{}, error) {
 // line option name (without the dash). Unlike filters, probe failures
 // report false: FFmpeg exits on unknown options.
 func ffmpegOptionAvailable(ffmpegPath, name string) bool {
-	key := ffmpegPath + "|" + name
+	return ffmpegHelpOptionAvailable(ffmpegPath, "long", name)
+}
+
+// ffmpegMuxerOptionAvailable reports whether the FFmpeg muxer has the
+// private option name (without the dash).
+func ffmpegMuxerOptionAvailable(ffmpegPath, muxer, name string) bool {
+	return ffmpegHelpOptionAvailable(ffmpegPath, "muxer="+muxer, name)
+}
+
+// ffmpegHelpOptionAvailable looks for option name in ffmpeg -h topic.
+func ffmpegHelpOptionAvailable(ffmpegPath, topic, name string) bool {
+	key := ffmpegPath + "|" + topic + "|" + name
 	if cached, ok := ffmpegOptionCache.Load(key); ok {
 		return cached.(bool)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), transcodeEncoderProbeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, ffmpegPath, "-hide_banner", "-h", "long")
+	cmd := exec.CommandContext(ctx, ffmpegPath, "-hide_banner", "-h", topic)
 	setSysProcAttr(cmd)
 	out, err := cmd.Output()
 	if err != nil || ctx.Err() != nil {
