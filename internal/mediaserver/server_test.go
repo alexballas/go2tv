@@ -338,7 +338,11 @@ func TestAirPlayMediaRouteServesTrueTypeWithoutDLNAHeaders(t *testing.T) {
 
 func TestAddDirectoryServesAirPlayHLS(t *testing.T) {
 	server := New(Config{ListenAddr: "127.0.0.1:0"})
-	dir := t.TempDir()
+	// A distinctive name: TempDir's "001" can occur in the route's hashes.
+	dir := filepath.Join(t.TempDir(), "private-media-dir")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := server.AddDirectory(context.Background(), dir); !errors.Is(err, ErrNotStarted) {
 		t.Fatalf("AddDirectory before Listen = %v, want ErrNotStarted", err)
 	}
