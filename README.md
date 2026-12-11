@@ -307,7 +307,8 @@ Known AirPlay limitations:
 - AirPlay has no mute flag: mute sets the receiver's lowest level, which stays
   after Go2TV stops. Go2TV reads the receiver's level once a cast plays, so a
   receiver left muted shows as muted; unmute restores the last level (50% if
-  unknown). Receivers that ignore volume get their volume buttons disabled.
+  unknown). Apple receivers report mute as their lowest level, so that level
+  shows as muted on them. Receivers that ignore volume get their volume buttons disabled.
 - No title or artwork is shown on the receiver (radio song titles still show in Go2TV).
 - Subtitles inside MP4 files (mov_text) are never shown; Go2TV needs FFmpeg to send
   subtitles as a WebVTT track.

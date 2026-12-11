@@ -984,9 +984,16 @@ func (s *Session) SetVolume(ctx context.Context, pct float64) error {
 	return nil
 }
 
-// MutedDB reports a level below the receiver range: muted (VolumeDB(0)),
-// not merely the lowest audible level.
-func MutedDB(db float64) bool { return db < minVolumeDB }
+// MutedDB reports a muted level read from a receiver of the given model
+// (TXT or /info). Most report a mute (VolumeDB(0)) below their range, so the
+// floor is merely the lowest audible level. Apple receivers report a mute as
+// the floor itself (macOS answers -30 after -144), so there it is muted.
+func MutedDB(db float64, model string) bool {
+	if appleModel(model) {
+		return db <= minVolumeDB
+	}
+	return db < minVolumeDB
+}
 
 // Volume reads the receiver volume, 0..100.
 func (s *Session) Volume(ctx context.Context) (float64, error) {
