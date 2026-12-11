@@ -253,3 +253,36 @@ exit /b 1
 	}
 	return path
 }
+
+// Errors carry whole FFmpeg lines on one line: the tail used to cut the
+// first word ("Invalid") and keep raw newlines.
+func TestTailFFmpegStderr(t *testing.T) {
+	invalid := "[in#0 @ 0x61334c532ec0] Error opening input: Invalid data found when processing input\n" +
+		"Error opening input file fd:.\n" +
+		"Error opening input files: Invalid data found when processing input\n"
+	tt := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "empty", input: " \n", want: "no ffmpeg stderr output"},
+		{
+			name:  "drops lines that do not fit whole",
+			input: strings.Repeat("x", 200) + "\n" + invalid,
+			want: "[in#0 @ 0x61334c532ec0] Error opening input: Invalid data found when processing input; " +
+				"Error opening input file fd:.; Error opening input files: Invalid data found when processing input",
+		},
+		{
+			name:  "long last line keeps its end from a word",
+			input: "frame=1 " + strings.Repeat("word ", 60) + "fatal end\n",
+			want:  "…" + strings.Repeat("word ", 46) + "fatal end",
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tailFFmpegStderr(tc.input); got != tc.want {
+				t.Fatalf("tailFFmpegStderr() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

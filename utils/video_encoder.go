@@ -579,12 +579,30 @@ func joinVideoFilters(parts ...string) string {
 // ffmpegStderrTail bounds how much FFmpeg stderr an error message carries.
 const ffmpegStderrTail = 240
 
+// tailFFmpegStderr is the last whole lines of FFmpeg stderr that fit
+// ffmpegStderrTail, joined on one line. A longer last line keeps its end
+// from a word start.
 func tailFFmpegStderr(input string) string {
-	if input == "" {
+	var lines []string
+	for line := range strings.Lines(input) {
+		if line = strings.Join(strings.Fields(line), " "); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
 		return "no ffmpeg stderr output"
 	}
-	if len(input) <= ffmpegStderrTail {
-		return input
+	const sep = "; "
+	tail := lines[len(lines)-1]
+	if len(tail) > ffmpegStderrTail {
+		tail = tail[len(tail)-ffmpegStderrTail:]
+		if i := strings.IndexByte(tail, ' '); i >= 0 {
+			tail = tail[i+1:]
+		}
+		return "…" + tail
 	}
-	return input[len(input)-ffmpegStderrTail:]
+	for i := len(lines) - 2; i >= 0 && len(lines[i])+len(sep)+len(tail) <= ffmpegStderrTail; i-- {
+		tail = lines[i] + sep + tail
+	}
+	return tail
 }
