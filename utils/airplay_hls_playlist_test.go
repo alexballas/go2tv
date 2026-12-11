@@ -213,8 +213,45 @@ func TestShiftWebVTT(t *testing.T) {
 	}
 }
 
+// macOS receivers drop a cue running at a seek target: every whole second a
+// cue spans must start a piece of it.
+func TestSplitWebVTTCues(t *testing.T) {
+	tt := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "long cue restarts every second",
+			in:   "WEBVTT\n\n00:00:01.500 --> 00:00:03.200 line:90%\nLong\nline\n",
+			want: "WEBVTT\n\n00:00:01.500 --> 00:00:02.000 line:90%\nLong\nline\n\n" +
+				"00:00:02.000 --> 00:00:03.000 line:90%\nLong\nline\n\n" +
+				"00:00:03.000 --> 00:00:03.200 line:90%\nLong\nline\n",
+		},
+		{
+			name: "overlapping cues ordered by start with unique ids",
+			in:   "WEBVTT\n\na\n00:00:00.000 --> 00:00:02.000\nA\n\nb\n00:00:00.500 --> 00:00:01.500\nB\n",
+			want: "WEBVTT\n\na\n00:00:00.000 --> 00:00:01.000\nA\n\nb\n00:00:00.500 --> 00:00:01.000\nB\n\n" +
+				"a-2\n00:00:01.000 --> 00:00:02.000\nA\n\nb-2\n00:00:01.000 --> 00:00:01.500\nB\n",
+		},
+		{
+			name: "metadata kept and short cue untouched",
+			in:   "WEBVTT\n\nSTYLE\n::cue { color: yellow }\n\n00:00:04.000 --> 00:00:04.500\nShort\n",
+			want: "WEBVTT\n\nSTYLE\n::cue { color: yellow }\n\n00:00:04.000 --> 00:00:04.500\nShort\n",
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := string(splitWebVTTCues([]byte(tc.in), 1000)); got != tc.want {
+				t.Fatalf("splitWebVTTCues =\n%q\nwant\n%q", got, tc.want)
+			}
+		})
+	}
+}
+
 // The master gates Ready: it appears only with a listed segment, and the
-// WebVTT rendition maps the output start (origin) to the first decode time.
+// WebVTT rendition maps the output start (origin) to the first decode time,
+// cues split on whole seconds.
 func TestAirPlayHLSReadyWritesMasterAndSubtitles(t *testing.T) {
 	initData := readInitFixture(t, "h264_aac.mp4")
 	info, err := parseInit(initData)
@@ -269,7 +306,7 @@ func TestAirPlayHLSReadyWritesMasterAndSubtitles(t *testing.T) {
 			t.Fatalf("master lacks %s:\n%s", want, master)
 		}
 	}
-	wantVTT := "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:45000,LOCAL:00:00:00.000\n\n00:00:04.000 --> 00:00:06.000\nAfter\n"
+	wantVTT := "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:45000,LOCAL:00:00:00.000\n\n00:00:04.000 --> 00:00:05.000\nAfter\n\n00:00:05.000 --> 00:00:06.000\nAfter\n"
 	if got := read(hlsSubsVTT); got != wantVTT {
 		t.Fatalf("subs.vtt =\n%q\nwant\n%q", got, wantVTT)
 	}

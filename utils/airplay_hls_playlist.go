@@ -2,11 +2,13 @@ package utils
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -581,6 +583,55 @@ func shiftWebVTT(vtt []byte, offset int64) []byte {
 		out += "\n"
 	}
 	return []byte(out)
+}
+
+// cueSplitMillis is the grid splitWebVTTCues cuts cues on. macOS receivers
+// show no cue already running at a seek target, only cues starting at or
+// after it (verified live); go2tv seeks to whole seconds.
+const cueSplitMillis = 1000
+
+// splitWebVTTCues cuts every cue at multiples of step milliseconds, so a
+// seek to one lands on a cue start. Header and metadata blocks come first,
+// then the pieces ordered by start; piece identifiers stay unique.
+func splitWebVTTCues(vtt []byte, step int64) []byte {
+	type piece struct {
+		start int64
+		block string
+	}
+	var head []string
+	var cues []piece
+	for _, block := range splitWebVTTBlocks(strings.ReplaceAll(string(vtt), "\r\n", "\n")) {
+		match := webVTTCueTiming.FindStringSubmatchIndex(block)
+		if match == nil || isWebVTTMetadataFirstLine(block) {
+			head = append(head, block)
+			continue
+		}
+		id, settings, payload := strings.TrimSuffix(block[:match[0]], "\n"), block[match[6]:match[7]], block[match[1]:]
+		start, end := webVTTMilliseconds(block[match[2]:match[3]]), webVTTMilliseconds(block[match[4]:match[5]])
+		if start >= end {
+			cues = append(cues, piece{start, block})
+			continue
+		}
+		for n := 1; start < end; n++ {
+			cut := min((start/step+1)*step, end)
+			var b strings.Builder
+			switch {
+			case id != "" && n > 1:
+				b.WriteString(id + "-" + strconv.Itoa(n) + "\n")
+			case id != "":
+				b.WriteString(id + "\n")
+			}
+			b.WriteString(webVTTTimestamp(start) + " --> " + webVTTTimestamp(cut) + settings + payload)
+			cues = append(cues, piece{start, b.String()})
+			start = cut
+		}
+	}
+	slices.SortStableFunc(cues, func(a, b piece) int { return cmp.Compare(a.start, b.start) })
+	out := head
+	for _, c := range cues {
+		out = append(out, c.block)
+	}
+	return []byte(strings.Join(out, "\n\n") + "\n")
 }
 
 // lastCueEnd is the end of the latest WebVTT cue in seconds.
