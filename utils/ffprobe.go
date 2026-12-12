@@ -495,7 +495,15 @@ type ffprobeStreams struct {
 			DVProfile    int    `json:"dv_profile"`
 		} `json:"side_data_list"`
 	} `json:"streams"`
+	// Frames are the first decoded frames (probeFrames packets).
+	Frames []struct {
+		StreamIndex   int    `json:"stream_index"`
+		ColorTransfer string `json:"color_transfer"`
+	} `json:"frames"`
 }
+
+// probeFrames is the packets ffprobe decodes for frame color_transfer.
+const probeFrames = "%+#5"
 
 // GetMediaStreamsContext probes every stream of a local path, progressive
 // (torrent) source or http(s) URL.
@@ -603,6 +611,10 @@ func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Read
 		"-loglevel", "error",
 		"-show_streams",
 		"-show_format",
+		// FFmpeg 8.1 keeps a container's partial colour tags over the
+		// codec's (Matroska bt2020nc without a transfer): read the frame's.
+		"-show_entries", "frame=stream_index,color_transfer",
+		"-read_intervals", probeFrames,
 		"-of", "json",
 		in,
 	)
@@ -658,6 +670,11 @@ func parseMediaStreams(output []byte) (*MediaStreams, error) {
 			}
 			if v.FPS == 0 {
 				v.FPS = frameRate(s.RFrameRate)
+			}
+			for _, f := range info.Frames {
+				if v.ColorTransfer == "" && f.StreamIndex == s.Index {
+					v.ColorTransfer = f.ColorTransfer
+				}
 			}
 			for _, sd := range s.SideDataList {
 				if sd.SideDataType == "DOVI configuration record" {
