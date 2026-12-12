@@ -149,13 +149,7 @@ func TestIsChromecastCompatibleProbeFixtures(t *testing.T) {
 }
 
 func TestGetMediaStreamsWithFFprobe(t *testing.T) {
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Skip("ffmpeg not installed")
-	}
-	if _, err := exec.LookPath("ffprobe"); err != nil {
-		t.Skip("ffprobe not installed")
-	}
+	ffmpeg := requireFFmpegTools(t)
 	dir := t.TempDir()
 	cover := filepath.Join(dir, "cover.png")
 	media := filepath.Join(dir, "song.mp3")
@@ -213,13 +207,7 @@ func TestGetMediaStreamsWithFFprobe(t *testing.T) {
 // URLs (torrent readers) and I/O failures such as permissions stay unjudged:
 // they may play.
 func TestGetMediaStreamsUnreadable(t *testing.T) {
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Skip("ffmpeg not installed")
-	}
-	if _, err := exec.LookPath("ffprobe"); err != nil {
-		t.Skip("ffprobe not installed")
-	}
+	ffmpeg := requireFFmpegTools(t)
 	dir := t.TempDir()
 	garbage := make([]byte, 64<<10)
 	media := filepath.Join(dir, "garbage.mp4")
