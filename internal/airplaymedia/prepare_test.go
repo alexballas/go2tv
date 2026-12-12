@@ -284,6 +284,19 @@ func TestPrepare(t *testing.T) {
 			},
 		},
 		{
+			// FFmpeg seeked to the end writes nothing playable: the receiver
+			// plays the last seconds instead (keyframe 113.6, target 115).
+			name:     "seek at the end remuxes the last seconds",
+			req:      Request{Media: "/m/movie.mkv", EmbeddedSubtitle: -1, SeekSeconds: 120},
+			env:      fakeEnv{have: true, streams: mkv},
+			wantForm: FormHLS, wantPlay: airplay.MediaTypeFile, wantStart: time.Second, wantSubTrack: -1, wantSeekable: true,
+			check: func(t *testing.T, p *Prepared, e *fakeEnv) {
+				if e.hlsOpts.SeekSeconds != 115 || p.Offset != 113.6 {
+					t.Fatalf("seek %d offset %v; want 115, 113.6", e.hlsOpts.SeekSeconds, p.Offset)
+				}
+			},
+		},
+		{
 			name:     "external srt becomes a webvtt rendition",
 			req:      Request{Media: "/m/movie.mp4", SubtitlePath: "/m/movie.srt", EmbeddedSubtitle: -1},
 			env:      fakeEnv{have: true, streams: mp4},

@@ -24,6 +24,31 @@ func argsHave(args []string, seq ...string) bool {
 	return false
 }
 
+// A seek to or near the end must start early enough for playable output:
+// FFmpeg seeked to the end writes nothing a receiver can play.
+func TestAirPlayHLSSeek(t *testing.T) {
+	tt := []struct {
+		name     string
+		sec      int
+		duration float64
+		want     int
+	}{
+		{name: "mid media", sec: 300, duration: 600.02, want: 300},
+		{name: "at the end", sec: 600, duration: 600.02, want: 595},
+		{name: "a second before the end", sec: 599, duration: 600.02, want: 595},
+		{name: "past the end", sec: 700, duration: 600, want: 595},
+		{name: "unknown duration", sec: 600, want: 600},
+		{name: "media shorter than the tail", sec: 3, duration: 4, want: 0},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := AirPlayHLSSeek(tc.sec, tc.duration); got != tc.want {
+				t.Fatalf("AirPlayHLSSeek(%d, %v) = %d, want %d", tc.sec, tc.duration, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAirPlayHLSArgs(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "job%1")
 	software := transcodeSoftwareEncoderPlan(videoEncoderProfileAirPlay)
