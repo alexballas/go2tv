@@ -8,8 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/alexballas/refyne/v2"
-
+	fyne "github.com/alexballas/refyne/v2"
 	"go2tv.app/go2tv/v2/devices"
 	"go2tv.app/go2tv/v2/utils"
 )
@@ -64,11 +63,7 @@ func (s *FyneScreen) checkChromecastCompatibility() {
 			!slices.Contains(s.videoFormats, strings.ToLower(filepath.Ext(path))) {
 			return
 		}
-		parent := s.torrent.ctx
-		if parent == nil {
-			parent = context.Background()
-		}
-		ctx, cancel, done, ok := s.workers.begin(parent)
+		ctx, cancel, done, ok := s.workers.begin(s.torrent.ctx)
 		if !ok {
 			return
 		}

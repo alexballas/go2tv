@@ -108,7 +108,7 @@ func (in airplayPlayInput) image() bool {
 }
 
 // airplayBaseRequest maps in onto a Prepare request; the platform hook
-// airplayMediaRequest adds WorkDir and torrent captions.
+// airplayMediaRequest adds the mobile WorkDir.
 func airplayBaseRequest(screen *FyneScreen, in airplayPlayInput) airplaymedia.Request {
 	req := airplaymedia.Request{
 		Media:            in.mediaName(),
@@ -746,22 +746,6 @@ func airplaySetMuted(screen *FyneScreen, muted bool) error {
 		return fmt.Errorf("airplaySetMuted: %w", err)
 	}
 	return nil
-}
-
-// airplayTeardown stops the AirPlay cast: client, media and server. It
-// returns false when there is none. Without wait the network part runs in
-// the background.
-func airplayTeardown(screen *FyneScreen, wait bool) bool {
-	teardown := airplayTeardownFunc(screen)
-	if teardown == nil {
-		return false
-	}
-	if wait {
-		teardown()
-	} else {
-		go teardown()
-	}
-	return true
 }
 
 // airplayTeardownFunc detaches the AirPlay cast and resets the progress UI;

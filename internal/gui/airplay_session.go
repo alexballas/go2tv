@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 
 	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/lang"
@@ -25,6 +26,23 @@ var (
 	// password when password is set; runAirPlayPairing outside tests.
 	airplayPairing = runAirPlayPairing
 )
+
+// airplaySession is FyneScreen's AirPlay state; airplayMu guards these
+// fields. Lock order: airplayMu before mu. Actions are fenced by
+// chromecastActionID, the cast-action generation for both Chromecast and
+// AirPlay.
+type airplaySession struct {
+	airplayMu                sync.Mutex
+	airplayClient            *airplaycast.Client
+	airplayMedia             *airplaymedia.Prepared
+	airplayItemImage         bool
+	airplayVolumeUnsupported bool
+	airplayStore             airplaycreds.Store
+	airplayStatus            string // connect/approval hint for the status label
+	airplayStatusAction      uint64
+	// airplayState is the rest of the AirPlay state, under its own mu.
+	airplayState airplayRuntime
+}
 
 // airplayCredentialStore returns the pairing store, opened on first use. It
 // may be nil (no app); the facade then treats every receiver as unpaired.
@@ -64,14 +82,7 @@ func (p *FyneScreen) activeAirPlayClient() *airplaycast.Client {
 	default:
 		return nil
 	}
-	active := p.getActiveDevice()
-	p.airplayMu.Lock()
-	client := p.airplayClient
-	p.airplayMu.Unlock()
-	if client == nil || !client.IsConnected() || !airplayClientOwnsDevice(client, active) {
-		return nil
-	}
-	return client
+	return p.reusableAirPlayClientForDevice(p.getActiveDevice())
 }
 
 // airplayClientForStop takes the client for teardown; later calls get nil.

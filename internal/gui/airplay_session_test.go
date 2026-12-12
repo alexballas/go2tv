@@ -113,7 +113,8 @@ func TestConnectAirPlayForAction(t *testing.T) {
 					t.Fatalf("Save: %v", err)
 				}
 			}
-			screen := &FyneScreen{airplayStore: store}
+			screen := &FyneScreen{}
+			screen.airplayStore = store
 			actionID := screen.nextChromecastActionID()
 
 			var dials, pairs atomic.Int32
