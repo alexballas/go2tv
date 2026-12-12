@@ -1065,7 +1065,7 @@ func volumeAction(screen *FyneScreen, up bool) {
 				return
 			}
 			if _, err := airplayAdjustVolume(screen, airplayVolumeDelta(up)); err != nil {
-				showAirPlayVolumeError(screen, err, lang.L("could not send volume action"))
+				airplayControlFailed(screen, err, "could not send volume action")
 			}
 		}()
 		return
@@ -1278,7 +1278,7 @@ func airplayMuteAction(screen *FyneScreen, muted bool) {
 		return
 	}
 	if err := airplaySetMuted(screen, muted); err != nil {
-		showAirPlayVolumeError(screen, err, lang.L("could not send mute action"))
+		airplayControlFailed(screen, err, "could not send mute action")
 		return
 	}
 	if muted {
@@ -1289,17 +1289,11 @@ func airplayMuteAction(screen *FyneScreen, muted bool) {
 }
 
 // airplayControlFailed reports a failed AirPlay volume call; fallback is the
-// lang key of other failures.
+// lang key shown for a command sent without a cast. An unsupported receiver
+// also loses its volume controls (airplayNoteVolumeErr).
 func airplayControlFailed(screen *FyneScreen, err error, fallback string) {
-	showAirPlayVolumeError(screen, err, lang.L(fallback))
-}
-
-// showAirPlayVolumeError reports a failed volume command; fallback covers a
-// command sent without a cast. An unsupported receiver also loses its
-// volume controls (airplayNoteVolumeErr).
-func showAirPlayVolumeError(screen *FyneScreen, err error, fallback string) {
 	if errors.Is(err, errAirPlayNoSession) {
-		err = errors.New(fallback)
+		err = errors.New(lang.L(fallback))
 	}
 	check(screen.Current, airplayUserError(err))
 }
