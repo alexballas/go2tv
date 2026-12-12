@@ -1,0 +1,195 @@
+package utils
+
+import (
+	"context"
+	"fmt"
+	"mime"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	// liveAudioBandwidth is the master BANDWIDTH fallback: 160k AAC plus
+	// MPEG-TS overhead.
+	liveAudioBandwidth = 200000
+	// liveAudioMinSegments gives the receiver a buffer before it starts.
+	liveAudioMinSegments = 2
+)
+
+// TranscodeAudioFile encodes one audio track (one-based, 0 = first) of a
+// finite file to a seekable AAC .m4a at outPath. input is a file path,
+// torrent logical path, http(s) URL or reader; the caller keeps ownership of
+// a reader. outPath appears only once complete.
+func TranscodeAudioFile(ctx context.Context, ffmpegPath string, input any, audioTrack int, outPath string) error {
+	if ffmpegPath == "" || outPath == "" {
+		return fmt.Errorf("TranscodeAudioFile: %w", ErrInvalidInput)
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("TranscodeAudioFile: %w", err)
+	}
+	input, in, err := airPlayFFmpegInput(ffmpegPath, input)
+	if err != nil {
+		return fmt.Errorf("TranscodeAudioFile: %w", err)
+	}
+	err = writeAtomic(outPath, func(tmp string) error {
+		var ff exec.Cmd
+		return runFFmpegToDir(ctx, &ff, input, in, audioFileArgs(ffmpegPath, in, audioTrack, tmp))
+	})
+	if err != nil {
+		return fmt.Errorf("TranscodeAudioFile: %w", err)
+	}
+	return nil
+}
+
+// audioFileArgs maps exactly the chosen track: FFmpeg's default picks the
+// highest-channel stream, and cover art must not become a video track.
+func audioFileArgs(ffmpegPath, in string, track int, out string) []string {
+	return []string{
+		ffmpegPath, "-hide_banner", "-nostats", "-loglevel", "error",
+		"-i", in,
+		"-map", requiredAudioStreamMap(track),
+		"-vn", "-sn", "-dn",
+		"-c:a", "aac", "-profile:a", "aac_low", "-b:a", "256k", "-ar", "48000", "-ac", "2",
+		"-movflags", "+faststart",
+		"-f", "mp4", "-y", out,
+	}
+}
+
+// AirPlayLiveAudioNeedsHLS reports whether an endless station with this
+// Content-Type needs StartAirPlayLiveAudioHLS. MP3/AAC (and unknown types,
+// best effort) play directly as mediaType "file"; Ogg, Opus, FLAC and WMA
+// streams do not. HLS stations are passed through, so they report false.
+func AirPlayLiveAudioNeedsHLS(mediaType string) bool {
+	parsed, _, err := mime.ParseMediaType(mediaType)
+	if err != nil {
+		parsed = strings.ToLower(strings.TrimSpace(mediaType))
+	}
+	switch parsed {
+	case "application/ogg", "audio/ogg", "audio/x-ogg", "audio/opus", "audio/vorbis",
+		"audio/webm", "audio/flac", "audio/x-flac", "audio/x-ms-wma":
+		return true
+	default:
+		return false
+	}
+}
+
+// StartAirPlayLiveAudioHLS relays an endless station (Icecast/Shoutcast or
+// HLS) as live AAC MPEG-TS HLS in dir, a sliding 6x4s window queued as
+// mediaType "streaming". It is meant for codecs AirPlay cannot play directly
+// (AirPlayLiveAudioNeedsHLS). ICY titles go to src.OnTitle on the sender.
+//
+// dir must be absent or empty; the job owns it. ctx bounds startup only:
+// production runs until the station ends or Close. Ready waits for two
+// segments.
+func StartAirPlayLiveAudioHLS(ctx context.Context, ffmpegPath string, src RemoteAudio, dir string) (*HLSJob, error) {
+	if ffmpegPath == "" || dir == "" || (!strings.HasPrefix(src.URL, "http://") && !strings.HasPrefix(src.URL, "https://")) {
+		return nil, fmt.Errorf("StartAirPlayLiveAudioHLS: %w", ErrInvalidInput)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("StartAirPlayLiveAudioHLS: %w", err)
+	}
+	if err := prepareHLSDir(dir); err != nil {
+		return nil, fmt.Errorf("StartAirPlayLiveAudioHLS: %w", err)
+	}
+
+	jobCtx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	stopStartup := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
+	closeProxy := func() {}
+	fail := func(err error) (*HLSJob, error) {
+		stopStartup()
+		cancel(err)
+		closeProxy()
+		_ = os.RemoveAll(dir)
+		return nil, fmt.Errorf("StartAirPlayLiveAudioHLS: %w", err)
+	}
+
+	// The proxy gives FFmpeg Go's TLS (Android) and strips ICY metadata.
+	proxy, in, err := newAudioStreamProxy(jobCtx, src.URL, src.OnTitle)
+	if err != nil {
+		return fail(err)
+	}
+	closeProxy = proxy.close
+	hls, err := proxy.inputIsHLS(jobCtx, in)
+	if err != nil {
+		if jobCtx.Err() != nil {
+			err = context.Cause(jobCtx)
+		}
+		return fail(err)
+	}
+	var demuxer []string
+	if hls {
+		demuxer, err = audioHLSDemuxerOptions(jobCtx, ffmpegPath)
+		if err != nil {
+			if jobCtx.Err() != nil {
+				err = context.Cause(jobCtx)
+			}
+			return fail(err)
+		}
+		demuxer = append(demuxer, "-f", "hls")
+	}
+	if jobCtx.Err() != nil {
+		return fail(context.Cause(jobCtx))
+	}
+	stopStartup()
+
+	args := liveAudioHLSArgs(ffmpegPath, in, demuxer, dir)
+	var ff exec.Cmd
+	run := func(ctx context.Context) error {
+		return runFFmpegToDir(ctx, &ff, in, in, args)
+	}
+	ready := func(*HLSJob) (bool, error) { return liveAudioHLSReady(dir) }
+	return startHLSJob(jobCtx, cancel, hlsJobSpec{dir: dir, run: run, ready: ready, playlist: hlsStreamName, cleanup: proxy.close}), nil
+}
+
+// liveAudioHLSArgs builds the FFmpeg command; demuxer holds HLS input
+// options (ending in -f hls) or nothing.
+func liveAudioHLSArgs(ffmpegPath, in string, demuxer []string, dir string) []string {
+	args := []string{ffmpegPath, "-hide_banner", "-nostats", "-loglevel", "error"}
+	args = append(args, demuxer...)
+	args = append(args,
+		"-protocol_whitelist", "http,tcp,crypto,data",
+		"-rw_timeout", "15000000",
+		"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+		"-i", in,
+		"-map", "0:a:0",
+		"-vn", "-sn", "-dn",
+		"-c:a", "aac", "-profile:a", "aac_low", "-b:a", "160k", "-ar", "48000", "-ac", "2",
+		"-f", "hls",
+		"-hls_time", "4",
+		"-hls_list_size", "6",
+		"-hls_flags", "delete_segments+program_date_time+temp_file",
+		"-hls_segment_type", "mpegts",
+		// The segment name is a template: escape % in the directory.
+		"-hls_segment_filename", filepath.Join(strings.ReplaceAll(dir, "%", "%%"), hlsSegmentPrefix+"%05d.ts"),
+		filepath.Join(dir, hlsStreamName),
+	)
+	return args
+}
+
+// liveAudioHLSReady writes master.m3u8 once two segments are listed (one if
+// the station already ended).
+func liveAudioHLSReady(dir string) (bool, error) {
+	playlist, err := readMediaPlaylist(filepath.Join(dir, hlsStreamName))
+	if err != nil || len(playlist.segments) == 0 {
+		// Read errors are transient while FFmpeg renames (Windows).
+		return false, nil
+	}
+	if len(playlist.segments) < liveAudioMinSegments && !playlist.endList {
+		return false, nil
+	}
+	first := playlist.segments[0]
+	if filepath.Base(first.uri) != first.uri {
+		return false, fmt.Errorf("liveAudioHLSReady: unexpected segment URI %q", first.uri)
+	}
+	bandwidth := liveAudioBandwidth
+	if info, err := os.Stat(filepath.Join(dir, first.uri)); err == nil {
+		bandwidth = segmentBandwidth(int(info.Size()), first.duration)
+	}
+	variant := hlsVariant{uri: hlsStreamName, codecs: "mp4a.40.2", bandwidth: bandwidth}
+	if err := writeMasterPlaylist(dir, variant, nil); err != nil {
+		return false, fmt.Errorf("liveAudioHLSReady: %w", err)
+	}
+	return true, nil
+}

@@ -26,6 +26,12 @@ func LightPalette(deviceType string) Palette {
 			Stroke: color.NRGBA{R: 0xe2, G: 0xe8, B: 0xfa, A: 0xff},
 			Text:   color.NRGBA{R: 0x46, G: 0x5d, B: 0x96, A: 0xff},
 		}
+	case devices.DeviceTypeAirPlay:
+		return Palette{
+			Fill:   color.NRGBA{R: 0xf7, G: 0xe3, B: 0xe6, A: 0xff},
+			Stroke: color.NRGBA{R: 0xf7, G: 0xe3, B: 0xe6, A: 0xff},
+			Text:   color.NRGBA{R: 0x8a, G: 0x46, B: 0x52, A: 0xff},
+		}
 	default:
 		return Palette{
 			Fill:   color.NRGBA{R: 0xea, G: 0xea, B: 0xea, A: 0xff},
@@ -48,6 +54,12 @@ func DarkPalette(deviceType string) Palette {
 			Fill:   color.NRGBA{R: 0x3a, G: 0x40, B: 0x52, A: 0xff},
 			Stroke: color.NRGBA{R: 0x3a, G: 0x40, B: 0x52, A: 0xff},
 			Text:   color.NRGBA{R: 0xc3, G: 0xcd, B: 0xe8, A: 0xff},
+		}
+	case devices.DeviceTypeAirPlay:
+		return Palette{
+			Fill:   color.NRGBA{R: 0x4a, G: 0x34, B: 0x39, A: 0xff},
+			Stroke: color.NRGBA{R: 0x4a, G: 0x34, B: 0x39, A: 0xff},
+			Text:   color.NRGBA{R: 0xe5, G: 0xbf, B: 0xc6, A: 0xff},
 		}
 	default:
 		return Palette{

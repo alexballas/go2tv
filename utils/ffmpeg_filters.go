@@ -11,7 +11,10 @@ import (
 // Bound output to 1080p without upscaling, with even dimensions for H.264.
 const softwareTranscodeScaleFilter = "scale='min(1920,iw)':'min(1080,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2"
 
-var ffmpegFilterCache sync.Map
+var (
+	ffmpegFilterCache sync.Map
+	ffmpegOptionCache sync.Map
+)
 
 // subtitleBurnFilter builds the ffmpeg "subtitles" filter used to burn
 // subtitles into the video. It returns "" when no subtitles are configured or
@@ -96,4 +99,47 @@ func ffmpegFilterSet(ffmpegPath string) (map[string]struct{}, error) {
 	}
 
 	return filters, nil
+}
+
+// ffmpegOptionAvailable reports whether the FFmpeg build knows the command
+// line option name (without the dash). Unlike filters, probe failures
+// report false: FFmpeg exits on unknown options.
+func ffmpegOptionAvailable(ffmpegPath, name string) bool {
+	return ffmpegHelpOptionAvailable(ffmpegPath, "long", name)
+}
+
+// ffmpegMuxerOptionAvailable reports whether the FFmpeg muxer has the
+// private option name (without the dash).
+func ffmpegMuxerOptionAvailable(ffmpegPath, muxer, name string) bool {
+	return ffmpegHelpOptionAvailable(ffmpegPath, "muxer="+muxer, name)
+}
+
+// ffmpegHelpOptionAvailable looks for option name in ffmpeg -h topic.
+func ffmpegHelpOptionAvailable(ffmpegPath, topic, name string) bool {
+	key := ffmpegPath + "|" + topic + "|" + name
+	if cached, ok := ffmpegOptionCache.Load(key); ok {
+		return cached.(bool)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), transcodeEncoderProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffmpegPath, "-hide_banner", "-h", topic)
+	setSysProcAttr(cmd)
+	out, err := cmd.Output()
+	if err != nil || ctx.Err() != nil {
+		return false
+	}
+	ok := ffmpegHelpHasOption(string(out), name)
+	ffmpegOptionCache.Store(key, ok)
+	return ok
+}
+
+// ffmpegHelpHasOption finds "-name" opening a line of ffmpeg -h output.
+func ffmpegHelpHasOption(help, name string) bool {
+	for line := range strings.SplitSeq(help, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 0 && fields[0] == "-"+name {
+			return true
+		}
+	}
+	return false
 }

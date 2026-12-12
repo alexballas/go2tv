@@ -184,18 +184,22 @@ func TestLoadAllDevicesReturnsCachedResults(t *testing.T) {
 		"192.168.1.30:8009": {Name: "Living Room"},
 	}
 	ccMu.Unlock()
+	isolateAirPlayCache(t)
+	// "AirPlay" sorts first as a string; the list order must still be
+	// Chromecast, DLNA, AirPlay.
+	announceAirPlay("Apple TV", net.IPv4(192, 168, 1, 40), 7000, iMacTXT)
 
 	devs, err := LoadAllDevices()
 	if err != nil {
 		t.Fatalf("LoadAllDevices() err = %v, want nil", err)
 	}
 
-	if len(devs) != 2 {
-		t.Fatalf("LoadAllDevices() len = %d, want 2", len(devs))
+	var types []string
+	for _, d := range devs {
+		types = append(types, d.Type)
 	}
-
-	if devs[0].Type != DeviceTypeChromecast || devs[1].Type != DeviceTypeDLNA {
-		t.Fatalf("LoadAllDevices() types = %q, %q, want %q then %q", devs[0].Type, devs[1].Type, DeviceTypeChromecast, DeviceTypeDLNA)
+	if want := []string{DeviceTypeChromecast, DeviceTypeDLNA, DeviceTypeAirPlay}; !slices.Equal(types, want) {
+		t.Fatalf("LoadAllDevices() types = %q, want %q", types, want)
 	}
 }
 
@@ -216,5 +220,47 @@ func TestStartDiscoveryStartsLoopsOnce(t *testing.T) {
 
 	if got := strings.Count(buf.String(), "discovery: Discovery loops starting\n"); got != 1 {
 		t.Fatalf("Discovery loops starting logs = %d, want 1", got)
+	}
+}
+
+// Device must stay comparable: the discovery feed skips unchanged snapshots
+// with slices.Equal.
+var _ = Device{} == Device{}
+
+func TestAirPlayTargets(t *testing.T) {
+	tt := []struct {
+		target    string
+		isAirPlay bool
+		httpAddr  string
+		err       error
+	}{
+		{target: "airplay://192.168.1.40:7000", isAirPlay: true, httpAddr: "http://192.168.1.40:7000"},
+		{target: "AIRPLAY://appletv.local:7100", isAirPlay: true, httpAddr: "http://appletv.local:7100"},
+		{target: "airplay://[fe80::1%25en0]:7000", isAirPlay: true, httpAddr: "http://[fe80::1%25en0]:7000"},
+		{target: "airplay://192.168.1.40", isAirPlay: true, err: ErrAirPlayTargetPort},
+		{target: "airplay://192.168.1.40:0", isAirPlay: true, err: ErrAirPlayTarget},
+		{target: "airplay://:7000", isAirPlay: true, err: ErrAirPlayTarget},
+		{target: "http://192.168.1.40:7000", err: ErrAirPlayTarget},
+		{target: "airplay://192.168.1.40:7000/x?y", isAirPlay: true, err: ErrAirPlayTargetPath},
+		{target: "airplay://192.168.1.40:7000?y", isAirPlay: true, err: ErrAirPlayTargetPath},
+		{target: "airplay://192.168.1.40:7000#y", isAirPlay: true, err: ErrAirPlayTargetPath},
+		{target: "airplay://[fe80::1]:7000", isAirPlay: true, err: ErrAirPlayTargetZone},
+		{target: "airplay://[fe80::1%en0]:7000", isAirPlay: true, err: ErrAirPlayTarget},
+		{target: "airplay://[2001:db8::1]:7000", isAirPlay: true, httpAddr: "http://[2001:db8::1]:7000"},
+		{target: "airplay://[::ffff:169.254.1.1]:7000", isAirPlay: true, httpAddr: "http://[::ffff:169.254.1.1]:7000"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.target, func(t *testing.T) {
+			if got := IsAirPlayURL(tc.target); got != tc.isAirPlay {
+				t.Fatalf("IsAirPlayURL = %v, want %v", got, tc.isAirPlay)
+			}
+			got, err := AirPlayHTTPAddr(tc.target)
+			if !errors.Is(err, tc.err) || got != tc.httpAddr {
+				t.Fatalf("AirPlayHTTPAddr = %q, %v; want %q, %v", got, err, tc.httpAddr, tc.err)
+			}
+			if want := strings.ToLower(tc.target[:len("airplay")]) + tc.target[len("airplay"):]; tc.err == nil && AirPlayTargetURL(got) != want {
+				t.Fatalf("AirPlayTargetURL(%q) = %q, want round trip to %q", got, AirPlayTargetURL(got), want)
+			}
+		})
 	}
 }

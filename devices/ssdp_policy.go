@@ -284,7 +284,7 @@ func selectLocations(list []ssdp.Service, relaxed bool) locationSelection {
 		}
 		c, ok := byLoc[srv.Location]
 		if !ok {
-			c = &candidate{discoveredLocation: discoveredLocation{location: srv.Location}}
+			c = &candidate{location: srv.Location}
 			c.addr, c.err = validateDiscoveredLocation(srv.Location)
 			byLoc[srv.Location] = c
 			order = append(order, c)
@@ -433,3 +433,33 @@ func unsafeNameRune(r rune) bool {
 	}
 	return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
 }
+
+// unescapeDNS undoes the presentation-format escaping the mDNS client applies
+// to names and TXT strings: \DDD (decimal byte, how UTF-8 arrives), \\ and a
+// backslash before punctuation or a space. The result may be invalid UTF-8;
+// sanitizeDeviceName handles that.
+func unescapeDNS(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	b := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c != '\\' || i+1 == len(s) {
+			b = append(b, c)
+			continue
+		}
+		if i+3 < len(s) && isDNSDigit(s[i+1]) && isDNSDigit(s[i+2]) && isDNSDigit(s[i+3]) {
+			if v := int(s[i+1]-'0')*100 + int(s[i+2]-'0')*10 + int(s[i+3]-'0'); v <= 0xff {
+				b = append(b, byte(v))
+				i += 3
+				continue
+			}
+		}
+		b = append(b, s[i+1])
+		i++
+	}
+	return string(b)
+}
+
+func isDNSDigit(c byte) bool { return c >= '0' && c <= '9' }

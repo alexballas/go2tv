@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
+
+	"go2tv.app/go2tv/v2/utils"
 )
 
 var (
@@ -29,11 +32,30 @@ type SeekEngine struct {
 	generation uint64
 	dlna       DLNATransport
 	cast       ChromecastTransport
+	airplay    AirPlayTransport
 	server     MediaServer
+}
+
+// SeekResult reports how a seek was carried out.
+type SeekResult struct {
+	Generation uint64
+	// Restarted: the media server restarted at SeekOffset; the renderer
+	// timeline now starts there.
+	Restarted  bool
+	SeekOffset int
+	// Reloaded: the restart loaded a new item on the renderer, replacing
+	// the playing one, even when the seek then failed.
+	Reloaded bool
 }
 
 func NewSeekEngine(dlna DLNATransport, cast ChromecastTransport, server MediaServer) *SeekEngine {
 	return &SeekEngine{dlna: dlna, cast: cast, server: server}
+}
+
+// WithAirPlay sets the AirPlay transport and returns e.
+func (e *SeekEngine) WithAirPlay(t AirPlayTransport) *SeekEngine {
+	e.airplay = t
+	return e
 }
 
 func (e *SeekEngine) Generation() uint64 {
@@ -66,14 +88,31 @@ func ValidateSeek(seconds, duration int) error {
 }
 
 func (e *SeekEngine) Seek(ctx context.Context, req SeekRequest) (uint64, error) {
+	result, err := e.SeekWithResult(ctx, req)
+	return result.Generation, err
+}
+
+// SeekWithResult is Seek that also reports whether the stream was restarted, so
+// callers know which timeline offset now applies.
+func (e *SeekEngine) SeekWithResult(ctx context.Context, req SeekRequest) (SeekResult, error) {
+	result := SeekResult{SeekOffset: req.Server.SeekOffset}
+	if req.Protocol == "AirPlay" && req.Load.Live {
+		// Endless streams report bogus durations; never seek them.
+		result.Generation = e.Generation()
+		return result, ErrSeekUnsupported
+	}
 	if err := ValidateSeek(req.Seconds, req.Duration); err != nil {
-		return e.Generation(), err
+		result.Generation = e.Generation()
+		return result, err
 	}
 	if ctx == nil {
-		return e.Generation(), errors.New("seek context required")
+		result.Generation = e.Generation()
+		return result, errors.New("seek context required")
 	}
 	generation := e.nextGeneration()
+	result.Generation = generation
 	var err error
+	restarted, offset := false, req.Seconds
 	switch req.Protocol {
 	case "DLNA":
 		if e.dlna == nil {
@@ -84,7 +123,7 @@ func (e *SeekEngine) Seek(ctx context.Context, req SeekRequest) (uint64, error) 
 			err = e.dlna.Seek(ctx, clockTime(req.Seconds))
 			break
 		}
-		err = e.restartDLNA(ctx, req)
+		err, restarted = e.restartDLNA(ctx, req), true
 	case "Chromecast":
 		if e.cast == nil {
 			err = ErrSeekUnsupported
@@ -94,17 +133,49 @@ func (e *SeekEngine) Seek(ctx context.Context, req SeekRequest) (uint64, error) 
 			err = e.cast.Seek(ctx, req.Seconds)
 			break
 		}
-		err = e.restartCast(ctx, req)
+		err, restarted = e.restartCast(ctx, req), true
+	case "AirPlay":
+		if e.airplay == nil {
+			err = ErrSeekUnsupported
+			break
+		}
+		if target, ok := e.airplayNativeTarget(ctx, req); ok {
+			err = e.airplay.Seek(ctx, target)
+			break
+		}
+		offset, result.Reloaded, err = e.restartAirPlay(ctx, req)
+		restarted = true
 	default:
 		err = ErrSeekUnsupported
 	}
 	if err != nil {
-		return generation, err
+		return result, err
+	}
+	if restarted {
+		result.Restarted, result.SeekOffset = true, offset
 	}
 	if !e.current(generation) {
-		return generation, ErrStaleOperation
+		return result, ErrStaleOperation
 	}
-	return generation, nil
+	return result, nil
+}
+
+// airplayNativeTarget returns the item-timeline position for a native seek.
+// Direct media always seek natively; server-produced streams only inside the
+// range the receiver reports seekable, else they restart at the target.
+func (e *SeekEngine) airplayNativeTarget(ctx context.Context, req SeekRequest) (int, bool) {
+	if !req.Transcoded {
+		return req.Seconds, true
+	}
+	offset := req.Server.SeekOffset
+	if req.Seconds < offset {
+		return 0, false
+	}
+	status, err := e.airplay.Status(ctx)
+	if err != nil || req.Seconds-offset > status.SeekableEnd {
+		return 0, false
+	}
+	return req.Seconds - offset, true
 }
 
 func (e *SeekEngine) restartDLNA(ctx context.Context, req SeekRequest) error {
@@ -155,6 +226,43 @@ func (e *SeekEngine) restartCast(ctx context.Context, req SeekRequest) error {
 		return fmt.Errorf("reload Chromecast: %w", err)
 	}
 	return nil
+}
+
+// restartAirPlay restarts production at req.Seconds and returns the source
+// second the new stream really starts at (a stream copy begins on a keyframe).
+// reloaded reports a load on the receiver, failed or not.
+func (e *SeekEngine) restartAirPlay(ctx context.Context, req SeekRequest) (offset int, reloaded bool, err error) {
+	if e.server == nil {
+		return 0, false, errors.New("media server unavailable")
+	}
+	if err := e.server.Stop(ctx); err != nil {
+		return 0, false, fmt.Errorf("stop media server: %w", err)
+	}
+	req.Server.SeekOffset = req.Seconds
+	route, err := e.server.Start(ctx, req.Server)
+	if err != nil {
+		return 0, false, fmt.Errorf("restart media server: %w", err)
+	}
+	// Prepare starts the output of a seek at the end a few seconds before
+	// it: the receiver starts there too, not past the end.
+	target := utils.AirPlayHLSSeek(req.Seconds, route.Duration)
+	offset = target
+	if route.Offset > 0 {
+		offset = int(math.Round(route.Offset))
+	}
+	// A stream copy begins on the keyframe before the target: start the
+	// receiver at the target inside it instead of replaying up to a GOP.
+	req.Load.MediaURL, req.Load.Start = route.URL, max(target-offset, 0)
+	req.Load.SubtitleURL = route.SubtitleURL
+	req.Load.TorrentSubtitleURL = route.TorrentSubtitleURL
+	if route.MediaType != "" {
+		req.Load.MediaType = route.MediaType
+	}
+	e.restoreArtwork(ctx, &req.Load)
+	if err := e.airplay.LoadOnExisting(ctx, req.Load); err != nil {
+		return 0, true, fmt.Errorf("reload AirPlay: %w", err)
+	}
+	return offset, true, nil
 }
 
 func (e *SeekEngine) restoreArtwork(ctx context.Context, load *LoadRequest) {

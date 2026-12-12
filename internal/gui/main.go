@@ -452,6 +452,9 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		// to pause/resume the active session even when browsing other devices.
 		currentState := s.getScreenState()
 		isActivePlayback := currentState == "Playing" || currentState == "Paused"
+		if airplaySelectionResetsMute(s.selectedDevice, data[id], currentState) {
+			airplayShowMuted(s, false)
+		}
 		if s.selectedDevice.addr != "" && s.selectedDevice.addr != data[id].addr && !isActivePlayback {
 			// Clear DLNA-specific state only
 			s.controlURL = ""
@@ -473,12 +476,14 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 					}
 				}()
 			}
+			s.closeIdleAirPlayClient(currentState)
 		}
 
 		s.selectedDevice = data[id]
 		s.selectedDeviceType = data[id].deviceType
 
-		if data[id].deviceType == devices.DeviceTypeDLNA {
+		switch data[id].deviceType {
+		case devices.DeviceTypeDLNA:
 			t, err := soapcalls.DMRextractor(context.Background(), data[id].addr)
 			check(s, err)
 			if err == nil {
@@ -490,6 +495,10 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 					s.tvdata.RenderingControlURL = s.renderingControlURL
 				}
 			}
+		case devices.DeviceTypeAirPlay:
+			// No DLNA control URLs: the mute poll must not show another
+			// renderer's state, and controls go through the AirPlay session.
+			s.controlURL, s.eventURL, s.renderingControlURL, s.connectionManagerURL = "", "", "", ""
 		}
 
 		// Auto-enable transcoding for incompatible Chromecast media
@@ -692,12 +701,14 @@ func refreshDevList(s *FyneScreen, data *[]devType) {
 
 		var oldDevices []devType
 		var selectedAddr string
-		var selectedDeviceAddr string
+		var selectedDeviceAddr, selectedType, activeAddr string
 		fyne.DoAndWait(func() {
 			oldDevices = append([]devType(nil), (*data)...)
 			selectedDeviceAddr = s.selectedDevice.addr
+			selectedType = s.selectedDeviceType
+			activeAddr = s.getActiveDevice().addr
 			selectedAddr = s.controlURL
-			if s.selectedDeviceType == devices.DeviceTypeChromecast {
+			if s.selectedDeviceType != devices.DeviceTypeDLNA {
 				selectedAddr = selectedDeviceAddr
 			}
 		})
@@ -719,13 +730,8 @@ func refreshDevList(s *FyneScreen, data *[]devType) {
 			}
 		}
 
-		clearSelection := false
-		if selectedAddr != "" && !includes {
-			u, _ := url.Parse(selectedAddr)
-			if !utils.HostPortIsAlive(u.Host) {
-				clearSelection = true
-			}
-		}
+		clearSelection := selectedAddr != "" && !includes &&
+			selectedDeviceGone(selectedAddr, selectedType, activeAddr)
 
 		fyne.DoAndWait(func() {
 			newDevices = slices.DeleteFunc(newDevices, devType.hiddenByDiscoveryPolicy)

@@ -13,6 +13,7 @@ func (s *FyneScreen) beginGUIShutdown() <-chan struct{} {
 		s.cancelMobilePlayback()
 		go func() {
 			defer close(s.shutdownDone)
+			// Also closes an idle AirPlay client (closeAirPlayForShutdown).
 			s.stopPlaybackForShutdown()
 			s.shutdownTorrents()
 		}()

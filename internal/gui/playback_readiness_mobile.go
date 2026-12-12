@@ -18,7 +18,8 @@ func (s *FyneScreen) mobilePlaybackBusy() bool {
 // playbackRequirement names what Play still needs, or "" when ready.
 func (s *FyneScreen) playbackRequirement() string {
 	hasMedia := s.mediafile != nil || (s.MediaText != nil && s.MediaText.Text != "")
-	switch playbackPreflight(s.getScreenState(), hasMedia, s.selectedDeviceType, s.selectedDevice.addr, s.controlURL) {
+	state := s.getScreenState()
+	switch playbackPreflight(state, hasMedia, s.selectedDeviceType, s.selectedDevice.addr, s.controlURL) {
 	case playbackPreflightMissingMedia:
 		return lang.L("Choose media to cast")
 	case playbackPreflightMissingDevice:
@@ -26,6 +27,10 @@ func (s *FyneScreen) playbackRequirement() string {
 			return fmt.Sprintf(lang.L("Connecting to %s…"), s.selectedDevice.name)
 		}
 		return lang.L("Select a device")
+	}
+	// A transcode verdict may still tick Transcode; Pause never waits.
+	if state != "Playing" && state != "Paused" && s.airplayCompatibilityPending() {
+		return lang.L("Checking media compatibility…")
 	}
 	return ""
 }
@@ -89,9 +94,14 @@ func (s *FyneScreen) refreshPlaybackStatus() {
 	song := s.radioSong.label
 	// Startup has no timeline or song yet; say so instead of a blank row.
 	if busy && !playing {
-		status := lang.L("Loading media…")
-		if s.selectedDevice.name != "" {
-			status += " · " + s.selectedDevice.name
+		// AirPlay names its step: connecting, pairing or the receiver's
+		// accept prompt, which blocks until answered there.
+		status := s.airplayStatusText()
+		if status == "" {
+			status = lang.L("Loading media…")
+			if s.selectedDevice.name != "" {
+				status += " · " + s.selectedDevice.name
+			}
 		}
 		s.playbackStatus.SetText(status)
 		s.timeline.Hide()
@@ -114,7 +124,11 @@ func (s *FyneScreen) refreshPlaybackStatus() {
 	}
 	status := s.playbackRequirement()
 	if status == "" {
-		status = lang.L("Ready to cast") + " · " + s.selectedDevice.name
+		ready := airplayCompatibilityNote(s)
+		if ready == "" {
+			ready = lang.L("Ready to cast")
+		}
+		status = ready + " · " + s.selectedDevice.name
 	}
 	s.playbackStatus.SetText(status)
 	s.timeline.Hide()
@@ -135,6 +149,11 @@ func (s *FyneScreen) clearDeviceSelection() {
 
 // volumeAvailable reports whether volume commands have a reachable target.
 func (s *FyneScreen) volumeAvailable() bool {
+	if s.airplayVolumeTarget() {
+		// AirPlay volume needs the cast's session (a starting one applies
+		// presses once it plays); some receivers refuse it.
+		return (s.activeAirPlayClient() != nil || s.airplayCastStarting()) && !s.airplayVolumeIsUnsupported()
+	}
 	if s.getActiveDevice().addr != "" {
 		return true
 	}

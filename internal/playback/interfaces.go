@@ -16,7 +16,26 @@ type Device struct {
 	Protocol  string
 	AudioOnly bool
 	Endpoint  string
+	// PairingID keys stored AirPlay credentials; empty for other protocols.
+	PairingID string
+	// PairingMode is the AirPlay pairing mode announced by the discovering
+	// process (an AirPlayPairing* value), for a process that runs no
+	// discovery of its own; empty when unknown.
+	PairingMode string
+	// DeviceID and Model are the AirPlay TXT deviceid and model announced
+	// by the discovering process, for one that runs no discovery; empty
+	// when unknown.
+	DeviceID, Model string
 }
+
+// AirPlay pairing modes carried in Device.PairingMode, spelled like
+// airplay.PairingMode.String().
+const (
+	AirPlayPairingPIN         = "pin"
+	AirPlayPairingTransient   = "transient"
+	AirPlayPairingPassword    = "password"
+	AirPlayPairingUnsupported = "unsupported"
+)
 
 type Discovery interface {
 	Start(context.Context)
@@ -77,6 +96,14 @@ type ChromecastTransport interface {
 	Status(context.Context) (CastStatus, error)
 }
 
+// AirPlayTransport is the AirPlay surface used by the monitor and seek engine.
+// LoadOnExisting replaces the current item on the open session.
+type AirPlayTransport interface {
+	LoadOnExisting(context.Context, LoadRequest) error
+	Seek(context.Context, int) error
+	Status(context.Context) (AirPlayStatus, error)
+}
+
 // Transport is the controller-facing common renderer surface.
 type Transport interface {
 	Load(context.Context, LoadRequest) error
@@ -133,6 +160,24 @@ type CastStatus struct {
 	MediaTitle  string
 }
 
+// AirPlayStatus uses the Chromecast vocabulary: PlayerState is BUFFERING,
+// PLAYING, PAUSED or IDLE; IdleReason is FINISHED, ERROR or CANCELLED.
+// Times are whole seconds on the item timeline. ItemID changes per loaded item.
+type AirPlayStatus struct {
+	PlayerState string
+	IdleReason  string
+	Current     int
+	Duration    int
+	SeekableEnd int
+	ItemID      uint64
+	Live        bool
+	// Volume (0..100) and Muted are valid when VolumeKnown; a receiver left
+	// at its lowest level reports Muted.
+	Volume      int
+	VolumeKnown bool
+	Muted       bool
+}
+
 type LoadRequest struct {
 	MediaURL           string
 	MediaType          string
@@ -149,12 +194,15 @@ type LoadRequest struct {
 }
 
 type ServerRequest struct {
-	Media        SourceOpener
-	MediaExt     string
-	MediaType    string
-	Subtitle     SourceOpener
-	SubtitleExt  string
-	Transcode    bool
+	Media       SourceOpener
+	MediaExt    string
+	MediaType   string
+	Subtitle    SourceOpener
+	SubtitleExt string
+	Transcode   bool
+	// ForceSDR: an AirPlay server tone-maps HDR video to SDR (the retry of
+	// HDR output the receiver never started).
+	ForceSDR     bool
 	SeekOffset   int
 	Duration     float64
 	BurnSubtitle bool
@@ -164,6 +212,9 @@ type ServerRequest struct {
 	TorrentSource mediasource.Source
 	// Live relays an endless network stream in place of Media.
 	Live *LiveSource
+	// ImageDuration is the image auto-skip interval, 0 when off. AirPlay
+	// renders stills as video that must outlast it.
+	ImageDuration time.Duration
 }
 
 // LiveSource is an endless http(s) stream such as internet radio. The media
@@ -189,6 +240,21 @@ type MediaRoute struct {
 	SubtitleID         string
 	TorrentSubtitleURL string
 	TorrentSubtitleID  string
+	// Set when the server changed the media form (e.g. HLS for AirPlay);
+	// zero values keep the request's own.
+	MediaType string
+	Duration  float64
+	Seekable  bool
+	// Offset: source seconds at receiver position 0 for a server-produced
+	// stream (the keyframe a remux restart really begins at). 0 = the
+	// requested SeekOffset.
+	Offset float64
+	// Transcoded: the server re-encodes the media while serving it (AirPlay
+	// HLS), even when the request did not ask to transcode.
+	Transcoded bool
+	// HDR: the AirPlay output keeps HDR; a receiver that never starts it
+	// may play it with ServerRequest.ForceSDR.
+	HDR bool
 }
 
 type realClock struct{}

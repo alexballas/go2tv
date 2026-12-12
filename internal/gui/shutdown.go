@@ -33,11 +33,26 @@ func (s *FyneScreen) stopPlaybackForShutdown() {
 	// A request reading the live screencast only returns once its producer stops.
 	stopScreencastSession(s)
 	stopHTTPServer(server)
+	closeAirPlayForShutdown(s)
 	s.workers.wait()
 	// A startup that raced cancellation may have published another session or
 	// server. The field keeps the stopped server so running code never sees nil.
 	stopScreencastSession(s)
 	stopHTTPServer(s.currentHTTPServer())
+	closeAirPlayForShutdown(s)
+}
+
+// closeAirPlayForShutdown ends what AirPlay state Stop left or missed: a
+// warm idle client, or the media of a startup that raced it. Nothing here
+// waits on the receiver.
+func closeAirPlayForShutdown(s *FyneScreen) {
+	if client := s.airplayClientForStop(); client != nil {
+		_ = client.ForceClose()
+	}
+	if media := s.swapAirPlayMedia(nil, false); media != nil {
+		media.Cleanup()
+	}
+	stopHTTPServer(airplayTakeServer(s))
 }
 
 func stopHTTPServer(server *httphandlers.HTTPserver) {

@@ -8,14 +8,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const transcodeEncoderProbeTimeout = 5 * time.Second
 
-var ErrNoVideoEncoder = errors.New("no usable H.264 encoder: hardware encoding unavailable and FFmpeg lacks libx264")
+var (
+	ErrNoVideoEncoder = errors.New("no usable H.264 encoder: hardware encoding unavailable and FFmpeg lacks libx264")
+	// ErrNoHDREncoder reports no hardware HEVC Main 10 encoder for HDR output.
+	ErrNoHDREncoder = errors.New("no hardware HEVC Main 10 encoder")
+)
 
 // Transcoding policy reference (target/max/buffer values are Mbps):
 //
@@ -29,15 +35,25 @@ var ErrNoVideoEncoder = errors.New("no usable H.264 encoder: hardware encoding u
 // V4L2/SBC              5/10/20
 // Chromecast raw        5 max/1 buffer; NVENC 10/20/40
 // Chromecast file       10/20/40 for NVENC/AMF/VAAPI/QSV; 5/10/20 otherwise
+// AirPlay HLS           as Chromecast file; IDR every 2s for 6s segments
+// AirPlay HDR           NVENC HEVC Main 10, p4, VBR 10/20/40; no software
 // DLNA                  NVENC 10/20/40; MediaCodec/V4L2 5/10/20; others default
-// Software              CRF 23; raw 5/1 max/buffer; file 10/20 max/buffer; DLNA uncapped
+// Software              CRF 23; raw 5/1 max/buffer; file/AirPlay 10/20 max/buffer; DLNA uncapped
 type videoEncoderProfile string
 
 const (
 	videoEncoderProfileDLNA           videoEncoderProfile = "dlna"
 	videoEncoderProfileChromecastFile videoEncoderProfile = "chromecast_file"
 	videoEncoderProfileChromecastRaw  videoEncoderProfile = "chromecast_raw"
+	// videoEncoderProfileAirPlay: H.264 High 4.1 for fMP4 HLS segments.
+	videoEncoderProfileAirPlay videoEncoderProfile = "airplay"
+	// videoEncoderProfileAirPlayHDR: hardware HEVC Main 10 keeping PQ/HLG.
+	// It has no software fallback: HDR output falls back to tone-mapped SDR.
+	videoEncoderProfileAirPlayHDR videoEncoderProfile = "airplay_hdr"
 )
+
+// airPlayKeyframeArgs force an IDR every 2s so 6s HLS segments cut exactly.
+var airPlayKeyframeArgs = []string{"-force_key_frames", "expr:gte(t,n_forced*2)"}
 
 type videoEncoderPlan struct {
 	codec      string
@@ -55,7 +71,7 @@ func selectTranscodeVideoEncoder(ffmpegPath string, profile videoEncoderProfile)
 		return cached.(videoEncoderPlan), nil
 	}
 
-	plan, err := selectTranscodeEncoderNoCache(ffmpegPath, profile)
+	plan, err := selectTranscodeEncoderCandidates(ffmpegPath, profile, transcodeHardwareEncoderCandidates(profile))
 	if err != nil {
 		return videoEncoderPlan{}, err
 	}
@@ -68,30 +84,117 @@ func transcodeEncoderCacheKey(ffmpegPath string, profile videoEncoderProfile) st
 	return ffmpegPath + "|" + string(profile)
 }
 
-func selectTranscodeEncoderNoCache(ffmpegPath string, profile videoEncoderProfile) (videoEncoderPlan, error) {
-	return selectTranscodeEncoderCandidates(ffmpegPath, profile, transcodeHardwareEncoderCandidates(profile))
+func selectTranscodeEncoderCandidates(ffmpegPath string, profile videoEncoderProfile, candidates []videoEncoderPlan) (videoEncoderPlan, error) {
+	plan, available, err := firstUsableEncoder(ffmpegPath, candidates)
+	switch {
+	case err != nil:
+		return videoEncoderPlan{}, fmt.Errorf("selectTranscodeVideoEncoder: %w", err)
+	case plan.codec != "":
+		return plan, nil
+	}
+	return transcodeSoftwareEncoderIfAvailable(profile, available)
 }
 
-func selectTranscodeEncoderCandidates(ffmpegPath string, profile videoEncoderProfile, candidates []videoEncoderPlan) (videoEncoderPlan, error) {
+// firstUsableEncoder returns the first candidate FFmpeg has and that encodes
+// a probe, or a zero plan, with FFmpeg's encoder set.
+func firstUsableEncoder(ffmpegPath string, candidates []videoEncoderPlan) (videoEncoderPlan, map[string]struct{}, error) {
 	if _, err := exec.LookPath(ffmpegPath); err != nil {
-		return videoEncoderPlan{}, fmt.Errorf("selectTranscodeVideoEncoder: %w", err)
+		return videoEncoderPlan{}, nil, err
 	}
-
 	available, err := ffmpegVideoEncoderSet(ffmpegPath)
 	if err != nil {
-		return videoEncoderPlan{}, fmt.Errorf("selectTranscodeVideoEncoder: %w", err)
+		return videoEncoderPlan{}, nil, err
 	}
-
 	for _, candidate := range candidates {
 		if _, ok := available[candidate.codec]; !ok {
 			continue
 		}
 		if err := probeTranscodeVideoEncoder(ffmpegPath, candidate); err == nil {
-			return candidate, nil
+			return candidate, available, nil
 		}
 	}
+	return videoEncoderPlan{}, available, nil
+}
 
-	return transcodeSoftwareEncoderIfAvailable(profile, available)
+// AirPlayHDREncoderAvailable reports a hardware HEVC Main 10 encoder that
+// keeps HDR in AirPlay transcodes (AirPlayDecisionInput.HDREncoder).
+// Probed once per FFmpeg path.
+func AirPlayHDREncoderAvailable(ffmpegPath string) bool {
+	_, err := selectAirPlayHDREncoder(ffmpegPath)
+	return err == nil
+}
+
+// hdrEncoderRetryAfter is how long a failed HDR encoder probe stands: an
+// FFmpeg with hevc_nvenc but no NVIDIA GPU fails every probe (up to
+// transcodeEncoderProbeTimeout), which would delay each prepare and seek.
+var hdrEncoderRetryAfter = 5 * time.Minute
+
+// hdrEncoderFailures maps a cache key to when its probe last failed.
+var hdrEncoderFailures sync.Map
+
+// selectAirPlayHDREncoder picks the HDR encoder. Definitive results are
+// cached for good: a working encoder, or FFmpeg built without any
+// candidate. A failed probe (no GPU, timeout, busy GPU) stands for
+// hdrEncoderRetryAfter, then the next item probes again.
+func selectAirPlayHDREncoder(ffmpegPath string) (videoEncoderPlan, error) {
+	key := transcodeEncoderCacheKey(ffmpegPath, videoEncoderProfileAirPlayHDR)
+	if cached, ok := transcodeVideoEncoderCache.Load(key); ok {
+		return hdrEncoderResult(cached.(videoEncoderPlan))
+	}
+	if failed, ok := hdrEncoderFailures.Load(key); ok && time.Since(failed.(time.Time)) < hdrEncoderRetryAfter {
+		return hdrEncoderResult(videoEncoderPlan{})
+	}
+	candidates := airPlayHDREncoderCandidates(runtime.GOOS)
+	plan, available, err := firstUsableEncoder(ffmpegPath, candidates)
+	if err != nil {
+		return videoEncoderPlan{}, fmt.Errorf("selectAirPlayHDREncoder: %w", err)
+	}
+	built := slices.ContainsFunc(candidates, func(c videoEncoderPlan) bool {
+		_, ok := available[c.codec]
+		return ok
+	})
+	switch {
+	case plan.codec != "" || !built:
+		hdrEncoderFailures.Delete(key)
+		transcodeVideoEncoderCache.Store(key, plan)
+	default:
+		hdrEncoderFailures.Store(key, time.Now())
+	}
+	return hdrEncoderResult(plan)
+}
+
+// hdrEncoderResult reports a zero plan as ErrNoHDREncoder.
+func hdrEncoderResult(plan videoEncoderPlan) (videoEncoderPlan, error) {
+	if plan.codec == "" {
+		return videoEncoderPlan{}, fmt.Errorf("selectAirPlayHDREncoder: %w", ErrNoHDREncoder)
+	}
+	return plan, nil
+}
+
+// airPlayHDREncoderCandidates are the HEVC Main 10 encoders of HDR output.
+// Only NVENC is verified with receivers; VAAPI, QSV and VideoToolbox are not
+// wired, so their hosts tone-map to SDR.
+func airPlayHDREncoderCandidates(goos string) []videoEncoderPlan {
+	switch goos {
+	case "linux", "windows":
+		return []videoEncoderPlan{{
+			codec:      "hevc_nvenc",
+			hardware:   true,
+			filterTail: "format=p010le",
+			codecArgs: append([]string{
+				"-c:v", "hevc_nvenc",
+				"-profile:v", "main10",
+				"-preset", "p4",
+				"-g", "30",
+				"-rc", "vbr",
+				"-b:v", "10M",
+				"-maxrate", "20M",
+				"-bufsize", "40M",
+			}, airPlayKeyframeArgs...),
+		}}
+	default:
+		return nil
+	}
 }
 
 func transcodeSoftwareEncoderIfAvailable(profile videoEncoderProfile, available map[string]struct{}) (videoEncoderPlan, error) {
@@ -377,6 +480,19 @@ func transcodeSoftwareCodecArgs(profile videoEncoderProfile) []string {
 			"-maxrate", "5M",
 			"-bufsize", "1M",
 		}
+	case videoEncoderProfileAirPlay:
+		// No zerolatency: HLS files need no low-delay tuning, and frame
+		// threading encodes faster than sliced threads.
+		return append([]string{
+			"-c:v", "libx264",
+			"-profile:v", "high",
+			"-level", "4.1",
+			"-preset", "ultrafast",
+			"-crf", "23",
+			"-maxrate", "10M",
+			"-bufsize", "20M",
+			"-sc_threshold", "0",
+		}, airPlayKeyframeArgs...)
 	default:
 		return []string{
 			"-c:v", "libx264",
@@ -392,6 +508,14 @@ func transcodeSoftwareCodecArgs(profile videoEncoderProfile) []string {
 }
 
 func transcodeHardwareCodecArgs(profile videoEncoderProfile, codec string) []string {
+	args := transcodeHardwareCodecArgsForCodec(profile, codec)
+	if profile == videoEncoderProfileAirPlay {
+		return append(args, airPlayKeyframeArgs...)
+	}
+	return args
+}
+
+func transcodeHardwareCodecArgsForCodec(profile videoEncoderProfile, codec string) []string {
 	args := transcodeHardwareBaseCodecArgs(profile, codec)
 	switch codec {
 	case "h264_nvenc":
@@ -420,7 +544,7 @@ func transcodeHardwareBaseCodecArgs(profile videoEncoderProfile, codec string) [
 		}
 		return append(args, "-g", "30", "-rc", "vbr", "-b:v", "10M", "-maxrate", "20M", "-bufsize", "40M")
 	}
-	if profile == videoEncoderProfileChromecastFile &&
+	if (profile == videoEncoderProfileChromecastFile || profile == videoEncoderProfileAirPlay) &&
 		(codec == "h264_amf" || codec == "h264_vaapi" || codec == "h264_qsv") {
 		return []string{
 			"-c:v", codec,
@@ -531,7 +655,7 @@ func probeTranscodeVideoEncoder(ffmpegPath string, plan videoEncoderPlan) error 
 		return fmt.Errorf("probe timeout after %s", transcodeEncoderProbeTimeout)
 	}
 	if err != nil {
-		return fmt.Errorf("probe failed: %w: %s", err, tailFFmpegStderr(strings.TrimSpace(stderr.String())))
+		return fmt.Errorf("probe failed: %w: %s", err, tailFFmpegStderr(stderr.String()))
 	}
 
 	return nil
@@ -552,12 +676,35 @@ func joinVideoFilters(parts ...string) string {
 // ffmpegStderrTail bounds how much FFmpeg stderr an error message carries.
 const ffmpegStderrTail = 240
 
+// tailFFmpegStderr is the last whole lines of FFmpeg stderr that fit
+// ffmpegStderrTail, joined on one line. A longer last line keeps its end
+// from a word start.
 func tailFFmpegStderr(input string) string {
-	if input == "" {
+	var lines []string
+	for line := range strings.Lines(input) {
+		if line = strings.Join(strings.Fields(line), " "); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
 		return "no ffmpeg stderr output"
 	}
-	if len(input) <= ffmpegStderrTail {
-		return input
+	const sep = "; "
+	tail := lines[len(lines)-1]
+	if len(tail) > ffmpegStderrTail {
+		tail = tail[len(tail)-ffmpegStderrTail:]
+		switch i := strings.IndexByte(tail, ' '); {
+		case i >= 0:
+			tail = tail[i+1:]
+		default:
+			for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+				tail = tail[1:]
+			}
+		}
+		return "…" + tail
 	}
-	return input[len(input)-ffmpegStderrTail:]
+	for i := len(lines) - 2; i >= 0 && len(lines[i])+len(sep)+len(tail) <= ffmpegStderrTail; i-- {
+		tail = lines[i] + sep + tail
+	}
+	return tail
 }

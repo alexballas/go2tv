@@ -59,6 +59,11 @@ type MonitorEvent struct {
 	// DLNAStopped is proof from a successful transport-state poll. Cleanup can
 	// release subscriptions without sending another remote Stop.
 	DLNAStopped bool
+	// Volume (0..100) and Muted, when VolumeKnown, are the renderer's level
+	// as last polled.
+	Volume      int
+	VolumeKnown bool
+	Muted       bool
 	Terminal    TerminalReason
 	Err         error
 }
@@ -85,6 +90,8 @@ type MonitorConfig struct {
 	QueuedURI        func() string
 	CurrentURI       string
 	DLNATimeline     func() (seekOffset, expectedDuration int)
+	// AirPlayTranscoding reports whether this item's HLS job is still running.
+	AirPlayTranscoding func() bool
 	// Position known when a monitor restarts after a seek or pause, so the
 	// tail guard covers its first poll. Ignored unless InitialDuration > 0.
 	InitialPosition, InitialDuration int
@@ -631,6 +638,167 @@ func RunChromecastMonitor(ctx context.Context, cfg ChromecastMonitorConfig, tran
 			}
 		}
 	}
+}
+
+const (
+	// AirPlayStartupTicks limits pre-start polls while no HLS producer is running.
+	AirPlayStartupTicks = 30
+	airplayLostPolls    = 3
+	airplayEndWindow    = 5
+)
+
+// AirPlayMonitorConfig: SeekOffset and ExpectedDuration come from the embedded
+// MonitorConfig.
+type AirPlayMonitorConfig struct {
+	MonitorConfig
+	// Image marks a still-image stand-in video; the image timer ends it.
+	Image bool
+	// Live forces endless-stream handling even when the receiver reports a
+	// (bogus) duration.
+	Live bool
+	// Transcoding reports a producer still preparing media; startup budget
+	// ticks are not spent while it returns true.
+	Transcoding func() bool
+	// StartupTicks is the pre-start budget; LostPolls the consecutive status
+	// failures tolerated; EndWindow the seconds before the end where a lost
+	// session counts as finished.
+	StartupTicks, LostPolls, EndWindow int
+}
+
+// RunAirPlayMonitor polls t once per tick until the item ends, fails, is
+// replaced by another ItemID (silent exit) or ctx ends.
+func RunAirPlayMonitor(ctx context.Context, cfg AirPlayMonitorConfig, t AirPlayTransport) {
+	cfg.MonitorConfig = normalizeMonitorConfig(cfg.MonitorConfig)
+	if cfg.StartupTicks <= 0 {
+		cfg.StartupTicks = AirPlayStartupTicks
+	}
+	if cfg.LostPolls <= 0 {
+		cfg.LostPolls = airplayLostPolls
+	}
+	if cfg.EndWindow <= 0 {
+		cfg.EndWindow = airplayEndWindow
+	}
+	ticker := cfg.Clock.NewTicker(time.Second)
+	defer ticker.Stop()
+	m := airplayMonitor{cfg: cfg, last: -1}
+	for {
+		select {
+		case <-ctx.Done():
+			emitMonitor(ctx, cfg.MonitorConfig, MonitorEvent{Terminal: terminalFromContext(ctx)})
+			return
+		case <-ticker.C():
+			status, err := t.Status(ctx)
+			if ctx.Err() != nil {
+				emitMonitor(ctx, cfg.MonitorConfig, MonitorEvent{Terminal: terminalFromContext(ctx)})
+				return
+			}
+			event, done := m.step(status, err)
+			if event != nil {
+				emitMonitor(ctx, cfg.MonitorConfig, *event)
+			}
+			if done {
+				return
+			}
+		}
+	}
+}
+
+type airplayMonitor struct {
+	cfg              AirPlayMonitorConfig
+	item             uint64
+	latched, started bool
+	imageReady       bool
+	live             bool
+	idle, lost       int
+	last, lastDur    int
+}
+
+// step judges one poll; done ends the monitor, with or without an event.
+func (m *airplayMonitor) step(status AirPlayStatus, err error) (*MonitorEvent, bool) {
+	if err != nil {
+		m.lost++
+		if m.lost < m.cfg.LostPolls {
+			return nil, false
+		}
+		if m.cfg.Image && m.imageReady {
+			// The image was shown; its timer owns the rest. A dead receiver
+			// surfaces on the next load.
+			return nil, true
+		}
+		reason := TerminalError
+		if m.started && !m.live && m.lastDur > 0 && m.last >= m.lastDur-m.cfg.EndWindow {
+			reason = TerminalFinished
+		}
+		return &MonitorEvent{Terminal: reason, Err: err}, true
+	}
+	m.lost = 0
+	switch {
+	case !m.latched:
+		m.item, m.latched = status.ItemID, true
+	case status.ItemID != m.item:
+		return nil, true
+	}
+	m.live = m.live || m.cfg.Live || status.Live
+	switch status.PlayerState {
+	case "PLAYING", "PAUSED":
+		m.started, m.idle = true, 0
+		m.imageReady = m.imageReady || m.cfg.Image
+		event := &MonitorEvent{State: status.PlayerState, ImageReady: m.imageReady}
+		event.Volume, event.VolumeKnown, event.Muted = status.Volume, status.VolumeKnown, status.Muted
+		if m.cfg.Image {
+			return event, false
+		}
+		current := status.Current + m.cfg.SeekOffset
+		duration := status.Duration
+		switch {
+		case m.live:
+			duration = 0
+		case m.cfg.ExpectedDuration > 0:
+			duration = m.cfg.ExpectedDuration
+		}
+		if duration > 0 || m.live {
+			event.Position, event.Duration, event.PositionValid = current, duration, true
+			m.last, m.lastDur = current, duration
+		}
+		return event, false
+	case "IDLE":
+		switch status.IdleReason {
+		case "FINISHED":
+			if m.cfg.Image {
+				if m.imageReady {
+					return nil, false
+				}
+				m.imageReady = true
+				return &MonitorEvent{ImageReady: true}, false
+			}
+			// Played to end, even if too short for a PLAYING sample.
+			return &MonitorEvent{Terminal: TerminalFinished}, true
+		case "ERROR":
+			return &MonitorEvent{Terminal: TerminalError, Err: ErrAirPlayFailed}, true
+		}
+		if m.started {
+			// Stopped on the receiver or taken over by another sender.
+			return &MonitorEvent{Terminal: TerminalUserStop}, true
+		}
+		return m.spendStartup()
+	default:
+		// BUFFERING or unknown. Unplayable media stay here forever.
+		if m.started {
+			return &MonitorEvent{State: "BUFFERING", ImageReady: m.imageReady}, false
+		}
+		return m.spendStartup()
+	}
+}
+
+func (m *airplayMonitor) spendStartup() (*MonitorEvent, bool) {
+	if m.cfg.Transcoding != nil && m.cfg.Transcoding() {
+		return nil, false
+	}
+	m.idle++
+	if m.idle < m.cfg.StartupTicks {
+		return nil, false
+	}
+	return &MonitorEvent{Terminal: TerminalError, Err: ErrAirPlayNotStarted}, true
 }
 
 func RunImageTimer(ctx context.Context, cfg MonitorConfig, delay time.Duration) {

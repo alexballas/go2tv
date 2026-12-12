@@ -12,12 +12,18 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"go2tv.app/go2tv/v2/airplay"
 	"go2tv.app/go2tv/v2/castprotocol"
 	"go2tv.app/go2tv/v2/devices"
 	"go2tv.app/go2tv/v2/httphandlers"
+	"go2tv.app/go2tv/v2/internal/airplaycast"
+	"go2tv.app/go2tv/v2/internal/airplaycreds"
+	"go2tv.app/go2tv/v2/internal/logging"
 	"go2tv.app/go2tv/v2/internal/playback"
 	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v2/utils"
 )
 
 const callbackQueueSize = 128
@@ -39,10 +45,15 @@ func (s Scanner) Scan(ctx context.Context) ([]playback.Device, error) {
 	}
 	result := make([]playback.Device, 0, len(found))
 	for _, device := range found {
-		result = append(result, playback.Device{
+		mapped := playback.Device{
 			Name: device.Name, Protocol: device.Type, AudioOnly: device.IsAudioOnly,
 			Endpoint: device.Addr,
-		})
+		}
+		if device.Type == devices.DeviceTypeAirPlay {
+			// The AirPlay ID is the receiver's pairing ID, the credential key.
+			mapped.PairingID = device.ID
+		}
+		result = append(result, mapped)
 	}
 	return result, nil
 }
@@ -663,12 +674,19 @@ func (c *Chromecast) call(ctx context.Context, fn func() error) error {
 	if ctx == nil {
 		return errors.New("Chromecast context required")
 	}
+	return interruptibleCall(ctx, &c.mu, c.interrupt, fn)
+}
+
+// interruptibleCall runs fn under mu. Cancelling ctx while fn runs calls
+// interrupt (which must make fn return) and waits for fn; a call cancelled
+// while still queued returns without interrupting the running one.
+func interruptibleCall(ctx context.Context, mu *sync.Mutex, interrupt func() error, fn func() error) error {
 	result := make(chan error, 1)
 	started := make(chan struct{})
 	go func() {
 		result <- func() error {
-			c.mu.Lock()
-			defer c.mu.Unlock()
+			mu.Lock()
+			defer mu.Unlock()
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -697,8 +715,8 @@ func (c *Chromecast) call(ctx context.Context, fn func() error) error {
 
 	interruptDone := make(chan struct{})
 	go func() {
-		if c.interrupt != nil {
-			_ = c.interrupt()
+		if interrupt != nil {
+			_ = interrupt()
 		}
 		close(interruptDone)
 	}()
@@ -796,10 +814,202 @@ func (c *Chromecast) Status(ctx context.Context) (playback.CastStatus, error) {
 	})
 }
 
+// AirPlay drives one receiver through the airplaycast facade. Calls are
+// serialised like Chromecast; Status never waits for them, so a monitor sees
+// BUFFERING with the new ItemID while a load runs.
+type AirPlay struct {
+	mu     sync.Mutex
+	client *airplaycast.Client
+
+	formMu      sync.Mutex
+	image, live bool // last loaded item, for the monitor
+}
+
+func newAirPlay(client *airplaycast.Client) *AirPlay {
+	return &AirPlay{client: client}
+}
+
+// call runs fn serialised; cancelling ctx mid call force-closes the client,
+// which ends the receiver session.
+func (a *AirPlay) call(ctx context.Context, fn func(context.Context) error) error {
+	if ctx == nil {
+		return errors.New("AirPlay context required")
+	}
+	return interruptibleCall(ctx, &a.mu, a.client.ForceClose, func() error { return fn(ctx) })
+}
+
+func (a *AirPlay) connect(ctx context.Context) error {
+	return airplayErr("AirPlay.Connect", a.call(ctx, a.client.Connect))
+}
+
+// Load plays req and returns once the receiver plays it. A receiver that
+// never starts it fails with playback.ErrAirPlayNotStarted, one that drops it
+// with playback.ErrAirPlayFailed.
+func (a *AirPlay) Load(ctx context.Context, req playback.LoadRequest) error {
+	return a.load(ctx, "AirPlay.Load", req)
+}
+
+// LoadOnExisting is Load: the facade replaces the queued item on the open session.
+func (a *AirPlay) LoadOnExisting(ctx context.Context, req playback.LoadRequest) error {
+	return a.load(ctx, "AirPlay.LoadOnExisting", req)
+}
+
+func (a *AirPlay) load(ctx context.Context, op string, req playback.LoadRequest) error {
+	load := airplayLoadRequest(req)
+	err := a.call(ctx, func(ctx context.Context) error { return a.client.Load(ctx, load) })
+	if err == nil {
+		a.formMu.Lock()
+		a.image, a.live = load.Image, load.Live
+		a.formMu.Unlock()
+		return nil
+	}
+	switch {
+	case ctx.Err() != nil:
+	case errors.Is(err, airplay.ErrCannotFetch):
+		return fmt.Errorf("%s: %w: %w", op, playback.ErrAirPlayCannotFetch, err)
+	case errors.Is(err, airplay.ErrCouldNotPlay):
+		return fmt.Errorf("%s: %w: %w", op, playback.ErrAirPlayNotStarted, err)
+	case errors.Is(err, airplay.ErrRefused):
+		// Stopped or dropped before playing: a verdict on the item, not
+		// the session, which stays for the next load.
+		return fmt.Errorf("%s: %w: %w", op, playback.ErrAirPlayFailed, err)
+	}
+	return airplayErr(op, err)
+}
+
+func (a *AirPlay) loadedForm() (image, live bool) {
+	a.formMu.Lock()
+	defer a.formMu.Unlock()
+	return a.image, a.live
+}
+
+// airplayLoadRequest picks how the receiver queues req. Non-live HLS (the
+// server's growing EVENT playlists, VOD) plays as a file, verified on macOS;
+// live HLS is queued as a stream, which the facade retries as a file when
+// refused. Subtitles reach AirPlay only as the HLS master's WebVTT rendition.
+func airplayLoadRequest(req playback.LoadRequest) airplaycast.LoadRequest {
+	out := airplaycast.LoadRequest{
+		URL: req.MediaURL, Start: time.Duration(max(req.Start, 0)) * time.Second,
+		Live: req.Live, SubtitleTrack: -1, Transcoded: req.Transcode,
+		Duration: time.Duration(max(req.Duration, 0) * float64(time.Second)),
+	}
+	hls := utils.IsHLSStream(req.MediaURL, req.MediaType)
+	switch {
+	case strings.HasPrefix(strings.ToLower(req.MediaType), "image/"):
+		out.Image, out.MediaType = true, airplay.MediaTypeFile
+	case hls && req.Live:
+		out.MediaType = airplay.MediaTypeStreaming
+	case hls, strings.TrimSpace(req.MediaType) != "":
+		out.MediaType = airplay.MediaTypeFile
+	}
+	if hls && (req.SubtitleURL != "" || req.TorrentSubtitleURL != "") {
+		out.SubtitleTrack = 0
+	}
+	return out
+}
+
+// Play resumes a paused item; it does nothing while the item plays.
+func (a *AirPlay) Play(ctx context.Context) error {
+	return airplayErr("AirPlay.Play", a.call(ctx, a.client.Play))
+}
+
+func (a *AirPlay) Pause(ctx context.Context) error {
+	return airplayErr("AirPlay.Pause", a.call(ctx, a.client.Pause))
+}
+
+// Stop ends the receiver session; the next Load reconnects.
+func (a *AirPlay) Stop(ctx context.Context) error {
+	return airplayErr("AirPlay.Stop", a.call(ctx, func(context.Context) error { return a.client.Stop() }))
+}
+
+func (a *AirPlay) Seek(ctx context.Context, seconds int) error {
+	return airplayErr("AirPlay.Seek", a.call(ctx, func(ctx context.Context) error { return a.client.Seek(ctx, seconds) }))
+}
+
+// Close ends the client for good; running calls are cut short first.
+func (a *AirPlay) Close(ctx context.Context) error {
+	_ = a.client.ForceClose()
+	return airplayErr("AirPlay.Close", a.call(ctx, func(context.Context) error { return a.client.Close() }))
+}
+
+func (a *AirPlay) Volume(ctx context.Context) (int, error) {
+	var volume int
+	err := a.call(ctx, func(ctx context.Context) error {
+		var err error
+		volume, err = a.client.Volume(ctx)
+		return err
+	})
+	return volume, airplayErr("AirPlay.Volume", err)
+}
+
+func (a *AirPlay) SetVolume(ctx context.Context, volume int) error {
+	return airplayErr("AirPlay.SetVolume", a.call(ctx, func(ctx context.Context) error { return a.client.SetVolume(ctx, volume) }))
+}
+
+// SetMute silences the receiver (it has no mute flag) or restores the level.
+func (a *AirPlay) SetMute(ctx context.Context, muted bool) error {
+	return airplayErr("AirPlay.SetMute", a.call(ctx, func(ctx context.Context) error { return a.client.SetMuted(ctx, muted) }))
+}
+
+// Status never closes the session: a cancelled poll only returns.
+func (a *AirPlay) Status(ctx context.Context) (playback.AirPlayStatus, error) {
+	if ctx == nil {
+		return playback.AirPlayStatus{}, errors.New("AirPlay context required")
+	}
+	st, err := a.client.GetStatus(ctx)
+	if err != nil {
+		return playback.AirPlayStatus{}, fmt.Errorf("AirPlay.Status: %w", err)
+	}
+	return playback.AirPlayStatus{
+		PlayerState: st.PlayerState, IdleReason: st.IdleReason,
+		Current: int(st.Current), Duration: int(st.Duration), SeekableEnd: int(st.SeekableEnd),
+		ItemID: st.ItemID, Live: st.Live,
+		Volume: st.Volume, VolumeKnown: st.VolumeKnown, Muted: st.Muted,
+	}, nil
+}
+
+// airplayErr maps facade failures onto the playback sentinels the controller
+// reports as codes.
+func airplayErr(op string, err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, airplaycast.ErrPairingRequired):
+		return fmt.Errorf("%s: %w: %w", op, playback.ErrPairingRequired, err)
+	case airplaycast.NotAccepted(err):
+		return fmt.Errorf("%s: %w: %w", op, playback.ErrNotAccepted, err)
+	// Fixable on this computer: not "unsupported" like other ErrNeedsPTP.
+	case errors.Is(err, airplay.ErrPTPPorts):
+		return fmt.Errorf("%s: %w: %w", op, playback.ErrAirPlayPTPPorts, err)
+	case errors.Is(err, airplay.ErrNoPTPReply):
+		return fmt.Errorf("%s: %w: %w", op, playback.ErrAirPlayNoPTPReply, err)
+	case errors.Is(err, airplay.ErrSetupRefused):
+		return fmt.Errorf("%s: %w: %w", op, playback.ErrAirPlaySetupRefused, err)
+	case errors.Is(err, airplaycast.ErrUnsupportedReceiver), errors.Is(err, airplaycast.ErrVolumeUnsupported),
+		errors.Is(err, airplay.ErrNeedsPTP):
+		return fmt.Errorf("%s: %w: %w", op, playback.ErrUnsupported, err)
+	case errors.Is(err, airplaycast.ErrNotSeekable):
+		return fmt.Errorf("%s: %w: %w", op, playback.ErrSeekUnsupported, err)
+	}
+	return fmt.Errorf("%s: %w", op, err)
+}
+
 type Factory struct {
 	LogOutput   io.Writer
 	CallbackURL CallbackURLProvider
 	Callbacks   *CallbackBridge
+	// AirPlayStore holds AirPlay pairings; nil means none are stored.
+	AirPlayStore airplaycreds.Store
+	// AirPlayAcceptPrompt runs, from the dialing goroutine, while a receiver
+	// holds the connection behind its "would like to AirPlay" prompt.
+	AirPlayAcceptPrompt func(playback.Device)
+	// FFmpegPath decodes AirPlay speaker audio; empty is the platform default.
+	FFmpegPath string
+
+	// Test seams; nil uses the network.
+	airplayDial      airplaycast.Dialer
+	airplayDialAudio airplaycast.AudioDialer
+	airplayProbe     airplaycast.ProbeFunc
 }
 
 func (f *Factory) Open(ctx context.Context, device playback.Device) (playback.Transport, error) {
@@ -816,9 +1026,51 @@ func (f *Factory) Open(ctx context.Context, device playback.Device) (playback.Tr
 			return nil, err
 		}
 		return cast, nil
+	case devices.DeviceTypeAirPlay:
+		ap, err := f.openAirPlay(ctx, device)
+		if err != nil {
+			return nil, err // no typed-nil transport
+		}
+		return ap, nil
 	default:
 		return nil, fmt.Errorf("unsupported renderer protocol %q", device.Protocol)
 	}
+}
+
+// openAirPlay connects with stored or transient credentials; a receiver that
+// needs a PIN pairing fails with playback.ErrPairingRequired.
+func (f *Factory) openAirPlay(ctx context.Context, device playback.Device) (*AirPlay, error) {
+	info, mode := airplayReceiver(device)
+	cfg := airplaycast.Config{
+		Addr: device.Endpoint, PairingID: device.PairingID, Name: device.Name,
+		DeviceID: info.DeviceID, Model: info.Model,
+		Mode: mode, Store: f.AirPlayStore,
+		Dial: f.airplayDial, Probe: f.airplayProbe,
+		// Speakers stream the served media's audio, decoded here.
+		AudioOnly: device.AudioOnly, FFmpegPath: f.FFmpegPath, DialAudio: f.airplayDialAudio,
+	}
+	if f.LogOutput != nil {
+		cfg.Logger = logging.NewJSON(f.LogOutput)
+	}
+	if prompt := f.AirPlayAcceptPrompt; prompt != nil {
+		cfg.OnAcceptPrompt = func() { prompt(device) }
+	}
+	ap := newAirPlay(airplaycast.New(cfg))
+	if err := ap.connect(ctx); err != nil {
+		_ = ap.client.ForceClose()
+		return nil, fmt.Errorf("Factory.Open: %w", err)
+	}
+	return ap, nil
+}
+
+// airplayReceiver is what discovery announced and its mode; unknown makes the
+// facade probe the receiver.
+func airplayReceiver(device playback.Device) (airplay.ReceiverInfo, airplay.PairingMode) {
+	if info, ok := devices.AirPlayReceiverFor(device.PairingID, device.Endpoint); ok {
+		return info, info.PairingMode()
+	}
+	// A GUI-managed child runs no discovery; the parent sends what it saw.
+	return airplay.ReceiverInfo{DeviceID: device.DeviceID, Model: device.Model}, airplay.ParsePairingMode(device.PairingMode)
 }
 
 func RunMonitor(ctx context.Context, cfg playback.MonitorConfig, device playback.Device, transport playback.Transport) {
@@ -840,6 +1092,11 @@ func RunMonitor(ctx context.Context, cfg playback.MonitorConfig, device playback
 		playback.RunDLNAMonitor(ctx, cfg, typed, callbacks)
 	case *Chromecast:
 		playback.RunChromecastMonitor(ctx, playback.ChromecastMonitorConfig{MonitorConfig: cfg}, typed)
+	case *AirPlay:
+		image, live := typed.loadedForm()
+		playback.RunAirPlayMonitor(ctx, playback.AirPlayMonitorConfig{
+			MonitorConfig: cfg, Image: image, Live: live, Transcoding: cfg.AirPlayTranscoding,
+		}, typed)
 	default:
 		sink.HandleMonitorEvent(ctx, playback.MonitorEvent{Generation: generation, Terminal: playback.TerminalError, Err: fmt.Errorf("monitor unavailable for %s", device.Protocol)})
 	}
@@ -853,4 +1110,6 @@ var (
 	_ playback.Transport                 = (*DLNA)(nil)
 	_ playback.ChromecastTransport       = (*Chromecast)(nil)
 	_ playback.Transport                 = (*Chromecast)(nil)
+	_ playback.AirPlayTransport          = (*AirPlay)(nil)
+	_ playback.Transport                 = (*AirPlay)(nil)
 )

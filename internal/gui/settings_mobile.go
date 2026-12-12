@@ -83,10 +83,13 @@ func mobileSettingsWindow(s *FyneScreen) (fyne.CanvasObject, func()) {
 		rememberPlayback,
 		container.NewHBox(clearPlaybackHistory),
 	)
+	airplayPairings, refreshAirPlayPairings := newMobileAirPlayPairings(s)
 	settings := []fyne.CanvasObject{
 		newMobileSettingsSection(lang.L("General"), generalSettings),
 		widget.NewSeparator(),
 		newMobileSettingsSection(lang.L("Playback"), playbackSettings),
+		widget.NewSeparator(),
+		newMobileSettingsSection(lang.L("AirPlay Pairings"), airplayPairings),
 	}
 
 	batterySettings, refreshBatterySettings := newBatteryOptimizationSettings()
@@ -97,5 +100,44 @@ func mobileSettingsWindow(s *FyneScreen) (fyne.CanvasObject, func()) {
 	return container.NewVBox(settings...), func() {
 		refreshBatterySettings()
 		refreshRelaxedDiscovery()
+		refreshAirPlayPairings()
 	}
+}
+
+// newMobileAirPlayPairings lists the paired AirPlay receivers, each with a
+// confirmed Forget. The returned func reloads the list (pairing happens on
+// the main tab). Both run on the UI thread.
+func newMobileAirPlayPairings(s *FyneScreen) (fyne.CanvasObject, func()) {
+	list := container.NewVBox()
+	var reload func()
+	reload = func() {
+		list.RemoveAll()
+		store := airplayCredentialStore(s)
+		if store == nil {
+			list.Add(widget.NewLabel(lang.L("No paired AirPlay receivers")))
+			return
+		}
+		records, err := store.List()
+		switch {
+		case err != nil:
+			msg := widget.NewLabel(err.Error())
+			msg.Wrapping = fyne.TextWrapWord
+			list.Add(msg)
+			return
+		case len(records) == 0:
+			list.Add(widget.NewLabel(lang.L("No paired AirPlay receivers")))
+			return
+		}
+		sortAirPlayPairings(records)
+		for _, record := range records {
+			list.Add(airplayPairingRow(s.Current, record, func() {
+				if err := store.Forget(record.ReceiverID); err != nil {
+					dialog.ShowError(err, s.Current)
+				}
+				reload()
+			}))
+		}
+	}
+	reload()
+	return list, reload
 }
