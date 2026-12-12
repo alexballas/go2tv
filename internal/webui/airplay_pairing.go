@@ -278,7 +278,7 @@ func pairFailure(err error, dto airplayPairDTO, rec airplaycreds.Record) string 
 		return "Wrong password. Start pairing again to retry."
 	case errors.Is(err, airplay.ErrWrongPIN):
 		return "Wrong PIN. Start pairing again for a new PIN."
-	case errors.Is(err, airplay.ErrPairingDeclined), errors.Is(err, airplay.ErrNotAccepted):
+	case airplaycast.NotAccepted(err):
 		return name + " did not accept the pairing request."
 	case errors.Is(err, airplay.ErrPairingBackoff):
 		return name + " refuses new pairings for a while. Try again later."

@@ -25,3 +25,9 @@ var (
 	// ErrNotSeekable reports a seek on a live item or one with no seekable range.
 	ErrNotSeekable = airplay.ErrNotSeekable
 )
+
+// NotAccepted reports a receiver whose accept prompt went unanswered or was
+// declined; a reconnect can show it again.
+func NotAccepted(err error) bool {
+	return errors.Is(err, airplay.ErrNotAccepted) || errors.Is(err, airplay.ErrPairingDeclined)
+}
