@@ -391,7 +391,8 @@ func (c *Client) dialLocked(ctx context.Context) error {
 	}
 	auth := *c.auth
 	c.log.Debug("airplay: dialing", "addr", c.addr, "receiver", c.cfg.Name,
-		"stored_credentials", auth.Creds != nil, "transient", auth.Transient, "speaker", c.cfg.AudioOnly)
+		"stored_credentials", auth.Creds != nil, "stored_password", auth.Password != "",
+		"transient", auth.Transient, "speaker", c.cfg.AudioOnly)
 	sess, err := c.dialSession(ctx, auth)
 	if err != nil {
 		err = c.dialError(auth, err)
