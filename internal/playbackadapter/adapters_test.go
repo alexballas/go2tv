@@ -916,7 +916,8 @@ func TestAirPlayLoadVerdict(t *testing.T) {
 		{"start timeout is unplayable", fmt.Errorf("%w: %w", airplay.ErrCouldNotPlay, airplay.ErrStartTimeout), true, airplay.ErrStartTimeout},
 		// A transcode retry cannot fix an unreachable media server.
 		{"receiver cannot fetch is no codec verdict", airplay.ErrCannotFetch, false, playback.ErrAirPlayCannotFetch},
-		{"refused item is no codec verdict", airplay.ErrRefused, false, airplay.ErrRefused},
+		// A verdict on the item: the session stays for the next load.
+		{"refused item is no codec verdict", airplay.ErrRefused, false, playback.ErrAirPlayFailed},
 		// The Web UI must say the speaker is unsupported, not that the media is.
 		{"PTP-only speaker is unsupported", airplay.ErrNeedsPTP, false, playback.ErrUnsupported},
 		// Fixable on this computer: the Web UI must name the ports, not "unsupported".
