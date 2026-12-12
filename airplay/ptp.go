@@ -420,12 +420,7 @@ func ptpFollowUp(clockID uint64, seq uint16, sent uint64) []byte {
 
 // ptpDelayResp answers a Delay_Req received at rx.
 func ptpDelayResp(clockID uint64, req []byte, rx uint64) []byte {
-	b := make([]byte, ptpHeaderLen+20)
-	ptpHeader(b, ptpMsgDelayResp, ptpFlagUnicast|ptpFlagTimescale|ptpFlagTwoStep, clockID,
-		binary.BigEndian.Uint16(req[30:]), 0, ptpLogSyncInterval)
-	ptpTimestamp(b[ptpHeaderLen:], rx)
-	copy(b[ptpHeaderLen+10:], req[20:30]) // requestingPortIdentity
-	return b
+	return ptpResponse(clockID, ptpMsgDelayResp, ptpFlagUnicast|ptpFlagTimescale|ptpFlagTwoStep, req, rx)
 }
 
 // ptpPdelayResp builds a Pdelay_Resp (ts: when the request came) or its
@@ -435,10 +430,16 @@ func ptpPdelayResp(clockID uint64, msgType byte, req []byte, ts uint64) []byte {
 	if msgType == ptpMsgPdelayResp {
 		flags |= ptpFlagTwoStep
 	}
+	return ptpResponse(clockID, msgType, flags, req, ts)
+}
+
+// ptpResponse answers req with its sequence number, ts and the requester's
+// port identity.
+func ptpResponse(clockID uint64, msgType byte, flags uint16, req []byte, ts uint64) []byte {
 	b := make([]byte, ptpHeaderLen+20)
 	ptpHeader(b, msgType, flags, clockID, binary.BigEndian.Uint16(req[30:]), 0, ptpLogSyncInterval)
 	ptpTimestamp(b[ptpHeaderLen:], ts)
-	copy(b[ptpHeaderLen+10:], req[20:30])
+	copy(b[ptpHeaderLen+10:], req[20:30]) // requestingPortIdentity
 	return b
 }
 

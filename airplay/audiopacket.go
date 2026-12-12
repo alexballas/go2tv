@@ -4,8 +4,6 @@ import (
 	"crypto/cipher"
 	"encoding/binary"
 	"time"
-
-	"golang.org/x/crypto/chacha20poly1305"
 )
 
 // AudioSession input: interleaved signed 16-bit little-endian PCM.
@@ -76,8 +74,7 @@ func sealAudio(aead cipher.AEAD, seq uint16, rtp, ssrc uint32, marker bool, nonc
 	binary.BigEndian.PutUint16(pkt[2:], seq)
 	binary.BigEndian.PutUint32(pkt[4:], rtp)
 	binary.BigEndian.PutUint32(pkt[8:], ssrc)
-	n := make([]byte, chacha20poly1305.NonceSize)
-	binary.LittleEndian.PutUint64(n[4:], nonce)
+	n := counterNonce(nonce)
 	pkt = aead.Seal(pkt, n, payload, pkt[4:rtpHeaderLen])
 	return append(pkt, n[4:]...)
 }

@@ -2,6 +2,7 @@ package airplay
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdh"
 	"crypto/ed25519"
@@ -353,11 +354,7 @@ func pairTransient(ctx context.Context, c *rtspConn, password string) ([]byte, e
 	if _, err := rand.Read(a); err != nil {
 		return nil, fmt.Errorf("pairTransient: %w", err)
 	}
-	pin := transientPIN
-	if password != "" {
-		pin = password
-	}
-	srp, err := newSRPClient(a, pin, salt, pubB)
+	srp, err := newSRPClient(a, cmp.Or(password, transientPIN), salt, pubB)
 	if err != nil {
 		return nil, fmt.Errorf("pairTransient: %w", err)
 	}

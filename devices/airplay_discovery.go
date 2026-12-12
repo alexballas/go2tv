@@ -186,11 +186,12 @@ func upsertAirPlayFromMDNSEntry(entry *mdns.ServiceEntry) {
 		// A listed receiver that now needs a password (say) leaves the list.
 		apMu.Lock()
 		prev, cached := airplayDevices[info.PairingID]
-		if cached && prev.addr == address {
+		listed := cached && prev.addr == address
+		if listed {
 			delete(airplayDevices, info.PairingID)
 		}
 		apMu.Unlock()
-		if cached && prev.addr == address {
+		if listed {
 			feed.publish()
 		}
 		return
@@ -245,7 +246,7 @@ func evictAirPlayHost(host string) bool {
 	defer apMu.Unlock()
 	removed := false
 	for id, device := range airplayDevices {
-		if h, _, err := net.SplitHostPort(device.addr); err == nil && h == host {
+		if onHost(device.addr, host) {
 			delete(airplayDevices, id)
 			removed = true
 		}
@@ -264,7 +265,7 @@ func airplayCacheFull(host string) bool {
 	}
 	perIP := 0
 	for _, device := range airplayDevices {
-		if h, _, err := net.SplitHostPort(device.addr); err == nil && h == host {
+		if onHost(device.addr, host) {
 			perIP++
 		}
 	}

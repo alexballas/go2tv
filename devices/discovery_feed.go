@@ -125,24 +125,15 @@ func (f *discoveryFeed) publish() {
 	}
 }
 
-func (f *discoveryFeed) notifyDLNAScan() {
-	f.mu.Lock()
-	close(f.dlnaScan)
-	f.dlnaScan = make(chan struct{})
-	f.mu.Unlock()
-}
+func (f *discoveryFeed) notifyDLNAScan()       { f.notifyScan(&f.dlnaScan) }
+func (f *discoveryFeed) notifyChromecastScan() { f.notifyScan(&f.ccScan) }
+func (f *discoveryFeed) notifyAirPlayScan()    { f.notifyScan(&f.apScan) }
 
-func (f *discoveryFeed) notifyChromecastScan() {
+// notifyScan wakes the waiters on *scan and arms a fresh channel.
+func (f *discoveryFeed) notifyScan(scan *chan struct{}) {
 	f.mu.Lock()
-	close(f.ccScan)
-	f.ccScan = make(chan struct{})
-	f.mu.Unlock()
-}
-
-func (f *discoveryFeed) notifyAirPlayScan() {
-	f.mu.Lock()
-	close(f.apScan)
-	f.apScan = make(chan struct{})
+	close(*scan)
+	*scan = make(chan struct{})
 	f.mu.Unlock()
 }
 

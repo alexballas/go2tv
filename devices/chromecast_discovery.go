@@ -114,11 +114,17 @@ func chromecastCacheFull(host string) bool {
 	}
 	perIP := 0
 	for address := range chromeCastDevices {
-		if h, _, err := net.SplitHostPort(address); err == nil && h == host {
+		if onHost(address, host) {
 			perIP++
 		}
 	}
 	return perIP >= maxChromecastsPerIP
+}
+
+// onHost reports whether the "host:port" addr is on host.
+func onHost(addr, host string) bool {
+	h, _, err := net.SplitHostPort(addr)
+	return err == nil && h == host
 }
 
 // finishChromecastRound records a completed mDNS query round and expires

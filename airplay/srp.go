@@ -58,7 +58,7 @@ func srpPad(v *big.Int) []byte {
 
 // srpClient holds the client side of one SRP-6a exchange.
 type srpClient struct {
-	a, A *big.Int
+	A *big.Int
 	// K is the session key, M1 the client proof, m2 the expected server proof.
 	K, M1, m2 []byte
 }
@@ -95,7 +95,7 @@ func newSRPClient(private []byte, pin string, salt, serverPub []byte) (*srpClien
 	M1 := srpHash(hNxorG, hI, salt, A, B, K)
 	m2 := srpHash(A, M1, K)
 
-	return &srpClient{a: a, A: A, K: K, M1: M1, m2: m2}, nil
+	return &srpClient{A: A, K: K, M1: M1, m2: m2}, nil
 }
 
 func (c *srpClient) verifyServer(proof []byte) error {
