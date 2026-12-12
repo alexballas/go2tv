@@ -2,7 +2,6 @@ package utils
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -131,10 +130,7 @@ func TestSubtitlesForPlaybackSeekKeepsInjectedSettings(t *testing.T) {
 }
 
 func TestASSOverrideCleanupForReceivers(t *testing.T) {
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Skip("ffmpeg unavailable")
-	}
+	ffmpeg := requireFFmpeg(t)
 	header := `[Script Info]
 ScriptType: v4.00+
 [V4+ Styles]
@@ -174,10 +170,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 }
 
 func TestASSToWebVTTInjectsAlignment(t *testing.T) {
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Skip("ffmpeg unavailable")
-	}
+	ffmpeg := requireFFmpeg(t)
 	// Style Alignment=2 (default) keeps inline {\anN} in FFmpeg SRT output.
 	script := `[Script Info]
 ScriptType: v4.00+

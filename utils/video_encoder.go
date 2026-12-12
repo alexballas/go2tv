@@ -71,7 +71,7 @@ func selectTranscodeVideoEncoder(ffmpegPath string, profile videoEncoderProfile)
 		return cached.(videoEncoderPlan), nil
 	}
 
-	plan, err := selectTranscodeEncoderNoCache(ffmpegPath, profile)
+	plan, err := selectTranscodeEncoderCandidates(ffmpegPath, profile, transcodeHardwareEncoderCandidates(profile))
 	if err != nil {
 		return videoEncoderPlan{}, err
 	}
@@ -82,10 +82,6 @@ func selectTranscodeVideoEncoder(ffmpegPath string, profile videoEncoderProfile)
 
 func transcodeEncoderCacheKey(ffmpegPath string, profile videoEncoderProfile) string {
 	return ffmpegPath + "|" + string(profile)
-}
-
-func selectTranscodeEncoderNoCache(ffmpegPath string, profile videoEncoderProfile) (videoEncoderPlan, error) {
-	return selectTranscodeEncoderCandidates(ffmpegPath, profile, transcodeHardwareEncoderCandidates(profile))
 }
 
 func selectTranscodeEncoderCandidates(ffmpegPath string, profile videoEncoderProfile, candidates []videoEncoderPlan) (videoEncoderPlan, error) {
@@ -659,7 +655,7 @@ func probeTranscodeVideoEncoder(ffmpegPath string, plan videoEncoderPlan) error 
 		return fmt.Errorf("probe timeout after %s", transcodeEncoderProbeTimeout)
 	}
 	if err != nil {
-		return fmt.Errorf("probe failed: %w: %s", err, tailFFmpegStderr(strings.TrimSpace(stderr.String())))
+		return fmt.Errorf("probe failed: %w: %s", err, tailFFmpegStderr(stderr.String()))
 	}
 
 	return nil

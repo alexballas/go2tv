@@ -652,10 +652,10 @@ func (b *builder) ownSource() bool {
 func (b *builder) subtitles(s *utils.MediaStreams, in *utils.AirPlayDecisionInput) (note string, err error) {
 	req := b.req
 	switch {
-	case req.SubtitlePath == "" && req.EmbeddedSubtitle < 0 && req.TorrentSource == nil:
+	case !wantsSubtitles(req) && req.TorrentSource == nil:
 		return "", nil
 	case !b.have:
-		if req.SubtitlePath != "" || req.EmbeddedSubtitle >= 0 {
+		if wantsSubtitles(req) {
 			return "subtitles need FFmpeg", nil
 		}
 		return "", nil

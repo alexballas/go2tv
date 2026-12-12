@@ -40,12 +40,8 @@ func ServeAudioPCMStream(ctx context.Context, w io.Writer, input any, ff *exec.C
 	if opts == nil {
 		return ErrInvalidInput
 	}
-	audio := "0:a:0" // no "?": media without audio must fail
-	if opts.AudioTrack > 0 {
-		audio = audioStreamMap(opts.AudioTrack)
-	}
 	return serveAudio(ctx, w, input, ff, opts, true,
-		"-map", audio, "-vn", "-sn", "-dn", "-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2", "-f", "s16le", "pipe:1")
+		"-map", requiredAudioStreamMap(opts.AudioTrack), "-vn", "-sn", "-dn", "-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2", "-f", "s16le", "pipe:1")
 }
 
 // OpenAudioPCM runs ServeAudioPCMStream in the background and returns its

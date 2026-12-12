@@ -275,21 +275,7 @@ func (s *HTTPserver) ServeMediaHandler() http.HandlerFunc {
 		// A receiver that stops reading (Wi-Fi drop, power cycle) leaves a
 		// half-open socket; cancellation must still fail its pending writes,
 		// or the encoder copying into it can never be reaped.
-		var writeMu sync.Mutex
-		responded := false
-		stopDeadline := context.AfterFunc(ctx, func() {
-			writeMu.Lock()
-			defer writeMu.Unlock()
-			if !responded {
-				_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
-			}
-		})
-		defer func() {
-			stopDeadline()
-			writeMu.Lock()
-			responded = true
-			writeMu.Unlock()
-		}()
+		defer FailWritesOnCancel(ctx, w)()
 		requestPathLower := strings.ToLower(r.URL.Path)
 
 		// Add CORS headers for subtitle files (needed for Chromecast)

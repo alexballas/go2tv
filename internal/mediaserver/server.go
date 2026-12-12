@@ -54,6 +54,13 @@ type activeRequest struct {
 	path   string
 }
 
+func (a activeRequest) stop() {
+	a.cancel()
+	if a.closer != nil {
+		_ = a.closer.Close()
+	}
+}
+
 type route struct {
 	id        string
 	path      string
@@ -67,6 +74,11 @@ type route struct {
 	live      *playback.LiveSource
 	// dir serves an AirPlay HLS work dir under path (a prefix).
 	dir string
+}
+
+// airPlay reports AirPlay output, which is deleted right after removal.
+func (r route) airPlay() bool {
+	return r.dir != "" || r.request.Target.Protocol == protocolAirPlay
 }
 
 // Server owns one renderer-facing listener and one playback session at a time.
@@ -427,14 +439,10 @@ func (s *Server) Remove(_ context.Context, id string) error {
 	removed := s.routes[path]
 	delete(s.routes, path)
 	// AirPlay output is deleted right after removal: release its files.
-	if removed.dir != "" || removed.request.Target.Protocol == protocolAirPlay {
+	if removed.airPlay() {
 		for _, active := range s.active {
-			if active.path != path {
-				continue
-			}
-			active.cancel()
-			if active.closer != nil {
-				_ = active.closer.Close()
+			if active.path == path {
+				active.stop()
 			}
 		}
 	}
@@ -450,10 +458,7 @@ func (s *Server) Stop(_ context.Context) error {
 	listener := s.listener
 	httpServer := s.http
 	for _, active := range s.active {
-		active.cancel()
-		if active.closer != nil {
-			_ = active.closer.Close()
-		}
+		active.stop()
 	}
 	s.routes = make(map[string]route)
 	s.byID = make(map[string]string)
@@ -563,7 +568,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, request *http.Request) {
 		s.mu.Unlock()
 	}()
 
-	if r.dir != "" || r.request.Target.Protocol == protocolAirPlay {
+	if r.airPlay() {
 		// Remove deletes AirPlay output: fail writes stalled on the receiver.
 		defer httphandlers.FailWritesOnCancel(ctx, w)()
 	}
