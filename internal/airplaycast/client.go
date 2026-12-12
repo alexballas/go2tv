@@ -396,8 +396,7 @@ func (c *Client) dialLocked(ctx context.Context) error {
 	sess, err := c.dialSession(ctx, auth)
 	if err != nil {
 		err = c.dialError(auth, err)
-		if auth.Creds != nil && c.mode == airplay.PairingTransient && ctx.Err() == nil &&
-			(errors.Is(err, airplay.ErrCredentialsRevoked) || errors.Is(err, airplay.ErrReceiverIdentity)) {
+		if auth.Creds != nil && c.mode == airplay.PairingTransient && ctx.Err() == nil && credsRejected(err) {
 			// The stale pairing is forgotten; a PIN-less receiver needs none.
 			c.log.Info("airplay: stored pairing rejected, connecting PIN-less", "addr", c.addr, "error", err)
 			c.auth, c.recordID = &airplay.Auth{Transient: true}, ""
@@ -428,7 +427,7 @@ func (c *Client) dialSession(ctx context.Context, auth airplay.Auth) (Session, e
 // dialError maps auth failures that a (re)pairing fixes to ErrPairingRequired.
 func (c *Client) dialError(auth airplay.Auth, err error) error {
 	switch {
-	case auth.Creds != nil && (errors.Is(err, airplay.ErrCredentialsRevoked) || errors.Is(err, airplay.ErrReceiverIdentity)):
+	case auth.Creds != nil && credsRejected(err):
 		c.forget(c.recordID)
 		c.auth = nil
 		return fmt.Errorf("%w: %w", ErrPairingRequired, err)
@@ -445,6 +444,11 @@ func (c *Client) dialError(auth airplay.Auth, err error) error {
 		return fmt.Errorf("%w: %w", ErrPairingRequired, err)
 	}
 	return err
+}
+
+// credsRejected reports a receiver that no longer accepts the stored pairing.
+func credsRejected(err error) bool {
+	return errors.Is(err, airplay.ErrCredentialsRevoked) || errors.Is(err, airplay.ErrReceiverIdentity)
 }
 
 // transientRefused reports a receiver that wants a PIN pairing instead.
