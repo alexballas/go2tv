@@ -1281,11 +1281,7 @@ func airplayMuteAction(screen *FyneScreen, muted bool) {
 		airplayControlFailed(screen, err, "could not send mute action")
 		return
 	}
-	if muted {
-		setMuteUnmuteView("Unmute", screen)
-		return
-	}
-	setMuteUnmuteView("Mute", screen)
+	airplayShowMuted(screen, muted)
 }
 
 // airplayControlFailed reports a failed AirPlay volume call; fallback is the
