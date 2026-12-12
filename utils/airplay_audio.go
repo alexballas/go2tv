@@ -46,14 +46,10 @@ func TranscodeAudioFile(ctx context.Context, ffmpegPath string, input any, audio
 // audioFileArgs maps exactly the chosen track: FFmpeg's default picks the
 // highest-channel stream, and cover art must not become a video track.
 func audioFileArgs(ffmpegPath, in string, track int, out string) []string {
-	audio := "0:a:0"
-	if track > 0 {
-		audio = audioStreamMap(track)
-	}
 	return []string{
 		ffmpegPath, "-hide_banner", "-nostats", "-loglevel", "error",
 		"-i", in,
-		"-map", audio,
+		"-map", requiredAudioStreamMap(track),
 		"-vn", "-sn", "-dn",
 		"-c:a", "aac", "-profile:a", "aac_low", "-b:a", "256k", "-ar", "48000", "-ac", "2",
 		"-movflags", "+faststart",
