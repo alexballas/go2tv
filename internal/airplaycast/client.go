@@ -285,18 +285,7 @@ func (c *Client) connectLocked(ctx context.Context) error {
 
 // resolveAuth picks stored credentials, else transient, else fails.
 func (c *Client) resolveAuth(ctx context.Context) (airplay.Auth, string, error) {
-	keys := []airplaycreds.Key{{ReceiverID: c.cfg.PairingID, Addr: c.addr}}
-	if c.cfg.PairingID != "" {
-		// Receivers without psi announce their deviceid as pairing id. No
-		// Addr here: an address match must not override the id.
-		keys = append(keys, airplaycreds.Key{DeviceID: c.cfg.PairingID})
-	}
-	if c.cfg.DeviceID != "" {
-		// With the pairing id, so a reset identity's record is not used, and
-		// the addr, so another receiver sharing the host's MAC is not.
-		keys = append(keys, airplaycreds.Key{ReceiverID: c.cfg.PairingID, DeviceID: c.cfg.DeviceID, Addr: c.addr})
-	}
-	rec, key, ok, err := c.lookup(keys...)
+	rec, key, ok, err := c.lookup(StoreKeys(c.cfg.PairingID, c.cfg.DeviceID, c.addr)...)
 	if err != nil {
 		return airplay.Auth{}, "", err
 	}
@@ -347,6 +336,23 @@ func (c *Client) resolveAuth(ctx context.Context) (airplay.Auth, string, error) 
 		return airplay.Auth{}, "", ErrUnsupportedReceiver
 	}
 	return airplay.Auth{}, "", ErrPairingRequired
+}
+
+// StoreKeys are the store keys of a receiver's pairing, in lookup order:
+// pairingID (else addr, a host:port), pairingID as deviceid, then deviceID.
+func StoreKeys(pairingID, deviceID, addr string) []airplaycreds.Key {
+	keys := []airplaycreds.Key{{ReceiverID: pairingID, Addr: addr}}
+	if pairingID != "" {
+		// Receivers without psi announce their deviceid as pairing id. No
+		// Addr here: an address match must not override the id.
+		keys = append(keys, airplaycreds.Key{DeviceID: pairingID})
+	}
+	if deviceID != "" {
+		// With the pairing id, so a reset identity's record is not used, and
+		// the addr, so another receiver sharing the host's MAC is not.
+		keys = append(keys, airplaycreds.Key{ReceiverID: pairingID, DeviceID: deviceID, Addr: addr})
+	}
+	return keys
 }
 
 func sameID(a, b string) bool {

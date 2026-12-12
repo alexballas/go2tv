@@ -387,14 +387,7 @@ func (h *Handler) airplayNeedsPairing(d playback.Device) bool {
 		return false
 	}
 	pairingID := cmp.Or(d.PairingID, info.PairingID)
-	keys := []airplaycreds.Key{{ReceiverID: pairingID, Addr: endpointHost(d.Endpoint)}}
-	if pairingID != "" {
-		keys = append(keys, airplaycreds.Key{DeviceID: pairingID})
-	}
-	if info.DeviceID != "" {
-		keys = append(keys, airplaycreds.Key{ReceiverID: pairingID, DeviceID: info.DeviceID, Addr: endpointHost(d.Endpoint)})
-	}
-	for _, key := range keys {
+	for _, key := range airplaycast.StoreKeys(pairingID, info.DeviceID, endpointHost(d.Endpoint)) {
 		if _, ok, err := store.Lookup(key); err == nil && ok {
 			return false
 		}
