@@ -181,25 +181,22 @@ func ValidateDevices(devices []Device) error {
 
 // validPairingID accepts empty or short printable ASCII ids (TXT psi/deviceid).
 func validPairingID(id string) bool {
-	if len(id) > MaxPairingIDBytes {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		if id[i] < 0x21 || id[i] > 0x7e {
-			return false
-		}
-	}
-	return true
+	return asciiRange(id, MaxPairingIDBytes, 0x21)
 }
 
 // validModel accepts empty or short printable ASCII models; models may hold
 // spaces ("Era 300").
 func validModel(model string) bool {
-	if len(model) > MaxModelBytes {
+	return asciiRange(model, MaxModelBytes, 0x20)
+}
+
+// asciiRange reports whether s has at most maxLen bytes, each in [low, 0x7e].
+func asciiRange(s string, maxLen int, low byte) bool {
+	if len(s) > maxLen {
 		return false
 	}
-	for i := 0; i < len(model); i++ {
-		if model[i] < 0x20 || model[i] > 0x7e {
+	for i := 0; i < len(s); i++ {
+		if s[i] < low || s[i] > 0x7e {
 			return false
 		}
 	}
