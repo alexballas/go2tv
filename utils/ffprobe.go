@@ -495,7 +495,15 @@ type ffprobeStreams struct {
 			DVProfile    int    `json:"dv_profile"`
 		} `json:"side_data_list"`
 	} `json:"streams"`
+	// Frames are the first decoded frames (probeFrames packets).
+	Frames []struct {
+		StreamIndex   int    `json:"stream_index"`
+		ColorTransfer string `json:"color_transfer"`
+	} `json:"frames"`
 }
+
+// probeFrames is the packets ffprobe decodes for frame color_transfer.
+const probeFrames = "%+#5"
 
 // GetMediaStreamsContext probes every stream of a local path, progressive
 // (torrent) source or http(s) URL.
@@ -603,6 +611,10 @@ func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Read
 		"-loglevel", "error",
 		"-show_streams",
 		"-show_format",
+		// FFmpeg 8.1 keeps a container's partial colour tags over the
+		// codec's (Matroska bt2020nc without a transfer): read the frame's.
+		"-show_entries", "frame=stream_index,color_transfer",
+		"-read_intervals", probeFrames,
 		"-of", "json",
 		in,
 	)
@@ -646,7 +658,7 @@ func parseMediaStreams(output []byte) (*MediaStreams, error) {
 			v := &VideoStream{
 				Codec:         s.CodecName,
 				Tag:           fourCC(s.CodecTag),
-				Profile:       s.Profile,
+				Profile:       profileName(s.CodecName, s.Profile),
 				PixFmt:        s.PixFmt,
 				FieldOrder:    s.FieldOrder,
 				ColorTransfer: s.ColorTransfer,
@@ -658,6 +670,11 @@ func parseMediaStreams(output []byte) (*MediaStreams, error) {
 			}
 			if v.FPS == 0 {
 				v.FPS = frameRate(s.RFrameRate)
+			}
+			for _, f := range info.Frames {
+				if v.ColorTransfer == "" && f.StreamIndex == s.Index {
+					v.ColorTransfer = f.ColorTransfer
+				}
 			}
 			for _, sd := range s.SideDataList {
 				if sd.SideDataType == "DOVI configuration record" {
@@ -686,6 +703,35 @@ func parseMediaStreams(output []byte) (*MediaStreams, error) {
 		return nil, fmt.Errorf("parseMediaStreams: %w", ErrNoMediaStreams)
 	}
 	return result, nil
+}
+
+// Profile names of FFmpeg's libavcodec/profiles.c by AV_PROFILE_* number.
+var (
+	h264Profiles = map[string]string{
+		"66": "Baseline", "578": "Constrained Baseline", "77": "Main", "88": "Extended",
+		"100": "High", "110": "High 10", "2158": "High 10 Intra", "122": "High 4:2:2",
+		"2170": "High 4:2:2 Intra", "144": "High 4:4:4", "244": "High 4:4:4 Predictive",
+		"2292": "High 4:4:4 Intra", "44": "CAVLC 4:4:4", "118": "Multiview High", "128": "Stereo High",
+	}
+	hevcProfiles = map[string]string{
+		"1": "Main", "2": "Main 10", "3": "Main Still Picture", "4": "Rext", "6": "Multiview Main", "9": "Scc",
+	}
+)
+
+// profileName names a numeric profile: FFmpeg built with --enable-small
+// (the Android build) prints "100" for High.
+func profileName(codec, profile string) string {
+	var names map[string]string
+	switch codec {
+	case "h264":
+		names = h264Profiles
+	case "hevc":
+		names = hevcProfiles
+	}
+	if name, ok := names[profile]; ok {
+		return name
+	}
+	return profile
 }
 
 // fourCC drops placeholder tags such as "[0][0][0][0]" (Matroska, TS).
