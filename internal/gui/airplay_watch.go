@@ -134,6 +134,7 @@ func airplayStatusWatcher(screen *FyneScreen, actionID uint64, client *airplayca
 		}
 		if jobErr := airplayJobFailure(media); jobErr != nil {
 			airplayEndItem(screen, actionID, client, airplayWatchFailed, jobErr)
+			airplayJobDied(screen, media)
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), airplayPollTimeout)
@@ -166,14 +167,23 @@ func airplayStatusWatcher(screen *FyneScreen, actionID uint64, client *airplayca
 	}
 }
 
+// airplayCaptureError is a desktop capture failure, shown as is.
+type airplayCaptureError struct{ error }
+
+func (e airplayCaptureError) Unwrap() error { return e.error }
+
 // airplayJobFailure is the error of an HLS job that died mid-item.
 func airplayJobFailure(p *airplaymedia.Prepared) error {
 	if p.Job == nil {
 		return nil
 	}
 	err := p.Job.Err()
-	if err == nil || errors.Is(err, utils.ErrHLSJobClosed) {
+	var capture airplayCaptureError
+	switch {
+	case err == nil || errors.Is(err, utils.ErrHLSJobClosed):
 		return nil
+	case errors.As(err, &capture):
+		return err
 	}
 	return fmt.Errorf("video transcode: %w", err)
 }

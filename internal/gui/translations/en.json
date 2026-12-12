@@ -156,7 +156,6 @@
     "FFmpeg Path": "FFmpeg Path",
     "ffmpeg is required for screencast": "ffmpeg is required for screencast",
     "ffmpeg is required. install it or update ffmpeg path in Settings": "ffmpeg is required. install it or update ffmpeg path in Settings",
-    "screencast currently supports Chromecast and DLNA only": "screencast currently supports Chromecast and DLNA only",
     "screencast is not supported by audio-only device": "screencast is not supported by audio-only device",
     "screencast stream stopped unexpectedly": "screencast stream stopped unexpectedly",
     "Previous": "Previous",
@@ -397,7 +396,7 @@
     "Manage…": "Manage…",
     "No active AirPlay cast": "No active AirPlay cast",
     "No paired AirPlay receivers": "No paired AirPlay receivers",
-    "Screencast/RTMP to AirPlay is not supported yet": "Screencast/RTMP to AirPlay is not supported yet",
+    "RTMP to AirPlay is not supported yet": "RTMP to AirPlay is not supported yet",
     "Will convert audio for AirPlay": "Will convert audio for AirPlay",
     "Will remux for AirPlay": "Will remux for AirPlay",
     "Will transcode for AirPlay": "Will transcode for AirPlay"

@@ -855,15 +855,8 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 	}
 
 	if target.device.deviceType == devices.DeviceTypeAirPlay &&
-		(screen.Screencast || (screen.rtmpServerCheck != nil && screen.rtmpServerCheck.Checked)) {
-		check(screen, errors.New(lang.L("Screencast/RTMP to AirPlay is not supported yet")))
-		startAfreshPlayButton(screen)
-		return
-	}
-
-	if screen.Screencast && target.device.deviceType != devices.DeviceTypeChromecast &&
-		target.device.deviceType != devices.DeviceTypeDLNA {
-		check(screen, errors.New(lang.L("screencast currently supports Chromecast and DLNA only")))
+		screen.rtmpServerCheck != nil && screen.rtmpServerCheck.Checked {
+		check(screen, errors.New(lang.L("RTMP to AirPlay is not supported yet")))
 		startAfreshPlayButton(screen)
 		return
 	}
@@ -898,6 +891,9 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 		// Shares the cast-action generation with Chromecast.
 		actionID := screen.nextChromecastActionID()
 		endAirPlayStartup := airplayBeginStartup(screen, actionID)
+		if screen.Screencast {
+			airplayBeginScreencast(screen, actionID)
+		}
 		permitHandedOff = true
 		go func() {
 			defer finishStartup()
@@ -1472,6 +1468,14 @@ func monitorScreencastFFmpeg(screen *FyneScreen, session screencastSession) {
 	})
 }
 
+// endScreencast stops the screencast once Cast Desktop is unticked.
+func endScreencast(screen *FyneScreen) {
+	// AirPlay first: Stop fences its cast, so closing the capture below
+	// reports no error.
+	stopAirPlayScreencast(screen)
+	stopScreencastSession(screen)
+}
+
 func stopScreencastSession(screen *FyneScreen) {
 	screen.screencastMu.Lock()
 	session := screen.screencastSession
@@ -1501,6 +1505,12 @@ func desktopAirPlayInput(ctx context.Context, screen *FyneScreen) (airplayPlayIn
 	audioMedia, _ := screen.audioTrackMedia()
 	audioTrack, transcode := screen.audioCast(audioMedia, screen.Transcode)
 	in := airplayPlayInput{Burn: screen.castBurnSubtitles, Transcode: transcode, AudioTrack: audioTrack}
+	if screen.Screencast {
+		if err := screen.validateFFmpeg(); err != nil {
+			return in, errors.New(lang.L("ffmpeg is required for screencast"))
+		}
+		return airplayPlayInput{Screencast: true, Live: true, MediaType: "application/vnd.apple.mpegurl"}, nil
+	}
 	if screen.ExternalMediaURL.Checked {
 		return desktopAirPlayURLInput(ctx, screen, in)
 	}

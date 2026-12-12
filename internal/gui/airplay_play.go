@@ -75,6 +75,8 @@ type airplayPlayInput struct {
 	ImageDuration time.Duration
 	// OnTitle receives ICY titles of relayed stations.
 	OnTitle func(string)
+	// Screencast casts the desktop capture as live HLS (desktop only).
+	Screencast bool
 }
 
 // mediaName is what Prepare receives as Request.Media.
@@ -170,6 +172,8 @@ type airplayRuntime struct {
 	startupAction uint64
 	loadAction    uint64
 	intent        airplayIntent
+	// screencastAction is the action of the last screencast startup.
+	screencastAction uint64
 }
 
 // airplayRT returns screen's AirPlay runtime state.
@@ -210,7 +214,11 @@ func airplayPlayAction(screen *FyneScreen, actionID uint64, dev devType, ctx con
 		return
 	}
 	screen.setActiveDevice(dev)
-	if dev.isAudioOnly && in.image() {
+	switch {
+	case dev.isAudioOnly && in.Screencast:
+		airplayFailItem(ctx, screen, actionID, errors.New(lang.L("screencast is not supported by audio-only device")))
+		return
+	case dev.isAudioOnly && in.image():
 		airplayFailItem(ctx, screen, actionID, errors.New(lang.L("Video/Image file not supported by audio-only device")))
 		return
 	}
@@ -300,7 +308,13 @@ func airplayRunItem(ctx context.Context, screen *FyneScreen, actionID uint64, de
 func airplayStartItem(ctx context.Context, screen *FyneScreen, actionID uint64, dev devType, client *airplaycast.Client, in airplayPlayInput) (p *airplaymedia.Prepared, req airplaymedia.Request, err error) {
 	req = airplayMediaRequest(screen, in)
 	req.Speaker = dev.isAudioOnly
-	p, err = airplayPrepare(ctx, req)
+	prepare := airplayPrepare
+	if in.Screencast {
+		prepare = func(ctx context.Context, req airplaymedia.Request) (*airplaymedia.Prepared, error) {
+			return airplayScreencastPrepare(ctx, screen, req)
+		}
+	}
+	p, err = prepare(ctx, req)
 	if err != nil {
 		return nil, req, fmt.Errorf("airplayStartItem: %w", err)
 	}
@@ -309,7 +323,7 @@ func airplayStartItem(ctx context.Context, screen *FyneScreen, actionID uint64, 
 		ctx.Err() == nil && screen.isChromecastActionCurrent(actionID) {
 		p.Cleanup()
 		req = retry
-		if p, err = airplayPrepare(ctx, req); err != nil {
+		if p, err = prepare(ctx, req); err != nil {
 			return nil, req, fmt.Errorf("airplayStartItem: retry: %w", err)
 		}
 		err = airplayLoadPrepared(ctx, screen, actionID, dev, client, p)

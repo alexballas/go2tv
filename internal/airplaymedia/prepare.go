@@ -36,7 +36,7 @@ const (
 	FormDirectURL
 	// FormHLS serves a growing fMP4 EVENT HLS job (remux/transcode).
 	FormHLS
-	// FormLiveHLS serves a live AAC HLS relay of a radio station.
+	// FormLiveHLS serves live HLS: a radio relay (AAC) or a desktop capture.
 	FormLiveHLS
 	// FormFile serves a generated file (still video, AAC audio) with Range.
 	FormFile
@@ -251,6 +251,21 @@ type Prepared struct {
 	hls     bool
 	cleaned bool
 	once    sync.Once
+}
+
+// LiveHLS wraps a live HLS producer the caller started (desktop capture) as
+// FormLiveHLS: transcoded, endless, not seekable. Cleanup closes job.
+func LiveHLS(job Job, reason string) *Prepared {
+	return &Prepared{
+		Decision:      utils.AirPlayDecision{Mode: utils.AirPlayTranscode, Reason: reason},
+		Form:          FormLiveHLS,
+		Job:           job,
+		MediaType:     hlsMIME,
+		PlayType:      airplay.MediaTypeStreaming,
+		Live:          true,
+		SubtitleTrack: -1,
+		Reason:        reason,
+	}
 }
 
 // Test seams.

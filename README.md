@@ -38,7 +38,7 @@ No need to copy files to a USB drive or set up a media server. Just select your 
 - **Loop and auto-play** - Loop the current file or auto-play through the playlist
 - **DLNA Gapless Playback** - Supported for DLNA devices
 - **RTMP Server** - Cast live streams from OBS directly to Chromecast (requires FFmpeg)
-- **Cast Desktop** - Cast desktop as a live stream to DLNA or Chromecast devices (requires FFmpeg)
+- **Cast Desktop** - Cast desktop as a live stream to DLNA, Chromecast or AirPlay devices (requires FFmpeg)
 - **Web UI (server mode)** - Browse media roots, tune in to internet radio and control casting from any browser on your network
 - **GUI and CLI** - Use the graphical interface or command line
 
@@ -303,7 +303,7 @@ answer PTP timing" when a firewall drops them):
 | Smart TVs with AirPlay 2 | PTP speakers on Android, or reached over IPv6 only |
 | Macs with AirPlay Receiver (macOS 12+), with or without a password | Receivers limited to the current user or home members |
 | AirPlay 2 speakers, audio only, with FFmpeg: NTP, or PTP (Sonos Era, Samsung, shairport-sync) with UDP 319/320 | Video streams and images on speakers |
-| Local files, URLs, torrents, stdin, radio | Cast Desktop (screen mirroring) and RTMP to AirPlay |
+| Local files, URLs, torrents, stdin, radio, Cast Desktop (desktop app) | RTMP to AirPlay |
 
 Known AirPlay limitations:
 
@@ -426,8 +426,9 @@ OBS or other streaming software. Requires FFmpeg.
 
 ### Cast Desktop
 
-Select a DLNA or Chromecast device, enable **Cast Desktop**, and click **Cast**.
-Requires FFmpeg and is not supported on audio-only devices.
+Select a DLNA, Chromecast or AirPlay device, enable **Cast Desktop**, and click **Cast**.
+Requires FFmpeg and is not supported on audio-only devices. Over AirPlay this is a
+live stream, not Apple's screen mirroring, so it lags the screen by a few seconds.
 
 ---
 

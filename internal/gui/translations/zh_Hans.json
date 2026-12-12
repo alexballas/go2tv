@@ -155,7 +155,6 @@
     "FFmpeg Path": "FFmpeg 路径",
     "ffmpeg is required for screencast": "屏幕录制需要 ffmpeg",
     "ffmpeg is required. install it or update ffmpeg path in Settings": "需要 ffmpeg。请安装它或在设置中更新 ffmpeg 路径",
-    "screencast currently supports Chromecast and DLNA only": "屏幕录制仅支持 Chromecast 和 DLNA",
     "screencast is not supported by audio-only device": "屏幕录制不支持纯音频设备",
     "screencast stream stopped unexpectedly": "屏幕录制流意外中断",
     "Previous": "上一个",
@@ -397,7 +396,7 @@
     "Manage…": "管理…",
     "No active AirPlay cast": "没有正在进行的 AirPlay 投放",
     "No paired AirPlay receivers": "没有已配对的 AirPlay 接收器",
-    "Screencast/RTMP to AirPlay is not supported yet": "暂不支持将屏幕投放/RTMP 投放到 AirPlay",
+    "RTMP to AirPlay is not supported yet": "暂不支持将 RTMP 投放到 AirPlay",
     "Will convert audio for AirPlay": "将为 AirPlay 转换音频",
     "Will remux for AirPlay": "将为 AirPlay 重新封装",
     "Will transcode for AirPlay": "将为 AirPlay 转码"

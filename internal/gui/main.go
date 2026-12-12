@@ -557,7 +557,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		}
 
 		s.Screencast = false
-		go stopScreencastSession(s)
+		go endScreencast(s)
 		if s.rtmpServer != nil {
 			return
 		}

@@ -4,6 +4,8 @@ package gui
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"go2tv.app/go2tv/v2/httphandlers"
 	"go2tv.app/go2tv/v2/internal/airplaymedia"
@@ -88,3 +90,11 @@ func airplayShowMuted(screen *FyneScreen, muted bool) {
 	}
 	setMuteUnmuteView("Mute", screen)
 }
+
+// airplayScreencastPrepare: mobile has no desktop capture.
+func airplayScreencastPrepare(context.Context, *FyneScreen, airplaymedia.Request) (*airplaymedia.Prepared, error) {
+	return nil, fmt.Errorf("airplayScreencastPrepare: %w", errors.ErrUnsupported)
+}
+
+// airplayJobDied: mobile has no desktop capture.
+func airplayJobDied(*FyneScreen, *airplaymedia.Prepared) {}
