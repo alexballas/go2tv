@@ -52,28 +52,22 @@ func airplayBeginStartup(screen *FyneScreen, actionID uint64) (end func()) {
 		airplayShowMuted(screen, false)
 	}
 	fyne.Do(screen.refreshPlaybackReadiness)
-	return func() {
-		rt.mu.Lock()
-		ended := rt.startupAction == actionID
-		if ended {
-			rt.startupAction = 0
-		}
-		dropped := rt.settleIntentLocked()
-		ended = ended && !rt.startingLocked()
-		rt.mu.Unlock()
-		if ended || dropped {
-			airplayStartingEnded(screen, dropped)
-		}
-	}
+	return func() { airplayEndPhase(screen, &rt.startupAction, actionID) }
 }
 
 // airplayEndLoad ends actionID's load when its item does not play.
 func airplayEndLoad(screen *FyneScreen, actionID uint64) {
+	airplayEndPhase(screen, &airplayRT(screen).loadAction, actionID)
+}
+
+// airplayEndPhase clears phase (rt.startupAction or rt.loadAction) when
+// actionID owns it, and refreshes the UI once no cast starts any more.
+func airplayEndPhase(screen *FyneScreen, phase *uint64, actionID uint64) {
 	rt := airplayRT(screen)
 	rt.mu.Lock()
-	ended := rt.loadAction == actionID
+	ended := *phase == actionID
 	if ended {
-		rt.loadAction = 0
+		*phase = 0
 	}
 	dropped := rt.settleIntentLocked()
 	ended = ended && !rt.startingLocked()

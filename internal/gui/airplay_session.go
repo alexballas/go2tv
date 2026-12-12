@@ -64,14 +64,7 @@ func (p *FyneScreen) activeAirPlayClient() *airplaycast.Client {
 	default:
 		return nil
 	}
-	active := p.getActiveDevice()
-	p.airplayMu.Lock()
-	client := p.airplayClient
-	p.airplayMu.Unlock()
-	if client == nil || !client.IsConnected() || !airplayClientOwnsDevice(client, active) {
-		return nil
-	}
-	return client
+	return p.reusableAirPlayClientForDevice(p.getActiveDevice())
 }
 
 // airplayClientForStop takes the client for teardown; later calls get nil.
