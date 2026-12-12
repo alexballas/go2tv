@@ -1,60 +1,4 @@
 {
-    "frames": [
-        {
-            "stream_index": 1
-        },
-        {
-            "stream_index": 0,
-            "color_transfer": "smpte2084",
-            "side_data_list": [
-                {
-
-                },
-                {
-
-                },
-                {
-
-                },
-                {
-
-                }
-            ]
-        },
-        {
-            "stream_index": 1
-        },
-        {
-            "stream_index": 0,
-            "color_transfer": "smpte2084",
-            "side_data_list": [
-                {
-
-                },
-                {
-
-                },
-                {
-
-                }
-            ]
-        },
-        {
-            "stream_index": 0,
-            "color_transfer": "smpte2084",
-            "side_data_list": [
-                {
-
-                },
-                {
-
-                },
-                {
-
-                }
-            ]
-        }
-    ],
     "streams": [
         {
             "index": 0,
@@ -76,8 +20,6 @@
             "color_range": "tv",
             "color_space": "bt2020nc",
             "chroma_location": "left",
-            "field_order": "progressive",
-            "refs": 1,
             "view_ids_available": "",
             "view_pos_available": "",
             "r_frame_rate": "30/1",
@@ -85,7 +27,6 @@
             "time_base": "1/1000",
             "start_pts": 0,
             "start_time": "0.000000",
-            "nb_read_frames": "3",
             "extradata_size": 2571,
             "disposition": {
                 "default": 0,
@@ -110,7 +51,13 @@
             },
             "tags": {
                 "ENCODER": "Lavc62.11.100 libx265",
-                "DURATION": "00:01:30.000000000"
+                "BPS": "1937285",
+                "DURATION": "00:01:30.000000000",
+                "NUMBER_OF_FRAMES": "2700",
+                "NUMBER_OF_BYTES": "21794459",
+                "_STATISTICS_WRITING_APP": "mkvmerge v97.0 ('You Don't Have A Clue') 64-bit",
+                "_STATISTICS_WRITING_DATE_UTC": "2026-12-12 01:47:28",
+                "_STATISTICS_TAGS": "BPS DURATION NUMBER_OF_FRAMES NUMBER_OF_BYTES"
             }
         },
         {
@@ -138,7 +85,6 @@
             "start_pts": 0,
             "start_time": "0.000000",
             "bit_rate": "96000",
-            "nb_read_frames": "2",
             "disposition": {
                 "default": 0,
                 "dub": 0,
@@ -162,7 +108,13 @@
             },
             "tags": {
                 "ENCODER": "Lavc62.11.100 ac3",
-                "DURATION": "00:01:30.000000000"
+                "BPS": "96000",
+                "DURATION": "00:01:30.016000000",
+                "NUMBER_OF_FRAMES": "2813",
+                "NUMBER_OF_BYTES": "1080192",
+                "_STATISTICS_WRITING_APP": "mkvmerge v97.0 ('You Don't Have A Clue') 64-bit",
+                "_STATISTICS_WRITING_DATE_UTC": "2026-12-12 01:47:28",
+                "_STATISTICS_TAGS": "BPS DURATION NUMBER_OF_FRAMES NUMBER_OF_BYTES"
             }
         }
     ],
@@ -173,11 +125,12 @@
         "nb_stream_groups": 0,
         "format_name": "matroska,webm",
         "start_time": "0.000000",
-        "duration": "90.000000",
-        "size": "22917674",
-        "bit_rate": "2037126",
+        "duration": "90.016000",
+        "size": "22906368",
+        "bit_rate": "2035759",
         "probe_score": 100,
         "tags": {
+            "creation_time": "2026-12-12T01:47:28.000000Z",
             "ENCODER": "Lavf62.3.100"
         }
     }

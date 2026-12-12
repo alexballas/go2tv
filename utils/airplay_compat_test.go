@@ -17,6 +17,14 @@ func loadProbeFixture(t *testing.T, name string) *MediaStreams {
 	if err != nil {
 		t.Fatalf("parse fixture %s: %v", name, err)
 	}
+	// name.frames.json is the frame probe's output, as probeMediaStreams runs it.
+	if streams.Video.mayHideTransfer() {
+		if frames, err := os.ReadFile(filepath.Join("testdata", "airplay", "probe", name+".frames.json")); err == nil {
+			if streams.Video.ColorTransfer, err = parseFrameTransfer(frames); err != nil {
+				t.Fatalf("parse frames fixture %s: %v", name, err)
+			}
+		}
+	}
 	return streams
 }
 

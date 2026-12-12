@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -280,6 +281,133 @@ func TestGetMediaStreamsUnreadable(t *testing.T) {
 			_, err := tc.probe(t)
 			if err == nil || errors.Is(err, ErrUnreadableMedia) != tc.wantUnreadable {
 				t.Fatalf("probe error = %v, want unreadable %v", err, tc.wantUnreadable)
+			}
+		})
+	}
+}
+
+// mkvmerge writes audio before the first video keyframe: the frame probe
+// must still reach the video frame, from every rewindable input kind.
+func TestProbeFrameTransfer(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	ffprobe, err := ResolveFFprobePath(ffmpeg)
+	if err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	media := renderTestMedia(t, ffmpeg, "audio-first.mkv",
+		"-f", "lavfi", "-i", "sine=d=3", "-itsoffset", "1", "-f", "lavfi", "-i", "testsrc2=s=64x64:r=25:d=2",
+		"-map", "0:a", "-map", "1:v", "-c:a", "ac3", "-c:v", "libx265", "-pix_fmt", "yuv420p10le",
+		"-x265-params", "log-level=error:transfer=smpte2084")
+	open := func(t *testing.T) *os.File {
+		f, err := os.Open(media)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		// The stream probe leaves the offset past the header.
+		if _, err := f.Seek(4096, io.SeekStart); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	tt := []struct {
+		name    string
+		input   func(t *testing.T) (string, io.Reader)
+		want    string
+		wantErr error
+	}{
+		{name: "path", want: "smpte2084", input: func(*testing.T) (string, io.Reader) { return media, nil }},
+		{name: "file reader", want: "smpte2084", input: func(t *testing.T) (string, io.Reader) {
+			f := open(t)
+			return ffmpegInputForFileContext(t.Context(), ffmpeg, f), f
+		}},
+		{name: "seekable pipe reader", want: "smpte2084", input: func(t *testing.T) (string, io.Reader) {
+			return "pipe:0", struct{ io.ReadSeeker }{open(t)}
+		}},
+		{name: "non-seekable pipe", wantErr: errNotRewindable, input: func(t *testing.T) (string, io.Reader) {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _, _ = r.Close(), w.Close() })
+			return "pipe:0", r
+		}},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			in, stdin := tc.input(t)
+			got, err := probeFrameTransfer(t.Context(), ffprobe, in, stdin, 1)
+			if !errors.Is(err, tc.wantErr) || got != tc.want {
+				t.Fatalf("probeFrameTransfer() = %q, %v, want %q, %v", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+}
+
+// Only deep video without a stream transfer pays for a frame decode, and a
+// failed frame probe keeps the stream probe's result.
+func TestGetMediaStreamsFrameTransfer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake ffprobe test skipped on windows")
+	}
+	tt := []struct {
+		name       string
+		fixture    string
+		framesFail bool
+		want       string
+		wantCalls  string
+	}{
+		{name: "android hdr10 mkv takes frame transfer", fixture: "android_small_hevc_main10.mkv", want: "smpte2084", wantCalls: "streams frames"},
+		{name: "failed frame probe keeps stream result", fixture: "android_small_hevc_main10.mkv", framesFail: true, wantCalls: "streams frames"},
+		{name: "8-bit SDR skips frame probe", fixture: "android_small_h264_aac.mkv", wantCalls: "streams"},
+		{name: "tagged transfer skips frame probe", fixture: "hdr10.mkv", want: "smpte2084", wantCalls: "streams"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			fixture, err := filepath.Abs(filepath.Join("testdata", "airplay", "probe", tc.fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := filepath.Join(dir, "calls")
+			frames := `echo frames >> "` + calls + `"; cat "` + fixture + `.frames.json"`
+			if tc.framesFail {
+				frames = `echo frames >> "` + calls + `"; exit 1`
+			}
+			scripts := map[string]string{
+				"ffmpeg": "#!/bin/sh\nexit 0\n",
+				"ffprobe": `#!/bin/sh
+case "$*" in
+*-select_streams*) ` + frames + ` ;;
+*) echo streams >> "` + calls + `"; cat "` + fixture + `.json" ;;
+esac
+`,
+			}
+			for name, script := range scripts {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			media := filepath.Join(dir, "media.mkv")
+			if err := os.WriteFile(media, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := GetMediaStreamsContext(t.Context(), filepath.Join(dir, "ffmpeg"), media)
+			if err != nil {
+				t.Fatalf("GetMediaStreamsContext: %v", err)
+			}
+			if got.Video.ColorTransfer != tc.want {
+				t.Fatalf("ColorTransfer = %q, want %q", got.Video.ColorTransfer, tc.want)
+			}
+			data, err := os.ReadFile(calls)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gotCalls := strings.Join(strings.Fields(string(data)), " "); gotCalls != tc.wantCalls {
+				t.Fatalf("ffprobe calls = %q, want %q", gotCalls, tc.wantCalls)
 			}
 		})
 	}
