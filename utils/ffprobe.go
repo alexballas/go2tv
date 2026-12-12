@@ -422,6 +422,8 @@ type MediaStreams struct {
 
 // VideoStream describes the main video stream; cover art is never one.
 type VideoStream struct {
+	// Index is the absolute stream index.
+	Index int
 	Codec string
 	// Tag is the MP4/MOV fourcc (avc1, hvc1, hev1, dvh1...); empty when the
 	// container has none.
@@ -495,15 +497,7 @@ type ffprobeStreams struct {
 			DVProfile    int    `json:"dv_profile"`
 		} `json:"side_data_list"`
 	} `json:"streams"`
-	// Frames are the first decoded frames (probeFrames packets).
-	Frames []struct {
-		StreamIndex   int    `json:"stream_index"`
-		ColorTransfer string `json:"color_transfer"`
-	} `json:"frames"`
 }
-
-// probeFrames is the packets ffprobe decodes for frame color_transfer.
-const probeFrames = "%+#5"
 
 // GetMediaStreamsContext probes every stream of a local path, progressive
 // (torrent) source or http(s) URL.
@@ -611,10 +605,6 @@ func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Read
 		"-loglevel", "error",
 		"-show_streams",
 		"-show_format",
-		// FFmpeg 8.1 keeps a container's partial colour tags over the
-		// codec's (Matroska bt2020nc without a transfer): read the frame's.
-		"-show_entries", "frame=stream_index,color_transfer",
-		"-read_intervals", probeFrames,
 		"-of", "json",
 		in,
 	)
@@ -628,7 +618,17 @@ func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Read
 	var exitErr *exec.ExitError
 	switch {
 	case err == nil:
-		return parseMediaStreams(output)
+		streams, err := parseMediaStreams(output)
+		if err != nil {
+			return nil, err
+		}
+		if streams.Video.mayHideTransfer() {
+			// A failed frame probe keeps the stream-level result.
+			if trc, err := probeFrameTransfer(ctx, ffprobePath, in, stdin, streams.Video.Index); err == nil {
+				streams.Video.ColorTransfer = trc
+			}
+		}
+		return streams, nil
 	case errors.As(err, &exitErr) && localFile && bytes.Contains(exitErr.Stderr, []byte(ffmpegInvalidData)):
 		return nil, fmt.Errorf("probeMediaStreams: %w: %w", ErrUnreadableMedia, err)
 	default:
@@ -656,6 +656,7 @@ func parseMediaStreams(output []byte) (*MediaStreams, error) {
 				continue
 			}
 			v := &VideoStream{
+				Index:         s.Index,
 				Codec:         s.CodecName,
 				Tag:           fourCC(s.CodecTag),
 				Profile:       profileName(s.CodecName, s.Profile),
@@ -670,11 +671,6 @@ func parseMediaStreams(output []byte) (*MediaStreams, error) {
 			}
 			if v.FPS == 0 {
 				v.FPS = frameRate(s.RFrameRate)
-			}
-			for _, f := range info.Frames {
-				if v.ColorTransfer == "" && f.StreamIndex == s.Index {
-					v.ColorTransfer = f.ColorTransfer
-				}
 			}
 			for _, sd := range s.SideDataList {
 				if sd.SideDataType == "DOVI configuration record" {
@@ -703,6 +699,68 @@ func parseMediaStreams(output []byte) (*MediaStreams, error) {
 		return nil, fmt.Errorf("parseMediaStreams: %w", ErrNoMediaStreams)
 	}
 	return result, nil
+}
+
+// errNotRewindable reports a stdin input a second ffprobe cannot read again.
+var errNotRewindable = errors.New("input not rewindable")
+
+// mayHideTransfer reports a stream whose HDR transfer only its frames may
+// show: FFmpeg 8.1 lets Matroska's partial colour tags (a bt2020nc matrix
+// alone) hide the codec's. HDR needs more than 8 bits, so SDR 8-bit media
+// is never decoded.
+func (v *VideoStream) mayHideTransfer() bool {
+	return v != nil && v.ColorTransfer == "" && v.BitDepth > 8
+}
+
+// probeFrameTransfer returns the color_transfer of the first decoded frame of
+// stream index. A stdin input is rewound first. -select_streams limits the
+// packet budget to that stream: mkvmerge writes audio before the first video
+// keyframe.
+func probeFrameTransfer(ctx context.Context, ffprobePath, in string, stdin io.Reader, index int) (string, error) {
+	if stdin != nil {
+		seeker, ok := stdin.(io.Seeker)
+		if !ok {
+			return "", fmt.Errorf("probeFrameTransfer: %w", errNotRewindable)
+		}
+		if _, err := seeker.Seek(0, io.SeekStart); err != nil {
+			return "", fmt.Errorf("probeFrameTransfer: %w: %w", errNotRewindable, err)
+		}
+	}
+	cmd := exec.CommandContext(ctx,
+		ffprobePath,
+		"-loglevel", "error",
+		"-select_streams", strconv.Itoa(index),
+		"-show_entries", "frame=color_transfer",
+		"-read_intervals", "%+#1",
+		"-of", "json",
+		in,
+	)
+	setSysProcAttr(cmd)
+	cmd.WaitDelay = time.Second
+	cmd.Stdin = stdin
+	output, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("probeFrameTransfer: %w", err)
+	}
+	return parseFrameTransfer(output)
+}
+
+// parseFrameTransfer decodes ffprobe -show_entries frame=color_transfer JSON.
+func parseFrameTransfer(output []byte) (string, error) {
+	var info struct {
+		Frames []struct {
+			ColorTransfer string `json:"color_transfer"`
+		} `json:"frames"`
+	}
+	if err := json.Unmarshal(output, &info); err != nil {
+		return "", fmt.Errorf("parseFrameTransfer: %w", err)
+	}
+	for _, f := range info.Frames {
+		if f.ColorTransfer != "" {
+			return f.ColorTransfer, nil
+		}
+	}
+	return "", nil
 }
 
 // Profile names of FFmpeg's libavcodec/profiles.c by AV_PROFILE_* number.
