@@ -1694,6 +1694,86 @@ func TestAirPlaySeekNativeOrRestart(t *testing.T) {
 	}
 }
 
+// A refused seek restart stays queued on the kept session: the cast must end
+// there, not replay from the start once a monitor sees the item never start.
+// A restart failing before its load leaves the playing item alone.
+func TestAirPlayFailedSeekRestart(t *testing.T) {
+	notStarted := fmt.Errorf("airplay load: %w", playback.ErrAirPlayNotStarted)
+	tt := []struct {
+		name     string
+		loadErr  error
+		startErr error
+		wantEnd  bool
+	}{
+		{name: "refused reload ends the cast", loadErr: notStarted, wantEnd: true},
+		{name: "restart failing before load keeps the item", startErr: fmt.Errorf("ffmpeg failed")},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAirPlayTest(t, func(f *airplayFactory, server *fakeServer, _ *Config) {
+				server.form = playback.MediaRoute{MediaType: hlsMediaType, Duration: 600, Seekable: true}
+				f.seekableEnd = 10
+				f.loadErrs = []error{nil, tc.loadErr}
+			})
+			a.c.SelectMedia(context.Background(), Mutation{}, testMedia("movie.mkv", mediamodel.MediaKindVideo))
+			if result := a.c.Play(context.Background(), PlayRequest{}); !result.OK() {
+				t.Fatal(result)
+			}
+			playing, _ := a.c.Snapshot(context.Background())
+			a.c.HandleMonitorEvent(context.Background(), playback.MonitorEvent{Generation: playing.Generation, Position: 1, Duration: 600})
+			awaitSnapshotState(t, a.c, func(s Snapshot) bool { return s.Duration == 600 })
+			a.server.mu.Lock()
+			a.server.startErr = tc.startErr
+			a.server.mu.Unlock()
+			if result := a.c.Seek(context.Background(), SeekRequest{Seconds: 30}); result.OK() {
+				t.Fatalf("seek = %#v, want failure", result)
+			}
+			if !tc.wantEnd {
+				a.monitor(t)
+				snapshot, _ := a.c.Snapshot(context.Background())
+				if events := a.log.snapshot(); !snapshot.HasSession || slices.Contains(events, "stop:ap") || slices.Contains(events, "close:ap") {
+					t.Fatalf("snapshot = %#v events = %v, want the item kept", snapshot, events)
+				}
+				return
+			}
+			stopped := awaitSnapshotState(t, a.c, func(s Snapshot) bool { return s.PlaybackState == PlaybackStateStopped })
+			if stopped.HasSession || stopped.LastError != "seek failed" {
+				t.Fatalf("snapshot = %#v", stopped)
+			}
+			if events := a.log.snapshot(); count(events, "stop:ap") != 1 || count(events, "close:ap") != 1 {
+				t.Fatalf("receiver not stopped: %v", events)
+			}
+			// The verdict a monitor on the refused item would report.
+			a.c.HandleMonitorEvent(context.Background(), playback.MonitorEvent{Generation: stopped.Generation, Terminal: playback.TerminalError, Err: notStarted})
+			after, _ := a.c.Snapshot(context.Background())
+			if after.Generation != stopped.Generation || after.HasSession || a.factory.openedCount() != 1 || count(a.log.snapshot(), "load-existing:ap") != 1 {
+				t.Fatalf("failed seek replayed: snapshot %#v events %v", after, a.log.snapshot())
+			}
+		})
+	}
+}
+
+// A receiver dropping an item loaded on its kept session (the adapter's
+// ErrAirPlayFailed for airplay.ErrRefused) keeps that session: a fresh one
+// costs macOS's accept prompt and cannot play the item either.
+func TestAirPlayRefusedReuseKeepsSession(t *testing.T) {
+	refused := fmt.Errorf("AirPlay.LoadOnExisting: %w: airplay: receiver refused the media", playback.ErrAirPlayFailed)
+	a := newAirPlayTest(t, func(f *airplayFactory, _ *fakeServer, _ *Config) {
+		f.loadErrs = []error{nil, refused}
+	})
+	a.c.SelectMedia(context.Background(), Mutation{}, testMedia("a.mp4", mediamodel.MediaKindVideo))
+	if result := a.c.Play(context.Background(), PlayRequest{}); !result.OK() {
+		t.Fatal(result)
+	}
+	a.c.SelectMedia(context.Background(), Mutation{}, testMedia("b.mp4", mediamodel.MediaKindVideo))
+	if result := a.c.Play(context.Background(), PlayRequest{}); result.OK() {
+		t.Fatalf("play = %#v, want the refusal", result)
+	}
+	if events := a.log.snapshot(); a.factory.openedCount() != 1 || count(events, "load-existing:ap") != 1 {
+		t.Fatalf("opened=%d events=%v, want no fresh connection", a.factory.openedCount(), events)
+	}
+}
+
 func TestAirPlayUnplayableRetriesTranscoded(t *testing.T) {
 	notStarted := fmt.Errorf("airplay load: %w", playback.ErrAirPlayNotStarted)
 	tt := []struct {

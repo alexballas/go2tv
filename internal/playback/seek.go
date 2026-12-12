@@ -43,6 +43,9 @@ type SeekResult struct {
 	// timeline now starts there.
 	Restarted  bool
 	SeekOffset int
+	// Reloaded: the restart loaded a new item on the renderer, replacing
+	// the playing one, even when the seek then failed.
+	Reloaded bool
 }
 
 func NewSeekEngine(dlna DLNATransport, cast ChromecastTransport, server MediaServer) *SeekEngine {
@@ -140,7 +143,7 @@ func (e *SeekEngine) SeekWithResult(ctx context.Context, req SeekRequest) (SeekR
 			err = e.airplay.Seek(ctx, target)
 			break
 		}
-		offset, err = e.restartAirPlay(ctx, req)
+		offset, result.Reloaded, err = e.restartAirPlay(ctx, req)
 		restarted = true
 	default:
 		err = ErrSeekUnsupported
@@ -227,22 +230,23 @@ func (e *SeekEngine) restartCast(ctx context.Context, req SeekRequest) error {
 
 // restartAirPlay restarts production at req.Seconds and returns the source
 // second the new stream really starts at (a stream copy begins on a keyframe).
-func (e *SeekEngine) restartAirPlay(ctx context.Context, req SeekRequest) (int, error) {
+// reloaded reports a load on the receiver, failed or not.
+func (e *SeekEngine) restartAirPlay(ctx context.Context, req SeekRequest) (offset int, reloaded bool, err error) {
 	if e.server == nil {
-		return 0, errors.New("media server unavailable")
+		return 0, false, errors.New("media server unavailable")
 	}
 	if err := e.server.Stop(ctx); err != nil {
-		return 0, fmt.Errorf("stop media server: %w", err)
+		return 0, false, fmt.Errorf("stop media server: %w", err)
 	}
 	req.Server.SeekOffset = req.Seconds
 	route, err := e.server.Start(ctx, req.Server)
 	if err != nil {
-		return 0, fmt.Errorf("restart media server: %w", err)
+		return 0, false, fmt.Errorf("restart media server: %w", err)
 	}
 	// Prepare starts the output of a seek at the end a few seconds before
 	// it: the receiver starts there too, not past the end.
 	target := utils.AirPlayHLSSeek(req.Seconds, route.Duration)
-	offset := target
+	offset = target
 	if route.Offset > 0 {
 		offset = int(math.Round(route.Offset))
 	}
@@ -256,9 +260,9 @@ func (e *SeekEngine) restartAirPlay(ctx context.Context, req SeekRequest) (int, 
 	}
 	e.restoreArtwork(ctx, &req.Load)
 	if err := e.airplay.LoadOnExisting(ctx, req.Load); err != nil {
-		return 0, fmt.Errorf("reload AirPlay: %w", err)
+		return 0, true, fmt.Errorf("reload AirPlay: %w", err)
 	}
-	return offset, nil
+	return offset, true, nil
 }
 
 func (e *SeekEngine) restoreArtwork(ctx context.Context, load *LoadRequest) {

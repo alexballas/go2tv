@@ -2366,6 +2366,22 @@ func (c *Controller) Seek(ctx context.Context, request SeekRequest) Result {
 				s.mutation = false
 				if err != nil {
 					s.lastError = "seek failed"
+					if airplay != nil && result.Reloaded {
+						// The refused restart stays queued on the kept
+						// session: a monitor would replay it transcoded from
+						// the start, or track it at a stale offset. End the cast.
+						if c.cfg.Logger != nil {
+							c.cfg.Logger.Error("Seek failed; playback stopped")
+							c.cfg.Logger.Debug("Seek failure detail: " + err.Error())
+						}
+						active.cancel(playback.TerminalError)
+						s.active, s.deferred, s.terminal = nil, nil, playback.TerminalError
+						s.mutation, s.cleanup, s.state = true, true, PlaybackStateStopping
+						c.cleanupTerminal(s.generation, active, playback.TerminalError)
+						s.commit()
+						response <- fail(request.RequestID, s.revision, err)
+						return
+					}
 					c.startMonitor(active)
 					s.resumeDeferredMonitor()
 					response <- fail(request.RequestID, s.revision, err)

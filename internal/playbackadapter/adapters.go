@@ -843,7 +843,8 @@ func (a *AirPlay) connect(ctx context.Context) error {
 }
 
 // Load plays req and returns once the receiver plays it. A receiver that
-// never starts it fails with playback.ErrAirPlayNotStarted.
+// never starts it fails with playback.ErrAirPlayNotStarted, one that drops it
+// with playback.ErrAirPlayFailed.
 func (a *AirPlay) Load(ctx context.Context, req playback.LoadRequest) error {
 	return a.load(ctx, "AirPlay.Load", req)
 }
@@ -868,6 +869,10 @@ func (a *AirPlay) load(ctx context.Context, op string, req playback.LoadRequest)
 		return fmt.Errorf("%s: %w: %w", op, playback.ErrAirPlayCannotFetch, err)
 	case errors.Is(err, airplay.ErrCouldNotPlay):
 		return fmt.Errorf("%s: %w: %w", op, playback.ErrAirPlayNotStarted, err)
+	case errors.Is(err, airplay.ErrRefused):
+		// Stopped or dropped before playing: a verdict on the item, not
+		// the session, which stays for the next load.
+		return fmt.Errorf("%s: %w: %w", op, playback.ErrAirPlayFailed, err)
 	}
 	return airplayErr(op, err)
 }
