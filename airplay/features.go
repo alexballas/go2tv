@@ -278,10 +278,7 @@ func parseTXT(txt map[string]string) (ReceiverInfo, error) {
 		kv[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
 	}
 	var r ReceiverInfo
-	feat := kv["features"]
-	if feat == "" {
-		feat = kv["ft"]
-	}
+	feat := cmp.Or(kv["features"], kv["ft"])
 	f, err := ParseFeatures(feat, kv["fex"])
 	if err != nil && kv["fex"] != "" {
 		// A bad fex only loses bits above the words; keep the receiver.
@@ -292,11 +289,7 @@ func parseTXT(txt map[string]string) (ReceiverInfo, error) {
 	}
 	r.Features = f
 
-	flags := kv["flags"]
-	if flags == "" {
-		flags = kv["sf"]
-	}
-	r.StatusFlags, _ = strconv.ParseUint(flags, 0, 64)
+	r.StatusFlags, _ = strconv.ParseUint(cmp.Or(kv["flags"], kv["sf"]), 0, 64)
 	r.ACL, _ = strconv.Atoi(kv["acl"])
 	r.AccessControlType, _ = strconv.Atoi(kv["act"])
 	switch strings.ToLower(kv["pw"]) {

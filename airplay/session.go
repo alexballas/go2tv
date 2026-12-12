@@ -653,13 +653,15 @@ type infoWaiter struct {
 func (s *Session) answerItem(ev, info map[string]any) (string, bool) {
 	msg, _ := number(ev["messageID"])
 	w, ok := s.waiting[uint64(msg)]
-	switch st, _ := info["playbackState"].(string); {
-	case !ok || w.item == "":
-		return "", false
-	case st == "playing", st == "paused", st == "loading":
+	if st, _ := info["playbackState"].(string); ok && w.item != "" && itemLive(st) {
 		return w.item, true
 	}
 	return "", false
+}
+
+// itemLive reports a playbackState that shows an item on the receiver.
+func itemLive(state string) bool {
+	return state == "playing" || state == "paused" || state == "loading"
 }
 
 // concerns reports whether an event (naming item id when named) concerns
@@ -1066,10 +1068,7 @@ func (s *Session) WaitStarted(ctx context.Context) error {
 		case <-ctx.Done():
 			return fmt.Errorf("WaitStarted: %w", ctx.Err())
 		case <-s.done:
-			if err := s.Err(); err != nil {
-				return fmt.Errorf("WaitStarted: %w", err)
-			}
-			return fmt.Errorf("WaitStarted: %w", ErrClosed)
+			return fmt.Errorf("WaitStarted: %w", s.endErr())
 		case <-poll.C:
 			pctx, cancel := context.WithTimeout(ctx, s.opts.RequestTimeout)
 			if st := s.Status(); !nudged && st.State == "paused" && !st.Started {
@@ -1280,7 +1279,7 @@ func (s *Session) removedGone(ctx context.Context, removed string) error {
 	switch {
 	case named && id == removed:
 		return ErrNotRemoved
-	case !named && (state == "playing" || state == "paused" || state == "loading"):
+	case !named && itemLive(state):
 		return fmt.Errorf("%w: an unnamed item is %s", ErrNotRemoved, state)
 	}
 	return nil
@@ -1309,6 +1308,14 @@ func (s *Session) Err() error {
 	s.errMu.Lock()
 	defer s.errMu.Unlock()
 	return s.err
+}
+
+// endErr is why the session ended: Err, else ErrClosed.
+func (s *Session) endErr() error {
+	if err := s.Err(); err != nil {
+		return err
+	}
+	return ErrClosed
 }
 
 func (s *Session) fail(err error) {

@@ -97,8 +97,8 @@ type AudioSession struct {
 	// underrun is how late a packet may be before the stream restarts: the
 	// receiver has almost drained its buffer by then.
 	underrun time.Duration
-	// timingWait bounds the wait for the receiver's first NTP timing
-	// request; receivers that only speak PTP never send one.
+	// timingWait bounds the wait for the receiver's first timing message
+	// (see audioTimingWait).
 	timingWait time.Duration
 
 	// Owned by the running streamer; one runs at a time.
@@ -436,10 +436,7 @@ func (a *AudioSession) WaitStarted(ctx context.Context) error {
 	case <-ctx.Done():
 		return fmt.Errorf("WaitStarted: %w", ctx.Err())
 	case <-a.s.done:
-		if err := a.s.Err(); err != nil {
-			return fmt.Errorf("WaitStarted: %w", err)
-		}
-		return fmt.Errorf("WaitStarted: %w", ErrClosed)
+		return fmt.Errorf("WaitStarted: %w", a.s.endErr())
 	}
 	var heard <-chan struct{}
 	if a.s.ptp != nil {
@@ -458,24 +455,21 @@ func (a *AudioSession) WaitStarted(ctx context.Context) error {
 	case <-ctx.Done():
 		return fmt.Errorf("WaitStarted: %w", ctx.Err())
 	case <-a.s.done:
-		if err := a.s.Err(); err != nil {
-			return fmt.Errorf("WaitStarted: %w", err)
-		}
-		return fmt.Errorf("WaitStarted: %w", ErrClosed)
+		return fmt.Errorf("WaitStarted: %w", a.s.endErr())
 	}
 }
 
 // Pause stops playback at once; Resume continues where it stopped.
 func (a *AudioSession) Pause(ctx context.Context) error {
-	return a.control(ctx, "Pause", audioPause)
+	return a.control("Pause", audioPause)
 }
 
 // Resume continues paused playback.
 func (a *AudioSession) Resume(ctx context.Context) error {
-	return a.control(ctx, "Resume", audioResume)
+	return a.control("Resume", audioResume)
 }
 
-func (a *AudioSession) control(ctx context.Context, name string, op audioOp) error {
+func (a *AudioSession) control(name string, op audioOp) error {
 	a.opMu.Lock()
 	defer a.opMu.Unlock()
 	if a.item == nil || !a.item.command(audioCmd{op: op}) {
