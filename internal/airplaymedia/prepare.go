@@ -572,7 +572,7 @@ func (b *builder) local() error {
 		b.direct()
 		return nil
 	case utils.AirPlayRemux, utils.AirPlayTranscode:
-		b.opts.SeekSeconds = max(req.SeekSeconds, 0)
+		b.opts.SeekSeconds = utils.AirPlayHLSSeek(req.SeekSeconds, p.Duration)
 		b.opts.AudioTrack = in.AudioTrack
 		input, err := b.input()
 		if err != nil {

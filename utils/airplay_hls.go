@@ -57,7 +57,23 @@ const (
 	// open-GOP HEVC CRA then presents at its first leading picture's time,
 	// early by the number of leading pictures. HLS needs no sidx.
 	hlsSegmentMovflags = "movflags=+skip_sidx"
+	// airPlayHLSEndTail is how many seconds before the media end an HLS
+	// start lands at most: FFmpeg seeked to the end yields no playable
+	// output, which receivers report as a play failure.
+	airPlayHLSEndTail = 5
 )
+
+// AirPlayHLSSeek returns the source second an AirPlay HLS output for a
+// start at sec begins at: sec, but at most airPlayHLSEndTail seconds before
+// the end of media lasting duration seconds (0 if unknown), so a seek to
+// the end plays the last seconds and completes.
+func AirPlayHLSSeek(sec int, duration float64) int {
+	sec = max(sec, 0)
+	if duration <= 0 {
+		return sec
+	}
+	return min(sec, max(int(duration)-airPlayHLSEndTail, 0))
+}
 
 // HLSJob is an FFmpeg process writing fMP4 HLS into a job-owned directory.
 type HLSJob struct {

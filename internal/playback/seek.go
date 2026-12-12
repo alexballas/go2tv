@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"sync"
+
+	"go2tv.app/go2tv/v2/utils"
 )
 
 var (
@@ -237,13 +239,16 @@ func (e *SeekEngine) restartAirPlay(ctx context.Context, req SeekRequest) (int, 
 	if err != nil {
 		return 0, fmt.Errorf("restart media server: %w", err)
 	}
-	offset := req.Seconds
+	// Prepare starts the output of a seek at the end a few seconds before
+	// it: the receiver starts there too, not past the end.
+	target := utils.AirPlayHLSSeek(req.Seconds, route.Duration)
+	offset := target
 	if route.Offset > 0 {
 		offset = int(math.Round(route.Offset))
 	}
 	// A stream copy begins on the keyframe before the target: start the
 	// receiver at the target inside it instead of replaying up to a GOP.
-	req.Load.MediaURL, req.Load.Start = route.URL, max(req.Seconds-offset, 0)
+	req.Load.MediaURL, req.Load.Start = route.URL, max(target-offset, 0)
 	req.Load.SubtitleURL = route.SubtitleURL
 	req.Load.TorrentSubtitleURL = route.TorrentSubtitleURL
 	if route.MediaType != "" {

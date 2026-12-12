@@ -175,6 +175,8 @@ func TestSeekEngineAirPlayRouting(t *testing.T) {
 		wantOffset  int
 		wantStart   int
 		routeOffset float64
+		// routeDuration is the probed source duration the server reports.
+		routeDuration float64
 	}{
 		{
 			// Stream copy starts on the keyframe before the target: the
@@ -186,6 +188,18 @@ func TestSeekEngineAirPlayRouting(t *testing.T) {
 			wantCalls:   []string{"load-existing"},
 			wantServer:  []string{"stop", "start"},
 			wantRestart: true, wantOffset: 74, wantStart: 6,
+		},
+		{
+			// The server starts the output 5s before the end (keyframe
+			// 93.9): the receiver plays those seconds, not past the end.
+			name:          "restart at the end starts the last seconds",
+			req:           SeekRequest{Transcoded: true, Seconds: 100, Duration: 100},
+			status:        AirPlayStatus{SeekableEnd: 24},
+			routeOffset:   93.9,
+			routeDuration: 100,
+			wantCalls:     []string{"load-existing"},
+			wantServer:    []string{"stop", "start"},
+			wantRestart:   true, wantOffset: 94, wantStart: 1,
 		},
 		{
 			name:      "direct media seeks natively",
@@ -223,7 +237,7 @@ func TestSeekEngineAirPlayRouting(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &seekAirPlay{status: tc.status, statusErr: tc.statusErr}
-			s := &seekServer{route: MediaRoute{URL: "http://route/master.m3u8", MediaType: hls, Offset: tc.routeOffset}}
+			s := &seekServer{route: MediaRoute{URL: "http://route/master.m3u8", MediaType: hls, Offset: tc.routeOffset, Duration: tc.routeDuration}}
 			tc.req.Protocol = "AirPlay"
 			tc.req.Load.MediaURL, tc.req.Load.Start, tc.req.Load.MediaType = "http://old", 12, "video/mp4"
 			result, err := NewSeekEngine(nil, nil, s).WithAirPlay(a).SeekWithResult(context.Background(), tc.req)
