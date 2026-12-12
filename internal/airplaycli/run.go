@@ -257,7 +257,7 @@ func (r *runner) connect(ctx context.Context, addr string) error {
 	cfg.AudioOnly, cfg.FFmpegPath = devices.AirPlayAudioOnly(info), r.cfg.FFmpegPath
 	r.speaker = cfg.AudioOnly
 	// Before Connect: a rejected stored password is forgotten there.
-	storedPassword := r.storedPassword(addr, cfg.PairingID)
+	storedPassword := r.storedPassword(addr, cfg.PairingID, cfg.DeviceID)
 	r.client = r.d.newClient(cfg)
 	r.say("Waiting for receiver (accept on the receiver if asked)…")
 	err := r.client.Connect(ctx)
@@ -295,14 +295,24 @@ func (r *runner) connect(ctx context.Context, addr string) error {
 	return r.client.Connect(ctx)
 }
 
-// storedPassword reports whether the store holds a password, not a pairing,
-// for the receiver at addr.
-func (r *runner) storedPassword(addr, pairingID string) bool {
+// storedPassword reports whether the first record Connect would use holds a password.
+func (r *runner) storedPassword(addr, pairingID, deviceID string) bool {
 	if r.cfg.Store == nil {
 		return false
 	}
-	rec, ok, err := r.cfg.Store.Lookup(airplaycreds.Key{ReceiverID: pairingID, Addr: hostPort(addr)})
-	return err == nil && ok && rec.Password != ""
+	for _, key := range airplaycast.StoreKeys(pairingID, deviceID, hostPort(addr)) {
+		if key == (airplaycreds.Key{}) {
+			continue
+		}
+		rec, ok, err := r.cfg.Store.Lookup(key)
+		if err != nil {
+			return false
+		}
+		if ok {
+			return rec.Password != ""
+		}
+	}
+	return false
 }
 
 // start prepares, serves and queues req. Media the receiver refuses is

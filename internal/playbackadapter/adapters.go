@@ -1094,7 +1094,9 @@ func RunMonitor(ctx context.Context, cfg playback.MonitorConfig, device playback
 		playback.RunChromecastMonitor(ctx, playback.ChromecastMonitorConfig{MonitorConfig: cfg}, typed)
 	case *AirPlay:
 		image, live := typed.loadedForm()
-		playback.RunAirPlayMonitor(ctx, playback.AirPlayMonitorConfig{MonitorConfig: cfg, Image: image, Live: live}, typed)
+		playback.RunAirPlayMonitor(ctx, playback.AirPlayMonitorConfig{
+			MonitorConfig: cfg, Image: image, Live: live, Transcoding: cfg.AirPlayTranscoding,
+		}, typed)
 	default:
 		sink.HandleMonitorEvent(ctx, playback.MonitorEvent{Generation: generation, Terminal: playback.TerminalError, Err: fmt.Errorf("monitor unavailable for %s", device.Protocol)})
 	}

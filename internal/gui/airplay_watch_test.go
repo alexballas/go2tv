@@ -10,6 +10,7 @@ import (
 	"go2tv.app/go2tv/v2/devices"
 	"go2tv.app/go2tv/v2/internal/airplaycast"
 	"go2tv.app/go2tv/v2/internal/airplaymedia"
+	"go2tv.app/go2tv/v2/internal/playback"
 )
 
 func TestAirPlayWatchStep(t *testing.T) {
@@ -35,9 +36,11 @@ func TestAirPlayWatchStep(t *testing.T) {
 		want  airplayWatchAction
 	}{
 		{name: "loading while the HLS job still produces is not a failure",
-			polls: []poll{{s: buffering, transcoding: true, repeat: 25}}, want: airplayWatchNone},
-		{name: "unplayable media fail after the startup budget",
-			polls: []poll{{s: buffering, repeat: airplayStartupTicks}}, want: airplayWatchFailed},
+			polls: []poll{{s: buffering, transcoding: true, repeat: playback.AirPlayStartupTicks}}, want: airplayWatchNone},
+		{name: "slow startup tolerates 25 loading polls",
+			polls: []poll{{s: buffering, repeat: 25}}, want: airplayWatchNone},
+		{name: "unplayable media fail at the startup limit",
+			polls: []poll{{s: buffering, repeat: playback.AirPlayStartupTicks}}, want: airplayWatchFailed},
 		{name: "rebuffering after start is not a failure",
 			polls: []poll{{s: playing}, {s: buffering, repeat: 30}}, want: airplayWatchNone},
 		{name: "another item replaced the watched one",

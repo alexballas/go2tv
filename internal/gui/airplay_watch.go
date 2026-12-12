@@ -10,14 +10,11 @@ import (
 	"go2tv.app/go2tv/v2/airplay"
 	"go2tv.app/go2tv/v2/internal/airplaycast"
 	"go2tv.app/go2tv/v2/internal/airplaymedia"
+	"go2tv.app/go2tv/v2/internal/playback"
 	"go2tv.app/go2tv/v2/utils"
 )
 
 const (
-	// airplayStartupTicks is the poll count an item may keep loading before
-	// it counts as unplayable; polls while the HLS job still produces the
-	// item do not count (macOS answers unplayable media with silence).
-	airplayStartupTicks = 20
 	// airplayLostPolls is the consecutive GetStatus failure count before the
 	// receiver counts as gone.
 	airplayLostPolls = 3
@@ -113,7 +110,7 @@ func airplayWatchStep(st airplayWatchState, s airplaycast.Status, err error, tra
 		return st, airplayWatchNone
 	}
 	st.startupTicks++
-	if st.startupTicks >= airplayStartupTicks {
+	if st.startupTicks >= playback.AirPlayStartupTicks {
 		return st, airplayWatchFailed
 	}
 	return st, airplayWatchNone
@@ -146,7 +143,7 @@ func airplayStatusWatcher(screen *FyneScreen, actionID uint64, client *airplayca
 			return
 		}
 		var act airplayWatchAction
-		st, act = airplayWatchStep(st, status, err, airplayJobRunning(media))
+		st, act = airplayWatchStep(st, status, err, media.JobRunning())
 		switch act {
 		case airplayWatchNone:
 		case airplayWatchProgress, airplayWatchPaused:
@@ -166,19 +163,6 @@ func airplayStatusWatcher(screen *FyneScreen, actionID uint64, client *airplayca
 			airplayEndItem(screen, actionID, client, act, err)
 			return
 		}
-	}
-}
-
-// airplayJobRunning reports an HLS job still producing the item.
-func airplayJobRunning(p *airplaymedia.Prepared) bool {
-	if p.Job == nil {
-		return false
-	}
-	select {
-	case <-p.Job.Done():
-		return false
-	default:
-		return true
 	}
 }
 

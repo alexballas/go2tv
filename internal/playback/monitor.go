@@ -90,6 +90,8 @@ type MonitorConfig struct {
 	QueuedURI        func() string
 	CurrentURI       string
 	DLNATimeline     func() (seekOffset, expectedDuration int)
+	// AirPlayTranscoding reports whether this item's HLS job is still running.
+	AirPlayTranscoding func() bool
 	// Position known when a monitor restarts after a seek or pause, so the
 	// tail guard covers its first poll. Ignored unless InitialDuration > 0.
 	InitialPosition, InitialDuration int
@@ -639,7 +641,8 @@ func RunChromecastMonitor(ctx context.Context, cfg ChromecastMonitorConfig, tran
 }
 
 const (
-	airplayStartupTicks = 30
+	// AirPlayStartupTicks limits pre-start polls while no HLS producer is running.
+	AirPlayStartupTicks = 30
 	airplayLostPolls    = 3
 	airplayEndWindow    = 5
 )
@@ -667,7 +670,7 @@ type AirPlayMonitorConfig struct {
 func RunAirPlayMonitor(ctx context.Context, cfg AirPlayMonitorConfig, t AirPlayTransport) {
 	cfg.MonitorConfig = normalizeMonitorConfig(cfg.MonitorConfig)
 	if cfg.StartupTicks <= 0 {
-		cfg.StartupTicks = airplayStartupTicks
+		cfg.StartupTicks = AirPlayStartupTicks
 	}
 	if cfg.LostPolls <= 0 {
 		cfg.LostPolls = airplayLostPolls
