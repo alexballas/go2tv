@@ -9,7 +9,8 @@
 [![Release Version](https://img.shields.io/github/v/release/alexballas/Go2TV?label=Release)](https://github.com/alexballas/Go2TV/releases/latest)
 [![Tests](https://github.com/alexballas/go2tv/actions/workflows/go.yml/badge.svg?branch=devel)](https://github.com/alexballas/go2tv/actions/workflows/go.yml)
 </p>
-Cast media files to Smart TVs, Chromecast and AirPlay devices.
+Cast media files to Smart TVs, Chromecast and AirPlay devices.<br/>
+<b>New in 3.0: AirPlay 2 from Linux, Windows, macOS and Android.</b>
 </div>
 
 ---
@@ -24,6 +25,20 @@ Go2TV lets you play video, audio, and image files on your Smart TV, Chromecast o
 - **Apps** - BubbleUPnP, GMediaRender, and other media receiver apps
 
 No need to copy files to a USB drive or set up a media server. Just select your file, pick your device, and play.
+
+## New in 3.0: AirPlay 2
+
+No iPhone or Mac needed to cast from. Go2TV sends to Apple TV, AirPlay 2 smart TVs, Macs and AirPlay 2 speakers from Linux, Windows, macOS and Android.
+
+- **Plays what AirPlay can't** - MKV is remuxed to HLS without re-encoding; VP9, Opus and other unsupported codecs are transcoded (requires FFmpeg)
+- **HDR stays HDR** - HDR10 and HLG video keeps its HDR when played directly or remuxed
+- **Subtitles** - External or embedded MKV subtitles shown as a subtitle track, or burned in
+- **Full control** - Pause, seek and volume, including seeking while a file is still being converted
+- **Pair once** - PIN or receiver password; one pairing works in the desktop app, CLI and Web UI
+- **Wherever Go2TV runs** - Desktop app, Android, CLI and headless server mode with the Web UI
+- **Speakers too** - HomePod and other AirPlay 2 speakers, including PTP speakers such as Sonos Era (not on Android)
+
+See [AirPlay](#airplay) for setup, supported receivers and limits.
 
 ## Features
 
