@@ -492,8 +492,9 @@ func (c *Client) closeSessionLocked() {
 // removed from the receiver's play queue first, keeping the session. It
 // returns once the receiver plays the item, or with its verdict: errors.Is
 // airplay.ErrCouldNotPlay (offer transcode), airplay.ErrCannotFetch (receiver
-// cannot reach the URL) or airplay.ErrRefused. HLS queued as a stream and
-// refused is retried once as a file. Cancelling ctx force-closes the client.
+// cannot reach the URL) or airplay.ErrRefused. A refused item keeps the
+// session for the next Load. HLS queued as a stream and refused is retried
+// once as a file. Cancelling ctx force-closes the client.
 func (c *Client) Load(ctx context.Context, req LoadRequest) error {
 	if c.forced.Load() {
 		return fmt.Errorf("Load: %w", net.ErrClosed)
@@ -559,11 +560,13 @@ func (c *Client) loadLocked(ctx context.Context, req LoadRequest) error {
 			err = c.playLocked(ctx, req, airplay.MediaTypeFile)
 		}
 	}
-	if err != nil {
+	if err != nil && (ctx.Err() != nil || c.liveSession() == nil) {
 		c.closeSessionLocked()
-		return err
 	}
-	return nil
+	// A live session outlives the refused item: the next Load (a retry
+	// transcoded or tone-mapped) clears it and queues on the same session,
+	// without the accept prompt a new one costs. Stop or Close ends it.
+	return err
 }
 
 // clearLocked readies the session for the next item (skip, seek restart,

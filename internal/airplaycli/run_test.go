@@ -411,6 +411,10 @@ func TestRunRefusedDirectPlayTranscodes(t *testing.T) {
 			if !rcv.allClosed() {
 				t.Fatal("receiver session left open")
 			}
+			// A new session would show macOS's accept prompt again.
+			if len(rcv.sessions) != 1 {
+				t.Fatalf("dialed %d sessions, want the retry on the first", len(rcv.sessions))
+			}
 		})
 	}
 }

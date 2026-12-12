@@ -28,8 +28,9 @@ type fakeSession struct {
 	st       airplay.Status
 	playErr  error
 	clearErr error // fails Clear: a receiver refusing to remove an item
-	// dropOnClear ends the session after a removal it accepted.
-	dropOnClear bool
+	// dropOnClear ends the session after a removal it accepted; dropOnWait
+	// with the next WaitStarted answer.
+	dropOnClear, dropOnWait bool
 	// waitErrs answer WaitStarted per item before waitErr does.
 	waitErrs  []error
 	clears    int
@@ -95,6 +96,10 @@ func (f *fakeSession) WaitStarted(ctx context.Context) error {
 		err, f.waitErrs = f.waitErrs[0], f.waitErrs[1:]
 	}
 	f.started = !block && err == nil
+	if f.dropOnWait {
+		f.dropOnWait = false
+		f.closeOnce.Do(func() { close(f.done) })
+	}
 	f.mu.Unlock()
 	if !block {
 		return err
@@ -650,6 +655,58 @@ func TestLoadReplacesItem(t *testing.T) {
 	}
 }
 
+// A refused item keeps its session: the GUI/CLI retry (SDR, transcode) must
+// not dial again, which macOS holds behind its accept prompt. A session lost
+// meanwhile is dialed afresh.
+func TestRefusedLoadKeepsSessionForRetry(t *testing.T) {
+	refused := fmt.Errorf("WaitStarted: %w (receiver error -11850)", airplay.ErrCouldNotPlay)
+	timedOut := fmt.Errorf("WaitStarted: %w: %w", airplay.ErrCouldNotPlay, airplay.ErrStartTimeout)
+	tt := []struct {
+		name      string
+		waitErr   error
+		st        airplay.Status // the refused item's
+		lost      bool           // the receiver drops the session with the refusal
+		wantDials int
+	}{
+		{name: "receiver error", waitErr: refused, st: airplay.Status{State: "loading", Failed: true, Reason: "error"}, wantDials: 1},
+		{name: "start timeout", waitErr: timedOut, st: airplay.Status{State: "loading"}, wantDials: 1},
+		{name: "session lost", waitErr: fmt.Errorf("WaitStarted: %w", airplay.ErrReceiverClosed), lost: true, wantDials: 2},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &fakeDialer{next: func(n int) (*fakeSession, error) {
+				s := newFakeSession()
+				if n == 0 {
+					s.waitErrs, s.st, s.dropOnWait = []error{tc.waitErr}, tc.st, tc.lost
+				}
+				return s, nil
+			}}
+			c := New(Config{Addr: testAddr, PairingID: "PSI", Mode: airplay.PairingTransient, Dial: d.dial, Probe: noProbe(t)})
+			defer c.ForceClose()
+			if err := c.Load(context.Background(), LoadRequest{URL: "http://h/hdr.mp4", SubtitleTrack: -1}); !errors.Is(err, airplay.ErrCouldNotPlay) && !errors.Is(err, airplay.ErrReceiverClosed) {
+				t.Fatalf("first Load = %v, want the receiver's refusal", err)
+			}
+			first := d.session(0)
+			if c.IsConnected() == tc.lost || first.closed() != tc.lost {
+				t.Fatalf("after refusal: connected %v, session closed %v; want session kept %v", c.IsConnected(), first.closed(), !tc.lost)
+			}
+			if err := c.Load(context.Background(), LoadRequest{URL: "http://h/sdr.m3u8", SubtitleTrack: -1, Transcoded: true}); err != nil {
+				t.Fatalf("retry Load: %v", err)
+			}
+			if d.count() != tc.wantDials {
+				t.Fatalf("dials = %d, want %d", d.count(), tc.wantDials)
+			}
+			last := d.session(d.count() - 1)
+			if !slices.Contains(last.urls, "http://h/sdr.m3u8") || last.closed() || !c.IsConnected() {
+				t.Fatalf("retry on session %d: urls %v closed %v", d.count()-1, last.urls, last.closed())
+			}
+			if !tc.lost && first.clears != 1 {
+				t.Fatalf("refused item not removed before the retry: %d Clear calls", first.clears)
+			}
+		})
+	}
+}
+
 func TestLoadReportsBufferingWithNewItemWhileStarting(t *testing.T) {
 	d := &fakeDialer{}
 	c := loadedClient(t, d)
@@ -751,8 +808,8 @@ func TestLoadRetriesRefusedHLSAsFileOnce(t *testing.T) {
 			if d.count() != 1 {
 				t.Fatalf("dials = %d, want 1: the retry keeps the session", d.count())
 			}
-			if tc.wantErr != nil && c.IsConnected() {
-				t.Fatalf("failed item left its session open")
+			if tc.wantErr != nil && !c.IsConnected() {
+				t.Fatalf("refused item closed its session")
 			}
 		})
 	}

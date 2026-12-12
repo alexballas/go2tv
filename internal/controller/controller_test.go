@@ -1455,7 +1455,7 @@ const hlsMediaType = "application/vnd.apple.mpegurl"
 // airplayTransport adds the AirPlay seek and status surface to fakeTransport.
 type airplayTransport struct {
 	*fakeTransport
-	loadErr     error
+	factory     *airplayFactory
 	seekableEnd int
 }
 
@@ -1465,7 +1465,15 @@ func (t *airplayTransport) Load(ctx context.Context, request playback.LoadReques
 	if err := t.fakeTransport.Load(ctx, request); err != nil {
 		return err
 	}
-	return t.loadErr
+	return t.factory.nextLoadErr()
+}
+
+// LoadOnExisting is Load, as on the AirPlay facade.
+func (t *airplayTransport) LoadOnExisting(ctx context.Context, request playback.LoadRequest) error {
+	if err := t.fakeTransport.LoadOnExisting(ctx, request); err != nil {
+		return err
+	}
+	return t.factory.nextLoadErr()
 }
 func (t *airplayTransport) Seek(_ context.Context, seconds int) error {
 	t.log.add("airplay-seek:" + strconv.Itoa(seconds))
@@ -1475,8 +1483,7 @@ func (t *airplayTransport) Status(context.Context) (playback.AirPlayStatus, erro
 	return playback.AirPlayStatus{PlayerState: "PLAYING", SeekableEnd: t.seekableEnd}, nil
 }
 
-// airplayFactory opens airplayTransports; loadErrs fail the first Load of
-// successive opened transports.
+// airplayFactory opens airplayTransports; loadErrs fail successive loads.
 type airplayFactory struct {
 	*fakeFactory
 	openErr     error
@@ -1490,13 +1497,17 @@ func (f *airplayFactory) Open(ctx context.Context, device playback.Device) (Tran
 		return nil, f.openErr
 	}
 	transport, _ := f.fakeFactory.Open(ctx, device)
+	return &airplayTransport{fakeTransport: transport.(*fakeTransport), factory: f, seekableEnd: f.seekableEnd}, nil
+}
+
+func (f *airplayFactory) nextLoadErr() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var loadErr error
+	var err error
 	if len(f.loadErrs) > 0 {
-		loadErr, f.loadErrs = f.loadErrs[0], f.loadErrs[1:]
+		err, f.loadErrs = f.loadErrs[0], f.loadErrs[1:]
 	}
-	return &airplayTransport{fakeTransport: transport.(*fakeTransport), loadErr: loadErr, seekableEnd: f.seekableEnd}, nil
+	return err
 }
 
 func (f *airplayFactory) openedCount() int {
@@ -1719,18 +1730,26 @@ func TestAirPlayUnplayableRetriesTranscoded(t *testing.T) {
 				}
 				playing, _ := a.c.Snapshot(context.Background())
 				a.c.HandleMonitorEvent(context.Background(), playback.MonitorEvent{Generation: playing.Generation, Terminal: playback.TerminalError, Err: tc.monitorErr})
-				// The retry bumps the generation before it opens; wait for the open.
+				// The retry bumps the generation before it loads; wait for the load.
 				awaitSnapshotState(t, a.c, func(s Snapshot) bool {
-					return s.Generation > playing.Generation && s.HasSession && a.factory.openedCount() == 2
+					return s.Generation > playing.Generation && s.HasSession && count(a.log.snapshot(), "load-existing:ap") == 1
 				})
 			}
 			snapshot, _ := a.c.Snapshot(context.Background())
-			if request := a.serverRequest(); a.factory.openedCount() != 2 || !request.Transcode || request.ForceSDR != tc.hdr {
-				t.Fatalf("opened=%d server=%+v, want transcoded, ForceSDR %v", a.factory.openedCount(), request, tc.hdr)
+			if request := a.serverRequest(); !request.Transcode || request.ForceSDR != tc.hdr {
+				t.Fatalf("server=%+v, want transcoded, ForceSDR %v", request, tc.hdr)
+			}
+			// The retry loads on the refused item's session: a new one would
+			// show macOS's accept prompt again.
+			if events := a.log.snapshot(); a.factory.openedCount() != 1 || count(events, "load-existing:ap") != 1 {
+				t.Fatalf("opened=%d events=%v, want the retry on the first session", a.factory.openedCount(), events)
 			}
 			if tc.wantCode != "" {
 				if snapshot.HasSession || snapshot.LastError != "device could not play this media" {
 					t.Fatalf("snapshot = %#v", snapshot)
+				}
+				if events := a.log.snapshot(); count(events, "close:ap") != 1 {
+					t.Fatalf("final failure left the session open: %v", events)
 				}
 				return
 			}

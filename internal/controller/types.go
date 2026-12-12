@@ -351,6 +351,8 @@ type PlayRequest struct {
 	// forceTranscode retries media the device could not play as served;
 	// forceSDR also tone-maps HDR the AirPlay device never started.
 	forceTranscode, forceSDR bool
+	// transport is the session of the failed attempt a replay retries.
+	transport Transport
 }
 
 // MediaArtworkLoader lazily resolves normalized artwork for one media item.

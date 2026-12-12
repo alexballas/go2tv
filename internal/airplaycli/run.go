@@ -502,12 +502,15 @@ func (s *Session) Skip(ctx context.Context, delta int) (int, error) {
 
 func (s *Session) restartAt(ctx context.Context, restart func(context.Context, int) (*airplaymedia.Prepared, error), sec int) error {
 	s.Watch.BeginLoad()
+	item := s.Client.ItemID()
 	p, err := restart(ctx, sec)
 	if err != nil {
 		err = fmt.Errorf("%w: %w", ErrRestartFailed, err)
-		if !s.Client.IsConnected() {
-			// A failed Load closed the session: end with why, not with
-			// the lost connection the next polls report.
+		if s.Client.ItemID() != item || !s.Client.IsConnected() {
+			// A Load replaced the item and failed; a refused item keeps
+			// the session (for start's retry). The cast ends: with why,
+			// not with the lost connection the next polls report.
+			_ = s.Client.Stop()
 			s.Watch.Fail(err)
 		}
 		s.Watch.LoadDone(0)
