@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/lang"
 	"go2tv.app/go2tv/v2/devices"
 	"go2tv.app/go2tv/v2/internal/mediamodel"
@@ -65,11 +65,7 @@ func checkAirPlayCompatibility(screen *FyneScreen, path string) {
 			old.cancel()
 			rt.compatProbe = nil
 		}
-		parent := screen.torrent.ctx
-		if parent == nil {
-			parent = context.Background()
-		}
-		ctx, cancel, done, ok := screen.workers.begin(parent)
+		ctx, cancel, done, ok := screen.workers.begin(screen.torrent.ctx)
 		if !ok {
 			rt.mu.Unlock()
 			return
