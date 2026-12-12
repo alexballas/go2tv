@@ -83,22 +83,15 @@ type fakeEnv struct {
 
 func (e *fakeEnv) install(t *testing.T) {
 	t.Helper()
-	saved := []func(){}
-	swap := func(restore func()) { saved = append(saved, restore) }
 	oldFind, oldProbe, oldProbeReader, oldDV := findFFmpeg, probe, probeReader, keepsDolbyVision
 	oldHLS, oldLive, oldStill, oldAudio := startHLS, startLiveHLS, renderStill, transcodeAudio
 	oldExtract, oldExtractReader, oldBurn, oldHDR := extractSub, extractSubReader, burnSubtitle, hdrEncoder
-	swap(func() {
+	t.Cleanup(func() {
 		findFFmpeg, probe, probeReader, keepsDolbyVision = oldFind, oldProbe, oldProbeReader, oldDV
 		startHLS, startLiveHLS, renderStill, transcodeAudio = oldHLS, oldLive, oldStill, oldAudio
 		extractSub, extractSubReader, burnSubtitle, hdrEncoder = oldExtract, oldExtractReader, oldBurn, oldHDR
 	})
 	hdrEncoder = func(string) bool { return e.hdrEncoder }
-	t.Cleanup(func() {
-		for _, f := range saved {
-			f()
-		}
-	})
 
 	findFFmpeg = func(context.Context, string) (string, bool) {
 		if e.have {
