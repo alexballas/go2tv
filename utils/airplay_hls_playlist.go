@@ -594,11 +594,7 @@ func shiftWebVTT(vtt []byte, offset int64) []byte {
 		}
 		kept = append(kept, block)
 	}
-	out := strings.Join(kept, "\n\n")
-	if trailing && !strings.HasSuffix(out, "\n") {
-		out += "\n"
-	}
-	return []byte(out)
+	return joinSubtitleBlocks(kept, trailing)
 }
 
 // cueSplitMillis is the grid splitWebVTTCues cuts cues on. macOS receivers
