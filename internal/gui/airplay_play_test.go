@@ -23,6 +23,22 @@ import (
 	"go2tv.app/go2tv/v2/internal/airplaymedia"
 )
 
+// airplayTeardown stops the AirPlay cast: client, media and server. It
+// returns false when there is none. Without wait the network part runs in
+// the background.
+func airplayTeardown(screen *FyneScreen, wait bool) bool {
+	teardown := airplayTeardownFunc(screen)
+	if teardown == nil {
+		return false
+	}
+	if wait {
+		teardown()
+	} else {
+		go teardown()
+	}
+	return true
+}
+
 // startFakeAirPlaySession is a receiver session whose start verdict is set
 // per dial.
 type startFakeAirPlaySession struct {
