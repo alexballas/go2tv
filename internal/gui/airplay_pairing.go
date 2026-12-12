@@ -106,9 +106,7 @@ func (f *pairingFlow) stage(s airplaycast.PairStage) {
 	default:
 		return
 	}
-	if f.show != nil {
-		f.show(v)
-	}
+	f.show(v)
 }
 
 // passwordStage is stage for a password receiver: nothing shows a PIN, and
@@ -135,9 +133,7 @@ func (f *pairingFlow) passwordStage(s airplaycast.PairStage) {
 	default:
 		return
 	}
-	if f.show != nil {
-		f.show(v)
-	}
+	f.show(v)
 }
 
 func (f *pairingFlow) pin(ctx context.Context) (string, error) {
@@ -262,9 +258,6 @@ func (p *pairingDialog) open(screen *FyneScreen, device devType, flow *pairingFl
 }
 
 func (p *pairingDialog) refreshPair() {
-	if p.pair == nil {
-		return
-	}
 	if p.pinWanted && p.valid(p.entry.Text) {
 		p.pair.Enable()
 		return
