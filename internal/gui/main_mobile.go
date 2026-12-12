@@ -213,9 +213,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 
 	curPos.Set("00:00:00")
 	endPos.Set("00:00:00")
-	timeline := container.NewBorder(nil, nil, widget.NewLabelWithData(curPos), widget.NewLabelWithData(endPos), sliderBar)
-	sliderArea := container.NewBorder(nil, nil,
-		container.NewThemeOverride(seekBack, seekTheme), container.NewThemeOverride(seekForward, seekTheme), timeline)
+	sliderArea := newSeekTimeline(sliderBar, curPos, endPos, seekBack, seekForward)
 	playbackStatus := widget.NewLabel("")
 	playbackStatus.Alignment = fyne.TextAlignCenter
 	playbackStatus.Truncation = fyne.TextTruncateEllipsis
