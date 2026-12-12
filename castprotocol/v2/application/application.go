@@ -411,7 +411,7 @@ func (a *Application) StartContext(ctx context.Context, addr string, port int) e
 	if err := a.sendDefaultConn(&cast.ConnectHeader); err != nil {
 		return errors.Wrap(err, "unable to connect to chromecast")
 	}
-	return errors.Wrap(a.update(ctx, a.connectionRetries, true), "unable to update application")
+	return errors.Wrap(a.ProbeContext(ctx), "unable to update application")
 }
 
 func (a *Application) loadPlayedItems() error {
