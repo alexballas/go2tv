@@ -178,6 +178,17 @@ func (s *runtimeMediaServer) AddMedia(ctx context.Context, request playback.Serv
 	return s.Server.AddMedia(ctx, request)
 }
 
+// AirPlayStartupProbe captures the current producer. The controller restarts
+// the server for each AirPlay item and each seek that replaces the HLS job.
+func (s *runtimeMediaServer) AirPlayStartupProbe() func() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.airplay) == 0 {
+		return nil
+	}
+	return s.airplay[len(s.airplay)-1].prepared.JobRunning
+}
+
 // Stop also ends AirPlay producers and removes their output.
 func (s *runtimeMediaServer) Stop(ctx context.Context) error {
 	err := s.Server.Stop(ctx)

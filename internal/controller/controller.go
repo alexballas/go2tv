@@ -1794,6 +1794,11 @@ func (c *Controller) startMonitor(session *activeSession) {
 		Sink:             c,
 		GaplessActive:    session.gaplessActive.Load,
 	}
+	if session.target.Protocol == protocolAirPlay {
+		if server, ok := c.cfg.MediaServer.(interface{ AirPlayStartupProbe() func() bool }); ok {
+			cfg.AirPlayTranscoding = server.AirPlayStartupProbe()
+		}
+	}
 	if hint := session.seekHint; hint != nil {
 		cfg.InitialPosition, cfg.InitialDuration = hint.Current, hint.Duration
 		session.seekHint = nil

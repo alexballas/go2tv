@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go2tv.app/go2tv/v2/airplay"
@@ -1128,6 +1129,61 @@ func TestRunMonitorDrivesAirPlay(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("no monitor event")
 			}
+		})
+	}
+}
+
+func TestRunMonitorAirPlayStartup(t *testing.T) {
+	tt := []struct {
+		name  string
+		state string
+	}{
+		{"buffering", "loading"},
+		{"idle before start", "stopped"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				sess := newAPSession()
+				ap := openTestAirPlay(t, sess)
+				if err := ap.Load(t.Context(), playback.LoadRequest{MediaURL: "http://h/item.m3u8"}); err != nil {
+					t.Fatalf("load: %v", err)
+				}
+				sess.mu.Lock()
+				sess.st = airplay.Status{State: tc.state}
+				sess.mu.Unlock()
+
+				const limit = playback.AirPlayStartupTicks
+				clock := apClock{tick: make(chan time.Time, limit)}
+				sink := make(apSink, 1)
+				running := true
+				go RunMonitor(t.Context(), playback.MonitorConfig{
+					Clock: clock, Sink: sink, AirPlayTranscoding: func() bool { return running },
+				}, apDevice, ap)
+				poll := func(n int) {
+					for range n {
+						clock.tick <- time.Now()
+					}
+					synctest.Wait()
+				}
+				poll(limit)
+				running = false
+				poll(limit - 1)
+				select {
+				case event := <-sink:
+					t.Fatalf("startup ended early: %+v", event)
+				default:
+				}
+				poll(1)
+				select {
+				case event := <-sink:
+					if event.Terminal != playback.TerminalError || !errors.Is(event.Err, playback.ErrAirPlayNotStarted) {
+						t.Fatalf("event = %+v, want ErrAirPlayNotStarted", event)
+					}
+				default:
+					t.Fatalf("no startup failure after %d polls with producer done", limit)
+				}
+			})
 		})
 	}
 }

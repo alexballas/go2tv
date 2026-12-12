@@ -142,6 +142,19 @@ type Job interface {
 	Close() error
 }
 
+// JobRunning reports an HLS job still producing the item.
+func (p *Prepared) JobRunning() bool {
+	if p.Job == nil {
+		return false
+	}
+	select {
+	case <-p.Job.Done():
+		return false
+	default:
+		return true
+	}
+}
+
 // Transcoded reports media re-encoded while it plays
 // (airplaycast.LoadRequest.Transcoded).
 func (p *Prepared) Transcoded() bool {
