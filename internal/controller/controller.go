@@ -1316,6 +1316,8 @@ type playRetry struct {
 	media  MediaRef
 	// sdr tone-maps the replay to SDR.
 	sdr bool
+	// transport is the failed attempt's, for the replay to load on.
+	transport Transport
 }
 
 type existingLoader interface {
@@ -1351,10 +1353,23 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 			!strings.EqualFold(media.extension(), ".m3u8") && !isHLSMediaType(mediaMIME(media, item.MediaKind()))
 	}
 	var reused existingLoader
+	var reusedTransport Transport
 	var routeAdder mediaRouteAdder
+	if kept := request.transport; kept != nil {
+		// The session of a failed attempt this replay retries.
+		if old == nil {
+			reused, _ = kept.(existingLoader)
+		}
+		if reused != nil {
+			reusedTransport = kept
+		} else {
+			_ = cleanupTransport(kept, nil, c.cfg.OperationTimeout)
+		}
+	}
 	if old != nil {
 		if hasReceiverSession(target) && old.target.ID == target.ID && old.reusable {
 			reused, _ = old.transport.(existingLoader)
+			reusedTransport = old.transport
 		}
 		// AirPlay media is prepared per item (remux, still video), so its
 		// server always restarts.
@@ -1381,7 +1396,7 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 	}
 	if err := ioCtx.Err(); err != nil {
 		if reused != nil {
-			_ = cleanupTransport(old.transport, c.cfg.MediaServer, c.cfg.OperationTimeout)
+			_ = cleanupTransport(reusedTransport, c.cfg.MediaServer, c.cfg.OperationTimeout)
 		}
 		c.completePlay(playCompletion{generation: generation, operation: operation, err: err, request: request, response: response})
 		return
@@ -1389,7 +1404,7 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 	var transport Transport
 	var err error
 	if reused != nil {
-		transport = old.transport
+		transport = reusedTransport
 	} else {
 		if airplay && c.cfg.Logger != nil {
 			c.cfg.Logger.Info("Connecting to " + target.Name + "; accept the AirPlay request on the device if asked")
@@ -1501,7 +1516,10 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 	}
 	if err == nil && reused != nil {
 		err = reused.LoadOnExisting(ioCtx, loadRequest)
-		if err != nil && ioCtx.Err() == nil {
+		// The AirPlay facade reconnects a lost session itself; a new one
+		// cannot play an item the receiver refused, and costs the accept
+		// prompt macOS shows for each new session.
+		if err != nil && ioCtx.Err() == nil && !(airplay && airplayRefused(err)) {
 			if c.cfg.Logger != nil {
 				c.cfg.Logger.Debug(target.Protocol + " receiver reuse failed; retrying fresh connection: " + err.Error())
 			}
@@ -1536,10 +1554,14 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 		err = transport.Play(ioCtx)
 	}
 	if err != nil {
-		_ = cleanupTransport(transport, c.cfg.MediaServer, c.cfg.OperationTimeout)
 		completion := playCompletion{generation: generation, operation: operation, err: err, request: request, response: response}
 		if retry, sdr := airplayRetry(target, media, item.MediaKind(), serverRequest, route.HDR, err); retry {
-			completion.retry = &playRetry{target: target, itemID: item.ID(), media: media, sdr: sdr}
+			// The replay loads on this session: a new one costs macOS's
+			// accept prompt again.
+			_ = cleanupMediaServer(c.cfg.MediaServer, c.cfg.OperationTimeout)
+			completion.retry = &playRetry{target: target, itemID: item.ID(), media: media, sdr: sdr, transport: transport}
+		} else {
+			_ = cleanupTransport(transport, c.cfg.MediaServer, c.cfg.OperationTimeout)
 		}
 		c.completePlay(completion)
 		return
@@ -1627,6 +1649,13 @@ func airplayRetry(target playback.Device, media MediaRef, kind mediamodel.MediaK
 	}
 	sdr = hdr && !server.ForceSDR
 	return sdr || !server.Transcode, sdr
+}
+
+// airplayRefused reports the receiver's verdict on an AirPlay item: its
+// session lives on.
+func airplayRefused(err error) bool {
+	return errors.Is(err, playback.ErrAirPlayNotStarted) || errors.Is(err, playback.ErrAirPlayCannotFetch) ||
+		errors.Is(err, playback.ErrAirPlayFailed)
 }
 
 // retryMessage is the warning of an AirPlay replay.
@@ -2066,7 +2095,13 @@ func (c *Controller) completePlay(completion playCompletion) {
 				actorResponded = true
 				request := s.replayRequest(retry.target, retry.itemID, retry.media)
 				request.RequestID, request.ctx, request.forceTranscode, request.forceSDR = completion.request.RequestID, completion.request.ctx, true, retry.sdr
+				request.transport = retry.transport
+				generation := s.generation
 				s.beginPlay(request, completion.response)
+				if transport := retry.transport; transport != nil && (!s.mutation || s.generation == generation) {
+					// Not begun: close the session it would have taken.
+					c.goOwned(func() { _ = cleanupTransport(transport, nil, c.cfg.OperationTimeout) })
+				}
 				return
 			}
 			s.active, s.state, s.lastError, s.terminal = nil, PlaybackStateStopped, playbackFailure(completion.err), playback.TerminalError
@@ -2116,6 +2151,10 @@ func (c *Controller) completePlay(completion playCompletion) {
 	}
 	if actorResponded {
 		return
+	}
+	if retry := completion.retry; retry != nil && retry.transport != nil {
+		// The replay never began.
+		_ = cleanupTransport(retry.transport, nil, c.cfg.OperationTimeout)
 	}
 	if cleanupOwned || (err != nil && completion.operation.claim(playOperationCleanup)) {
 		if completion.session != nil {
@@ -2584,8 +2623,10 @@ func (s *actorState) monitor(event playback.MonitorEvent) {
 	if event.TimerEpoch != 0 && event.TimerEpoch != s.active.imageEpoch {
 		return
 	}
-	// A failed receiver session is dialed afresh for the next item.
-	if hasReceiverSession(s.active.target) && event.Err != nil {
+	// A failed receiver session is dialed afresh for the next item. An
+	// AirPlay item the receiver refused leaves its session usable.
+	if hasReceiverSession(s.active.target) && event.Err != nil &&
+		!(s.active.target.Protocol == protocolAirPlay && airplayRefused(event.Err)) {
 		s.active.reusable = false
 	}
 	if event.Terminal != "" && s.mutation {

@@ -959,3 +959,63 @@ func TestStaleItemEventsIgnored(t *testing.T) {
 		t.Fatalf("WaitStarted for the new item: %v", err)
 	}
 }
+
+// A refused item stays on its session for the retry. Receivers drop it
+// without reporting the removal, so its late events reach the session after
+// the retry is queued: they must not end the retry.
+func TestRetryAfterRefusalIgnoresRefusedItemEvents(t *testing.T) {
+	old := removeAckWait
+	removeAckWait = time.Minute // a wait for an unreported removal would hang
+	t.Cleanup(func() { removeAckWait = old })
+	stop := map[string]any{"type": "playbackState", "name": "stopped"}
+	tt := []struct {
+		name   string
+		events func(refused string) []map[string]any
+	}{
+		{name: "unnamed stop and error", events: func(string) []map[string]any {
+			return []map[string]any{stop, {"type": "error", "error": map[string]any{"code": -11850}}}
+		}},
+		{name: "named removal and failure", events: func(refused string) []map[string]any {
+			return []map[string]any{
+				{"type": "notification", "name": "itemRemoved", "item": map[string]any{"uuid": refused}},
+				{"type": "notification", "name": "itemFailedToPlayToEnd", "item": map[string]any{"uuid": refused}},
+			}
+		}},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := testSession(t, Options{StartTimeout: time.Second}, func(req *message, w net.Conn) {
+				reply(w, req, 200, "")
+			})
+			ctx := context.Background()
+			if err := s.Play(ctx, "http://h/hdr.mp4", PlayOptions{}); err != nil {
+				t.Fatalf("Play: %v", err)
+			}
+			refused := s.Status().ItemID
+			s.handleEvent(map[string]any{"type": "error", "error": map[string]any{"code": -11850, "domain": "AVFoundationErrorDomain"},
+				"item": map[string]any{"uuid": refused}})
+			if err := s.WaitStarted(ctx); !errors.Is(err, ErrCouldNotPlay) {
+				t.Fatalf("WaitStarted = %v, want ErrCouldNotPlay", err)
+			}
+			cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			if err := s.Clear(cctx); err != nil {
+				t.Fatalf("Clear of the refused item: %v", err)
+			}
+			if err := s.Play(ctx, "http://h/sdr.m3u8", PlayOptions{}); err != nil {
+				t.Fatalf("retry Play: %v", err)
+			}
+			retry := s.Status().ItemID
+			for _, ev := range tc.events(refused) {
+				s.handleEvent(ev)
+			}
+			if st := s.Status(); st.ItemID != retry || st.Ended() {
+				t.Fatalf("refused item's events ended the retry: %+v", st)
+			}
+			s.handleEvent(map[string]any{"type": "playbackState", "name": "playing", "item": map[string]any{"uuid": retry}})
+			if err := s.WaitStarted(ctx); err != nil {
+				t.Fatalf("WaitStarted for the retry: %v", err)
+			}
+		})
+	}
+}

@@ -156,6 +156,13 @@ func TestAirPlayPlayAction(t *testing.T) {
 			if retry := requests[1]; retry.ForceSDR != tc.hdr || retry.ForceTranscode == tc.hdr {
 				t.Fatalf("retry ForceSDR=%v ForceTranscode=%v, want SDR %v", retry.ForceSDR, retry.ForceTranscode, tc.hdr)
 			}
+			// A new session would show macOS's accept prompt again.
+			mu.Lock()
+			dials := len(sessions)
+			mu.Unlock()
+			if dials != 1 {
+				t.Fatalf("dialed %d sessions, want the retry on the first", dials)
+			}
 			if state := screen.getScreenState(); state != "Playing" {
 				t.Fatalf("screen state = %q, want Playing", state)
 			}
