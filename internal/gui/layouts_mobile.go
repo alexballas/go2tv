@@ -134,6 +134,39 @@ func (*sliderTimesLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	times.Resize(fyne.NewSize(max(0, size.Width-2*pad), timesHeight))
 }
 
+// newRadioRow shows the live station's song over its detail line. Tight label
+// insets keep the two lines close to one row's height.
+func newRadioRow(song, detail fyne.CanvasObject) fyne.CanvasObject {
+	return container.NewThemeOverride(container.New(layout.NewCustomPaddedVBoxLayout(0), song, detail),
+		liveTheme{sizes: map[fyne.ThemeSizeName]float32{theme.SizeNameInnerPadding: 2}})
+}
+
+// newPlayerRows overlays the player bar's alternative top rows (timeline,
+// status, radio song); the caller shows one at a time.
+func newPlayerRows(rows ...fyne.CanvasObject) fyne.CanvasObject {
+	return container.New(&playerRowsLayout{}, rows...)
+}
+
+// playerRowsLayout reserves the tallest row's size, hidden rows included, so
+// swapping rows never resizes the bar. Each row is centered at its own height.
+type playerRowsLayout struct{}
+
+func (*playerRowsLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	var size fyne.Size
+	for _, o := range objects {
+		size = size.Max(o.MinSize())
+	}
+	return size
+}
+
+func (*playerRowsLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	for _, o := range objects {
+		h := min(o.MinSize().Height, size.Height)
+		o.Move(fyne.NewPos(0, (size.Height-h)/2))
+		o.Resize(fyne.NewSize(size.Width, h))
+	}
+}
+
 // playerBar is the rounded card holding the timeline and player buttons.
 type playerBar struct {
 	widget.BaseWidget
@@ -205,7 +238,7 @@ var pillTheme = playerTheme{liveTheme{
 }}
 
 // seekTheme is pillTheme with larger icons for the seek buttons flanking the
-// timeline; their height stays within the reserved two-line radio row.
+// timeline.
 var seekTheme = playerTheme{liveTheme{
 	colors: pillTheme.colors,
 	sizes: map[fyne.ThemeSizeName]float32{
