@@ -13,7 +13,6 @@ import (
 	"go2tv.app/go2tv/v2/airplay"
 	"go2tv.app/go2tv/v2/internal/airplaycast"
 	"go2tv.app/go2tv/v2/internal/airplaycli"
-	"go2tv.app/go2tv/v2/utils"
 )
 
 const (
@@ -79,10 +78,7 @@ func (p *AirPlayScreen) Run(ctx context.Context, s *airplaycli.Session) error {
 		return fmt.Errorf("airplay interactive: %w", err)
 	}
 	scr.SetStyle(tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite))
-	s.Notify(func(msg string) {
-		p.note.set(msg)
-		p.EmitMsg(p.getLastAction())
-	})
+	s.Notify(p.notify)
 	defer s.Notify(nil)
 	p.EmitMsg("Waiting for status...")
 
@@ -164,7 +160,8 @@ func (p *AirPlayScreen) finish(why error) {
 // Fini stops drawing and exits.
 func (p *AirPlayScreen) Fini() { p.finish(nil) }
 
-func (p *AirPlayScreen) emitStr(x, y int, style tcell.Style, str string) {
+// emitStr draws str at x, y; zero-width runes combine with a space.
+func emitStr(s tcell.Screen, x, y int, style tcell.Style, str string) {
 	for _, c := range str {
 		var comb []rune
 		w := runewidth.RuneWidth(c)
@@ -173,14 +170,14 @@ func (p *AirPlayScreen) emitStr(x, y int, style tcell.Style, str string) {
 			c = ' '
 			w = 1
 		}
-		p.Current.SetContent(x, y, c, comb, style)
+		s.SetContent(x, y, c, comb, style)
 		x += w
 	}
 }
 
 func (p *AirPlayScreen) emitCentered(y int, style tcell.Style, str string) {
 	w, _ := p.Current.Size()
-	p.emitStr(w/2-runewidth.StringWidth(str)/2, y, style, str)
+	emitStr(p.Current, w/2-runewidth.StringWidth(str)/2, y, style, str)
 }
 
 // EmitMsg draws the screen with inputtext as the state line.
@@ -218,7 +215,7 @@ func (p *AirPlayScreen) EmitMsg(inputtext string) {
 	default:
 		p.emitCentered(h/2, boldStyle, inputtext)
 	}
-	p.emitStr(1, 1, tcell.StyleDefault, "Press ESC to stop and exit.")
+	emitStr(s, 1, 1, tcell.StyleDefault, "Press ESC to stop and exit.")
 	if muted {
 		p.emitCentered(h/2+2, blinkStyle, "MUTED")
 	}
@@ -275,8 +272,7 @@ func (p *AirPlayScreen) controlWhile(state, note string) (context.Context, conte
 	if state != airplaycast.StateBuffering {
 		return p.control()
 	}
-	p.note.set(note)
-	p.EmitMsg(p.getLastAction())
+	p.notify(note)
 	return context.WithTimeout(p.ctx, airplayLoadWait)
 }
 
@@ -298,15 +294,13 @@ func (p *AirPlayScreen) togglePause() {
 	case airplaycast.StateBuffering:
 		// Waits for a restart that is loading, then pauses the new item.
 		if err := p.sess.Client.Pause(ctx); err != nil {
-			p.note.set("Pause unavailable while buffering")
-			p.EmitMsg(p.getLastAction())
+			p.notify("Pause unavailable while buffering")
 			return
 		}
 		p.note.set("Paused")
 		p.EmitMsg("Paused")
 	default:
-		p.note.set("Nothing playing yet")
-		p.EmitMsg(p.getLastAction())
+		p.notify("Nothing playing yet")
 	}
 }
 
@@ -315,8 +309,7 @@ func (p *AirPlayScreen) changeVolume(delta int) {
 	level, known, unsupported, state := p.volume, p.volumeKnown, p.volumeNo, p.last.PlayerState
 	p.mu.RUnlock()
 	if unsupported {
-		p.note.set(volumeUnsupportedNote)
-		p.EmitMsg(p.getLastAction())
+		p.notify(volumeUnsupportedNote)
 		return
 	}
 	ctx, cancel := p.controlWhile(state, "Changing volume after buffering…")
@@ -344,8 +337,7 @@ func (p *AirPlayScreen) toggleMute() {
 	muted, unsupported := p.last.Muted, p.volumeNo
 	p.mu.RUnlock()
 	if unsupported {
-		p.note.set(volumeUnsupportedNote)
-		p.EmitMsg(p.getLastAction())
+		p.notify(volumeUnsupportedNote)
 		return
 	}
 	ctx, cancel := p.control()
@@ -383,8 +375,7 @@ func (p *AirPlayScreen) queueSkip(delta int) {
 	skips := p.skips
 	p.mu.Unlock()
 	skips.add(delta)
-	p.note.set(formatSkip(skips.pending()))
-	p.EmitMsg(p.getLastAction())
+	p.notify(formatSkip(skips.pending()))
 }
 
 func (p *AirPlayScreen) skip(delta int) {
@@ -399,11 +390,15 @@ func (p *AirPlayScreen) skip(delta int) {
 		p.note.set("Seek failed")
 	case err != nil && buffering:
 		p.note.set("Seek unavailable while buffering, try again")
-	case err != nil:
-		p.note.set("Seek unavailable")
 	default:
-		p.note.set("Seeked to " + utils.SecondsToClockTime(target))
+		p.note.set(skipNote(target, err))
 	}
+	p.EmitMsg(p.getLastAction())
+}
+
+// notify shows text as a notice and redraws.
+func (p *AirPlayScreen) notify(text string) {
+	p.note.set(text)
 	p.EmitMsg(p.getLastAction())
 }
 

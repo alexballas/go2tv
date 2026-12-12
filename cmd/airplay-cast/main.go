@@ -302,19 +302,13 @@ func control(s *airplay.Session, line string) error {
 	if len(f) == 0 {
 		return nil
 	}
-	arg := func(what string) (float64, error) {
-		if len(f) < 2 {
-			return 0, fmt.Errorf("%s needs %s", f[0], what)
-		}
-		return strconv.ParseFloat(f[1], 64)
-	}
 	switch f[0] {
 	case "p":
 		return s.Pause(ctx)
 	case "r":
 		return s.Resume(ctx)
 	case "s":
-		sec, err := arg("seconds")
+		sec, err := numArg(f, "seconds")
 		if err != nil {
 			return err
 		}
@@ -325,13 +319,13 @@ func control(s *airplay.Session, line string) error {
 			st.State, st.Position, st.Duration, st.Rate, st.Seekable.Start, st.Seekable.End, st.Live)
 		return err
 	case "t":
-		id, err := arg("a subtitle rendition (-1 hides)")
+		id, err := numArg(f, "a subtitle rendition (-1 hides)")
 		if err != nil {
 			return err
 		}
 		return s.SelectSubtitle(ctx, int(id))
 	case "v":
-		pct, err := arg("a volume 0..100 (0 mutes)")
+		pct, err := numArg(f, "a volume 0..100 (0 mutes)")
 		if err != nil {
 			return err
 		}
@@ -456,18 +450,20 @@ func playAudio(cfg playConfig) error {
 	}
 }
 
+// numArg parses the number after command f[0]; what names it in errors.
+func numArg(f []string, what string) (float64, error) {
+	if len(f) < 2 {
+		return 0, fmt.Errorf("%s needs %s", f[0], what)
+	}
+	return strconv.ParseFloat(f[1], 64)
+}
+
 func (sp *speaker) control(line string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	f := strings.Fields(line)
 	if len(f) == 0 {
 		return nil
-	}
-	arg := func(what string) (float64, error) {
-		if len(f) < 2 {
-			return 0, fmt.Errorf("%s needs %s", f[0], what)
-		}
-		return strconv.ParseFloat(f[1], 64)
 	}
 	fmt.Println("command:", line)
 	switch f[0] {
@@ -476,7 +472,7 @@ func (sp *speaker) control(line string) error {
 	case "r":
 		return sp.s.Resume(ctx)
 	case "s":
-		sec, err := arg("seconds")
+		sec, err := numArg(f, "seconds")
 		if err != nil {
 			return err
 		}
@@ -489,7 +485,7 @@ func (sp *speaker) control(line string) error {
 		fmt.Printf("info: %s pos=%s dur=%s rate=%g\n", st.State, st.Position.Round(10*time.Millisecond), st.Duration, st.Rate)
 		return nil
 	case "v":
-		pct, err := arg("a volume 0..100 (0 mutes)")
+		pct, err := numArg(f, "a volume 0..100 (0 mutes)")
 		if err != nil {
 			return err
 		}

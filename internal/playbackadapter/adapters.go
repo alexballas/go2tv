@@ -976,7 +976,7 @@ func airplayErr(op string, err error) error {
 		return nil
 	case errors.Is(err, airplaycast.ErrPairingRequired):
 		return fmt.Errorf("%s: %w: %w", op, playback.ErrPairingRequired, err)
-	case errors.Is(err, airplay.ErrNotAccepted), errors.Is(err, airplay.ErrPairingDeclined):
+	case airplaycast.NotAccepted(err):
 		return fmt.Errorf("%s: %w: %w", op, playback.ErrNotAccepted, err)
 	// Fixable on this computer: not "unsupported" like other ErrNeedsPTP.
 	case errors.Is(err, airplay.ErrPTPPorts):

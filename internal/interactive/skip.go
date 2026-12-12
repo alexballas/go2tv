@@ -8,6 +8,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 
 	"go2tv.app/go2tv/v2/internal/playback"
+	"go2tv.app/go2tv/v2/utils"
 )
 
 // skipSettle groups rapid key presses into one seek, so a transcoded stream
@@ -95,6 +96,14 @@ func formatSkip(delta int) string {
 		return "Skip +" + strconv.Itoa(delta) + "s"
 	}
 	return "Skip " + strconv.Itoa(delta) + "s"
+}
+
+// skipNote is the notice after a skip to target.
+func skipNote(target int, err error) string {
+	if err != nil {
+		return "Seek unavailable"
+	}
+	return "Seeked to " + utils.SecondsToClockTime(target)
 }
 
 // notice is a short-lived status line, e.g. a skip result.

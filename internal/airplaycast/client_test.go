@@ -2,6 +2,7 @@ package airplaycast
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
@@ -303,15 +304,8 @@ func testCreds(receiverID string) airplay.Credentials {
 func testRecord(receiverID, deviceID, addr string) airplaycreds.Record {
 	return airplaycreds.Record{
 		ReceiverID: receiverID, DeviceID: deviceID, Addr: addr,
-		Credentials: testCreds(cmpOr(receiverID, deviceID)).String(),
+		Credentials: testCreds(cmp.Or(receiverID, deviceID)).String(),
 	}
-}
-
-func cmpOr(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }
 
 // loadedClient is a client with one playing item on a fake session.

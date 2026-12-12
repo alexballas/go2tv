@@ -68,26 +68,10 @@ func newRuntime(cfg Config, log *serverLogger, discovery playback.Discovery) (*r
 	airplayStore := airplayStore(log)
 	artwork := controller.NewArtworkCache(controller.ArtworkCacheBytes)
 	var durationProbe func(context.Context, playback.SourceOpener) (float64, error)
-	if ffmpeg != "" {
-		durationProbe = func(ctx context.Context, open playback.SourceOpener) (float64, error) {
-			media, _, err := open(ctx)
-			if err != nil {
-				return 0, err
-			}
-			defer media.Close()
-			return utils.DurationForMediaReaderSeconds(ctx, ffmpeg, media)
-		}
-	}
 	var audioTracksProbe func(context.Context, playback.SourceOpener) ([]utils.AudioTrack, error)
 	if ffmpeg != "" {
-		audioTracksProbe = func(ctx context.Context, open playback.SourceOpener) ([]utils.AudioTrack, error) {
-			media, _, err := open(ctx)
-			if err != nil {
-				return nil, err
-			}
-			defer media.Close()
-			return utils.AudioTracksReaderContext(ctx, ffmpeg, media)
-		}
+		durationProbe = sourceProbe(ffmpeg, utils.DurationForMediaReaderSeconds)
+		audioTracksProbe = sourceProbe(ffmpeg, utils.AudioTracksReaderContext)
 	}
 	control := controller.New(controller.NewRuntimeConfig(controller.RuntimeConfig{MediaServer: media, Callbacks: callbacks, LogOutput: log.protocolOutput(), Logger: log, Artwork: artwork, DurationProbe: durationProbe, AudioTracksProbe: audioTracksProbe, Discovery: discovery, AirPlayStore: airplayStore, FFmpegPath: ffmpeg}))
 	web, err := webui.New(webui.Config{Version: cfg.Version, Controller: control, Library: lib, Artwork: artwork, FFmpegPath: ffmpeg, TranscodeAvailable: ffmpeg != "", Logger: log, ManagedByGUI: cfg.ManagedChild, RelaxedDiscovery: cfg.RelaxedDiscovery, RadioStorePath: radioStorePath(), AirPlayStore: airplayStore})
@@ -99,6 +83,19 @@ func newRuntime(cfg Config, log *serverLogger, discovery playback.Discovery) (*r
 		return nil, err
 	}
 	return &runtime{library: lib, controller: control, callbacks: callbacks, web: web, media: media}, nil
+}
+
+// sourceProbe runs an FFmpeg reader probe on the opened source.
+func sourceProbe[T any](ffmpeg string, probe func(context.Context, string, io.ReadSeekCloser) (T, error)) func(context.Context, playback.SourceOpener) (T, error) {
+	return func(ctx context.Context, open playback.SourceOpener) (T, error) {
+		media, _, err := open(ctx)
+		if err != nil {
+			var zero T
+			return zero, err
+		}
+		defer media.Close()
+		return probe(ctx, ffmpeg, media)
+	}
 }
 
 // airplayStore opens the AirPlay pairing file shared with the GUI and CLI.

@@ -15,6 +15,7 @@ import (
 
 	"go2tv.app/go2tv/v2/airplay"
 	"go2tv.app/go2tv/v2/devices"
+	"go2tv.app/go2tv/v2/internal/airplaycast"
 	"go2tv.app/go2tv/v2/internal/airplaycreds"
 )
 
@@ -86,20 +87,10 @@ func airPlayPairing(store airplaycreds.Store, d devices.Device) (paired, needsPa
 		mode = info.PairingMode()
 	}
 	id := cmp.Or(d.ID, info.PairingID)
-	keys := []airplaycreds.Key{{ReceiverID: id, Addr: hostPort(d.Addr)}}
-	if id != "" {
-		// Receivers without psi announce their deviceid as pairing id.
-		keys = append(keys, airplaycreds.Key{DeviceID: id})
-	}
-	if info.DeviceID != "" {
-		// With the pairing id, so a record of an older pairing identity
-		// (receiver reset, same MAC) is not taken for a valid pairing:
-		// the cast would reject it too. The addr keeps receivers sharing
-		// one host's MAC apart.
-		keys = append(keys, airplaycreds.Key{ReceiverID: id, DeviceID: info.DeviceID, Addr: hostPort(d.Addr)})
-	}
 	if store != nil {
-		for _, k := range keys {
+		// The keys a cast looks up: a record it would reject (an older
+		// pairing identity) is not taken for a valid pairing.
+		for _, k := range airplaycast.StoreKeys(id, info.DeviceID, hostPort(d.Addr)) {
 			if _, ok, err := store.Lookup(k); err == nil && ok {
 				return true, false, mode
 			}

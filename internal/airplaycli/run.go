@@ -262,7 +262,7 @@ func (r *runner) connect(ctx context.Context, addr string) error {
 	r.say("Waiting for receiver (accept on the receiver if asked)…")
 	err := r.client.Connect(ctx)
 	switch {
-	case notAccepted(err):
+	case airplaycast.NotAccepted(err):
 		return r.acceptHint(err)
 	case errors.Is(err, airplay.ErrSetupRefused):
 		return refusedHint(err)
@@ -380,12 +380,6 @@ func (r *runner) say(msg string) {
 	fmt.Fprintln(r.out, msg)
 }
 
-// notAccepted reports a receiver whose accept prompt went unanswered or was
-// declined; a reconnect can show it again.
-func notAccepted(err error) bool {
-	return errors.Is(err, airplay.ErrNotAccepted) || errors.Is(err, airplay.ErrPairingDeclined)
-}
-
 func (r *runner) acceptHint(err error) error {
 	return fmt.Errorf("%w (accept the AirPlay request on %s, then try again)", err, r.name)
 }
@@ -398,7 +392,7 @@ func refusedHint(err error) error {
 
 func (r *runner) loadError(err error) error {
 	switch {
-	case notAccepted(err):
+	case airplaycast.NotAccepted(err):
 		return r.acceptHint(err)
 	case errors.Is(err, airplay.ErrSetupRefused):
 		return refusedHint(err)
