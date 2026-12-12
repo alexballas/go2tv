@@ -414,31 +414,17 @@ func showAirPlayPairingsDialog(s *FyneScreen) {
 		}
 		sortAirPlayPairings(recs)
 		for _, rec := range recs {
-			name := airplayPairingName(rec)
-			forget := widget.NewButtonWithIcon(lang.L("Forget"), theme.DeleteIcon(), func() {
-				fynedialog.ShowConfirm(lang.L("Forget AirPlay pairing"), airplayForgetPrompt(rec, name), func(ok bool) {
-					if !ok {
-						return
-					}
-					go func() {
-						err := store.Forget(rec.ReceiverID)
-						fyne.Do(func() {
-							if err != nil {
-								fynedialog.ShowError(err, w)
-							}
-							reload()
-						})
-					}()
-				}, w)
-			})
-			forget.Importance = widget.LowImportance
-			if rec.ReceiverID == "" {
-				// Forget works by pairing id only.
-				forget.Disable()
-			}
-			label := widget.NewLabel(name)
-			label.Truncation = fyne.TextTruncateEllipsis
-			rows.Add(container.NewBorder(nil, nil, nil, forget, label))
+			rows.Add(airplayPairingRow(w, rec, func() {
+				go func() {
+					err := store.Forget(rec.ReceiverID)
+					fyne.Do(func() {
+						if err != nil {
+							fynedialog.ShowError(err, w)
+						}
+						reload()
+					})
+				}()
+			}))
 		}
 		rows.Refresh()
 	}

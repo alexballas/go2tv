@@ -13,6 +13,7 @@ import (
 	"github.com/alexballas/refyne/v2/dialog"
 	"github.com/alexballas/refyne/v2/driver/mobile"
 	"github.com/alexballas/refyne/v2/lang"
+	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
 	"go2tv.app/go2tv/v2/airplay"
 	"go2tv.app/go2tv/v2/devices"
@@ -336,4 +337,25 @@ func runAirPlayPairing(ctx context.Context, screen *FyneScreen, device devType, 
 		return fmt.Errorf("runAirPlayPairing: %w: %w", errWrongAirPlayPassword, err)
 	}
 	return fmt.Errorf("runAirPlayPairing: %w", err)
+}
+
+// airplayPairingRow is one row of the pairings list: rec's name and a Forget
+// button that calls forget once the user confirms. Called on the UI thread.
+func airplayPairingRow(w fyne.Window, rec airplaycreds.Record, forget func()) fyne.CanvasObject {
+	name := airplayPairingName(rec)
+	label := widget.NewLabel(name)
+	label.Truncation = fyne.TextTruncateEllipsis
+	button := widget.NewButtonWithIcon(lang.L("Forget"), theme.DeleteIcon(), func() {
+		dialog.ShowConfirm(lang.L("Forget AirPlay pairing"), airplayForgetPrompt(rec, name), func(ok bool) {
+			if ok {
+				forget()
+			}
+		}, w)
+	})
+	button.Importance = widget.LowImportance
+	if rec.ReceiverID == "" {
+		// Forget works by pairing id only.
+		button.Disable()
+	}
+	return container.NewBorder(nil, nil, nil, button, label)
 }
