@@ -11,8 +11,8 @@ import (
 	"github.com/alexballas/refyne/v2/widget"
 )
 
-// newPhoneTimeline renders the player bar's timeline in a window width dp wide.
-func newPhoneTimeline(t *testing.T, width float32) (*widget.Slider, fyne.CanvasObject) {
+// newTestTimeline builds the player bar's timeline under the app theme.
+func newTestTimeline(t *testing.T) (*widget.Slider, fyne.CanvasObject) {
 	t.Helper()
 	app := test.NewTempApp(t)
 	app.Settings().SetTheme(go2tvTheme{Theme: "Dark"})
@@ -23,7 +23,13 @@ func newPhoneTimeline(t *testing.T, width float32) (*widget.Slider, fyne.CanvasO
 	slider.Value = 47
 	back := widget.NewButtonWithIcon("", skipBackIcon(), nil)
 	forward := widget.NewButtonWithIcon("", skipForwardIcon(), nil)
-	timeline := newSeekTimeline(slider, elapsed, total, back, forward)
+	return slider, newSeekTimeline(slider, elapsed, total, back, forward)
+}
+
+// newPhoneTimeline renders the player bar's timeline in a window width dp wide.
+func newPhoneTimeline(t *testing.T, width float32) (*widget.Slider, fyne.CanvasObject) {
+	t.Helper()
+	slider, timeline := newTestTimeline(t)
 	w := test.NewWindow(newPlayerBar(timeline))
 	t.Cleanup(w.Close)
 	w.Resize(fyne.NewSize(width, 200))
@@ -49,6 +55,48 @@ func TestMobileSeekSliderSpansPlayerBar(t *testing.T) {
 			}
 			if got := slider.Size().Width; got < 0.6*timeline.Size().Width {
 				t.Fatalf("slider %v wide in a %v row", got, timeline.Size().Width)
+			}
+		})
+	}
+}
+
+// The player bar's top row swaps between timeline, status and radio song; the
+// bar must keep its height so the buttons below never jump, and no row may be
+// squeezed below its own height.
+func TestMobilePlayerBarKeepsHeightAcrossRows(t *testing.T) {
+	_, timeline := newTestTimeline(t)
+	status := widget.NewLabel("Ready to cast · Living Room")
+	radio := newRadioRow(widget.NewLabel("Artist - Song"), widget.NewLabel("Station · 128 kbps"))
+	rows := []fyne.CanvasObject{timeline, status, radio}
+	bar := newPlayerBar(newPlayerRows(rows...))
+	w := test.NewWindow(bar)
+	t.Cleanup(w.Close)
+	w.Resize(fyne.NewSize(360, 200))
+
+	tt := []struct {
+		name string
+		row  fyne.CanvasObject
+	}{
+		{name: "timeline", row: timeline},
+		{name: "status", row: status},
+		{name: "radio", row: radio},
+	}
+	show := func(row fyne.CanvasObject) {
+		for _, r := range rows {
+			r.Hide()
+		}
+		row.Show()
+	}
+	show(timeline)
+	want := bar.MinSize().Height
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			show(tc.row)
+			if got := bar.MinSize().Height; got != want {
+				t.Fatalf("bar height %v, want %v", got, want)
+			}
+			if h, need := tc.row.Size().Height, tc.row.MinSize().Height; h < need {
+				t.Fatalf("row %v tall, needs %v", h, need)
 			}
 		})
 	}

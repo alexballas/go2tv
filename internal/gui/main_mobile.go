@@ -5,17 +5,14 @@ package gui
 import (
 	"context"
 	"errors"
-	"image/color"
 	"net/url"
 	"slices"
 	"time"
 
 	"github.com/alexballas/refyne/v2"
-	"github.com/alexballas/refyne/v2/canvas"
 	"github.com/alexballas/refyne/v2/container"
 	"github.com/alexballas/refyne/v2/data/binding"
 	"github.com/alexballas/refyne/v2/lang"
-	"github.com/alexballas/refyne/v2/layout"
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
 	"go2tv.app/go2tv/v2/devices"
@@ -229,17 +226,9 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 	radioDetail.Truncation = fyne.TextTruncateEllipsis
 	radioDetail.Importance = widget.LowImportance
 	s.radioDetail = radioDetail
-	// Tight label insets keep the two radio lines close to one row's height.
-	radioRow := container.NewThemeOverride(container.New(layout.NewCustomPaddedVBoxLayout(0), songLabel, radioDetail),
-		liveTheme{sizes: map[fyne.ThemeSizeName]float32{theme.SizeNameInnerPadding: 2}})
+	radioRow := newRadioRow(songLabel, radioDetail)
 	radioRow.Hide()
 	s.radioRow = radioRow
-	// Reserve the two-line radio height so the bar never jumps.
-	rowHeight := canvas.NewRectangle(color.Transparent)
-	rowHeight.SetMinSize(fyne.NewSize(0, radioRow.MinSize().Height))
-	centered := func(o fyne.CanvasObject) fyne.CanvasObject {
-		return container.NewVBox(layout.NewSpacer(), o, layout.NewSpacer())
-	}
 	s.volumeControls = []fyne.Disableable{volumedown, muteunmute, volumeup}
 	actionbuttons := container.New(&playerButtonsLayout{}, playpause, stop, volumedown, muteunmute, volumeup)
 
@@ -286,7 +275,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 	mfiletextArea := container.NewBorder(nil, nil, nil, clearmedia, container.NewStack(mfiletext, mediaField))
 	sourceScroll := container.NewVScroll(container.NewVBox(sourceRow, mfiletextArea, newTorrentControls(s), tracks.summary, checklists))
 	deviceArea := container.NewBorder(container.NewPadded(deviceHeader), nil, nil, nil, container.NewStack(list, container.NewPadded(noDevicesHint)))
-	player := newPlayerBar(container.NewVBox(container.NewStack(rowHeight, centered(sliderArea), centered(playbackStatus), radioRow), actionbuttons))
+	player := newPlayerBar(container.NewVBox(newPlayerRows(sliderArea, playbackStatus, radioRow), actionbuttons))
 	content := container.New(&mobileMainLayout{source: sourceScroll}, newContentSized(sourceScroll), deviceArea, player)
 	tracks.relayout = content.Refresh
 
