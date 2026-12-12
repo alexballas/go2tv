@@ -2,12 +2,14 @@ package playbackadapter
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"go2tv.app/go2tv/v2/airplay"
 	"go2tv.app/go2tv/v2/devices"
 	"go2tv.app/go2tv/v2/internal/airplaycast"
+	"go2tv.app/go2tv/v2/internal/airplaycreds"
 	"go2tv.app/go2tv/v2/internal/playback"
 	"go2tv.app/go2tv/v2/soapcalls"
 )
@@ -780,27 +783,52 @@ func TestScannerCarriesAirPlayPairingID(t *testing.T) {
 	}
 }
 
+// Server mode dials with the pairing the GUI or CLI saved for the receiver.
 func TestAirPlayFactoryOpen(t *testing.T) {
+	creds := airplay.Credentials{ReceiverKey: make(ed25519.PublicKey, ed25519.PublicKeySize), Seed: make([]byte, ed25519.SeedSize), ReceiverID: []byte(apDevice.PairingID), ClientID: []byte("go2tv")}
+	pinInfo := airplay.ReceiverInfo{StatusFlags: airplay.FlagPINRequired}
+	passwordInfo := airplay.ReceiverInfo{PasswordRequired: true}
 	tt := []struct {
 		name      string
 		info      airplay.ReceiverInfo
+		stored    *airplaycreds.Record
 		dialErr   error
 		wantErr   error
 		wantDials int
+		wantAuth  airplay.Auth
 	}{
-		{"pin receiver without pairing", airplay.ReceiverInfo{StatusFlags: airplay.FlagPINRequired}, nil, playback.ErrPairingRequired, 0},
-		{"transient refused needs pin", apTransientInfo, airplay.ErrPairingRejected, playback.ErrPairingRequired, 1},
-		{"password receiver without password needs pairing", airplay.ReceiverInfo{PasswordRequired: true}, nil, playback.ErrPairingRequired, 0},
-		{"transient accepted", apTransientInfo, nil, nil, 1},
-		{"mac accept prompt unanswered", apTransientInfo, airplay.ErrNotAccepted, playback.ErrNotAccepted, 1},
+		{name: "pin receiver without pairing", info: pinInfo, wantErr: playback.ErrPairingRequired},
+		{name: "transient refused needs pin", info: apTransientInfo, dialErr: airplay.ErrPairingRejected, wantErr: playback.ErrPairingRequired, wantDials: 1},
+		{name: "password receiver without password needs pairing", info: passwordInfo, wantErr: playback.ErrPairingRequired},
+		{name: "transient accepted", info: apTransientInfo, wantDials: 1, wantAuth: airplay.Auth{Transient: true}},
+		{name: "mac accept prompt unanswered", info: apTransientInfo, dialErr: airplay.ErrNotAccepted, wantErr: playback.ErrNotAccepted, wantDials: 1},
+		{
+			name: "pin receiver uses stored pairing", info: pinInfo,
+			stored:    &airplaycreds.Record{ReceiverID: apDevice.PairingID, Credentials: creds.String()},
+			wantDials: 1, wantAuth: airplay.Auth{Creds: &creds},
+		},
+		{
+			name: "password receiver uses stored password", info: passwordInfo,
+			stored:    &airplaycreds.Record{ReceiverID: apDevice.PairingID, Password: "la la"},
+			wantDials: 1, wantAuth: airplay.Auth{Transient: true, Password: "la la"},
+		},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
+			store := airplaycreds.NewFileStore(filepath.Join(t.TempDir(), "airplay-pairings.json"))
+			if tc.stored != nil {
+				if err := store.Save(*tc.stored); err != nil {
+					t.Fatalf("save: %v", err)
+				}
+			}
 			var dials int
+			var auth airplay.Auth
 			f := &Factory{
+				AirPlayStore: store,
 				airplayProbe: func(context.Context, string) (airplay.ReceiverInfo, error) { return tc.info, nil },
-				airplayDial: func(context.Context, string, airplay.Auth, airplay.Options) (airplaycast.Session, error) {
+				airplayDial: func(_ context.Context, _ string, a airplay.Auth, _ airplay.Options) (airplaycast.Session, error) {
 					dials++
+					auth = a
 					if tc.dialErr != nil {
 						return nil, tc.dialErr
 					}
@@ -821,6 +849,10 @@ func TestAirPlayFactoryOpen(t *testing.T) {
 			}
 			if dials != tc.wantDials {
 				t.Fatalf("dials = %d, want %d", dials, tc.wantDials)
+			}
+			if tc.wantErr == nil && (auth.Transient != tc.wantAuth.Transient || auth.Password != tc.wantAuth.Password ||
+				(auth.Creds == nil) != (tc.wantAuth.Creds == nil) || (auth.Creds != nil && auth.Creds.String() != tc.wantAuth.Creds.String())) {
+				t.Fatalf("dial auth = transient %v password %t creds %t, want %+v", auth.Transient, auth.Password != "", auth.Creds != nil, tc.wantAuth)
 			}
 		})
 	}
