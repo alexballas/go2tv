@@ -568,7 +568,7 @@ func withTimestampMap(vtt []byte, mpegts uint64) []byte {
 }
 
 // shiftWebVTT moves cues earlier by offset milliseconds, dropping cues that
-// end before zero, like SubtitlesReaderForPlaybackContext's integer seek.
+// end before zero. offset <= 0 returns vtt as-is.
 func shiftWebVTT(vtt []byte, offset int64) []byte {
 	if offset <= 0 {
 		return vtt
@@ -578,6 +578,7 @@ func shiftWebVTT(vtt []byte, offset int64) []byte {
 	blocks := splitWebVTTBlocks(text)
 	kept := make([]string, 0, len(blocks))
 	for _, block := range blocks {
+		// Comments and style blocks may contain text resembling cue timings.
 		if isWebVTTMetadataFirstLine(block) {
 			kept = append(kept, block)
 			continue
