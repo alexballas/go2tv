@@ -12,7 +12,6 @@ import (
 	"github.com/mattn/go-runewidth"
 	"go2tv.app/go2tv/v2/castprotocol"
 	"go2tv.app/go2tv/v2/internal/playback"
-	"go2tv.app/go2tv/v2/utils"
 )
 
 // ChromecastScreen handles interactive CLI for Chromecast devices.
@@ -106,21 +105,6 @@ func (p *ChromecastScreen) LoadStarted() { p.idle.beginLoad() }
 // LoadSent records whether the LOAD was sent.
 func (p *ChromecastScreen) LoadSent(ok bool) { p.idle.loadSent(ok) }
 
-func (p *ChromecastScreen) emitStr(x, y int, style tcell.Style, str string) {
-	s := p.Current
-	for _, c := range str {
-		var comb []rune
-		w := runewidth.RuneWidth(c)
-		if w == 0 {
-			comb = []rune{c}
-			c = ' '
-			w = 1
-		}
-		s.SetContent(x, y, c, comb, style)
-		x += w
-	}
-}
-
 // EmitMsg displays status to the interactive terminal.
 func (p *ChromecastScreen) EmitMsg(inputtext string) {
 	p.updateLastAction(inputtext)
@@ -141,21 +125,21 @@ func (p *ChromecastScreen) EmitMsg(inputtext string) {
 
 	s.Clear()
 
-	p.emitStr(w/2-titleLen/2, h/2-2, tcell.StyleDefault, "Title: "+mediaTitle)
+	emitStr(s, w/2-titleLen/2, h/2-2, tcell.StyleDefault, "Title: "+mediaTitle)
 	if p.AudioLabel != "" {
 		audio := "Audio: " + p.AudioLabel
-		p.emitStr(w/2-runewidth.StringWidth(audio)/2, h/2-1, tcell.StyleDefault, audio)
+		emitStr(s, w/2-runewidth.StringWidth(audio)/2, h/2-1, tcell.StyleDefault, audio)
 	}
 	if note := p.note.get(); note != "" {
-		p.emitStr(w/2-len(note)/2, h/2+1, tcell.StyleDefault, note)
+		emitStr(s, w/2-len(note)/2, h/2+1, tcell.StyleDefault, note)
 	}
 	switch inputtext {
 	case "Waiting for status...", "Buffering...":
-		p.emitStr(w/2-len(inputtext)/2, h/2, blinkStyle, inputtext)
+		emitStr(s, w/2-len(inputtext)/2, h/2, blinkStyle, inputtext)
 	default:
-		p.emitStr(w/2-len(inputtext)/2, h/2, boldStyle, inputtext)
+		emitStr(s, w/2-len(inputtext)/2, h/2, boldStyle, inputtext)
 	}
-	p.emitStr(1, 1, tcell.StyleDefault, "Press ESC to stop and exit.")
+	emitStr(s, 1, 1, tcell.StyleDefault, "Press ESC to stop and exit.")
 
 	// Check mute status
 	isMuted := false
@@ -167,13 +151,13 @@ func (p *ChromecastScreen) EmitMsg(inputtext string) {
 	}
 
 	if isMuted {
-		p.emitStr(w/2-len("MUTED")/2, h/2+2, blinkStyle, "MUTED")
+		emitStr(s, w/2-len("MUTED")/2, h/2+2, blinkStyle, "MUTED")
 	}
 
-	p.emitStr(w/2-len(`"p" (Play/Pause)`)/2, h/2+4, tcell.StyleDefault, `"p" (Play/Pause)`)
-	p.emitStr(w/2-len(`"m" (Mute/Unmute)`)/2, h/2+6, tcell.StyleDefault, `"m" (Mute/Unmute)`)
-	p.emitStr(w/2-len(`"Page Up" "Page Down" (Volume Up/Down)`)/2, h/2+8, tcell.StyleDefault, `"Page Up" "Page Down" (Volume Up/Down)`)
-	p.emitStr(w/2-runewidth.StringWidth(skipHelp)/2, h/2+10, tcell.StyleDefault, skipHelp)
+	emitStr(s, w/2-len(`"p" (Play/Pause)`)/2, h/2+4, tcell.StyleDefault, `"p" (Play/Pause)`)
+	emitStr(s, w/2-len(`"m" (Mute/Unmute)`)/2, h/2+6, tcell.StyleDefault, `"m" (Mute/Unmute)`)
+	emitStr(s, w/2-len(`"Page Up" "Page Down" (Volume Up/Down)`)/2, h/2+8, tcell.StyleDefault, `"Page Up" "Page Down" (Volume Up/Down)`)
+	emitStr(s, w/2-runewidth.StringWidth(skipHelp)/2, h/2+10, tcell.StyleDefault, skipHelp)
 	s.Show()
 }
 
@@ -364,11 +348,7 @@ func (p *ChromecastScreen) queueSkip(delta int) {
 
 func (p *ChromecastScreen) skip(delta int) {
 	target, err := p.seekRelative(delta)
-	if err != nil {
-		p.note.set("Seek unavailable")
-	} else {
-		p.note.set("Seeked to " + utils.SecondsToClockTime(target))
-	}
+	p.note.set(skipNote(target, err))
 	p.EmitMsg(p.getLastAction())
 }
 
