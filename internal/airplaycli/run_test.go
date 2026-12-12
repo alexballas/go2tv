@@ -300,6 +300,7 @@ func TestRunPasswordReceiver(t *testing.T) {
 	tt := []struct {
 		name      string
 		announced bool   // mDNS announces pw
+		deviceID  string // mDNS announces only deviceid, without psi
 		stored    string // password saved before the cast
 		tty       io.ReadCloser
 		wantErr   error
@@ -311,6 +312,9 @@ func TestRunPasswordReceiver(t *testing.T) {
 		// mDNS missed it and macOS hides /info: only the stored record tells.
 		{name: "stored password rejected, asks again", stored: "old pass", tty: io.NopCloser(strings.NewReader(password + "\n")),
 			wantOut: "The saved AirPlay password for 192.0.2.1 was rejected"},
+		{name: "stored password rejected after deviceid replaces psi", deviceID: "AA:BB:CC:DD:EE:FF",
+			stored: "old pass", tty: io.NopCloser(strings.NewReader(password + "\n")),
+			wantOut: "The saved AirPlay password for 192.0.2.1 was rejected\nAirPlay password for 192.0.2.1: "},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -318,12 +322,15 @@ func TestRunPasswordReceiver(t *testing.T) {
 			media := &fakeMedia{out: []*airplaymedia.Prepared{fileMedia(t, false)}}
 			store := newStore(t)
 			if tc.stored != "" {
-				if err := store.Save(airplaycreds.Record{ReceiverID: "psi-1", Addr: "192.0.2.1:7000", Password: tc.stored}); err != nil {
+				if err := store.Save(airplaycreds.Record{ReceiverID: "psi-1", DeviceID: tc.deviceID, Addr: "192.0.2.1:7000", Password: tc.stored}); err != nil {
 					t.Fatalf("Save: %v", err)
 				}
 			}
 			d := newTestDeps(rcv, media, tc.tty)
 			d.receiver = func(string) (airplay.ReceiverInfo, bool) {
+				if tc.deviceID != "" {
+					return airplay.ReceiverInfo{PairingID: tc.deviceID, DeviceID: tc.deviceID}, true
+				}
 				return airplay.ReceiverInfo{PairingID: "psi-1", PasswordRequired: true}, tc.announced
 			}
 			var gotPassword bool
@@ -333,7 +340,7 @@ func TestRunPasswordReceiver(t *testing.T) {
 				if err != nil {
 					return airplaycreds.Record{}, err
 				}
-				rec := airplaycreds.Record{ReceiverID: "psi-1", Addr: "192.0.2.1:7000", Password: pw}
+				rec := airplaycreds.Record{ReceiverID: "psi-1", DeviceID: tc.deviceID, Addr: "192.0.2.1:7000", Password: pw}
 				return rec, cfg.Store.Save(rec)
 			}
 			played := false
