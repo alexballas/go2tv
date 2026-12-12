@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"strings"
 	"time"
 
 	"go2tv.app/go2tv/v2/internal/processutil"
@@ -87,7 +86,7 @@ func runFFmpegProcess(ctx context.Context, ff *exec.Cmd, input any, in string, s
 	ff.Stderr = stderr
 
 	if err := processutil.Start(ff); err != nil {
-		return fmt.Errorf("%w: %s", err, tailFFmpegStderr(strings.TrimSpace(stderr.String())))
+		return fmt.Errorf("%w: %s", err, tailFFmpegStderr(stderr.String()))
 	}
 
 	done := make(chan error, 1)
@@ -112,7 +111,7 @@ func runFFmpegProcess(ctx context.Context, ff *exec.Cmd, input any, in string, s
 			return context.Cause(ctx)
 		}
 		if err != nil {
-			return fmt.Errorf("%w: %s", err, tailFFmpegStderr(strings.TrimSpace(stderr.String())))
+			return fmt.Errorf("%w: %s", err, tailFFmpegStderr(stderr.String()))
 		}
 		return nil
 	}

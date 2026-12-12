@@ -659,7 +659,7 @@ func probeTranscodeVideoEncoder(ffmpegPath string, plan videoEncoderPlan) error 
 		return fmt.Errorf("probe timeout after %s", transcodeEncoderProbeTimeout)
 	}
 	if err != nil {
-		return fmt.Errorf("probe failed: %w: %s", err, tailFFmpegStderr(strings.TrimSpace(stderr.String())))
+		return fmt.Errorf("probe failed: %w: %s", err, tailFFmpegStderr(stderr.String()))
 	}
 
 	return nil
