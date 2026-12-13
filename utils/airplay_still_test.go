@@ -130,7 +130,8 @@ type probedOutput struct {
 		SampleRate string `json:"sample_rate"`
 	} `json:"streams"`
 	Format struct {
-		Duration string `json:"duration"`
+		Duration   string `json:"duration"`
+		FormatName string `json:"format_name"`
 	} `json:"format"`
 }
 

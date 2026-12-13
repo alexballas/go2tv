@@ -19,7 +19,7 @@ import (
 // Track mapping is covered with real files below; cover art and moov
 // placement are not visible in those fixtures.
 func TestAudioFileArgs(t *testing.T) {
-	args := audioFileArgs("ffmpeg", "in.flac", 0, "out.tmp")
+	args := audioFileArgs("ffmpeg", "in.flac", 0, false, "out.tmp")
 	if !slices.Contains(args, "-vn") || argAfter(args, "-movflags") != "+faststart" {
 		t.Fatalf("cover art must be dropped and moov placed first: %q", args)
 	}
@@ -67,6 +67,30 @@ func TestTranscodeAudioFileWithFFmpeg(t *testing.T) {
 			assertOnlyFiles(t, dir, "audio.m4a")
 		})
 	}
+}
+
+// FLAC is copied into MP4, not re-encoded.
+func TestRemuxAudioFileWithFFmpeg(t *testing.T) {
+	ffmpeg := requireFFmpegTools(t)
+	src := filepath.Join(t.TempDir(), "song.flac")
+	cmd := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "sine=f=440:d=2", "-c:a", "flac", src)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("render flac: %v: %s", err, out)
+	}
+	dir := t.TempDir()
+	out := filepath.Join(dir, "audio.m4a")
+	if err := RemuxAudioFile(t.Context(), ffmpeg, src, 0, out); err != nil {
+		t.Fatalf("RemuxAudioFile: %v", err)
+	}
+	info := probeOutput(t, ffmpeg, out)
+	if len(info.Streams) != 1 || info.Streams[0].CodecName != "flac" || !strings.Contains(info.Format.FormatName, "mp4") {
+		t.Fatalf("format %q streams %+v; want one FLAC stream in MP4", info.Format.FormatName, info.Streams)
+	}
+	if d := info.duration(t); math.Abs(d-2) > 0.1 {
+		t.Fatalf("duration = %.2f, want 2", d)
+	}
+	assertOnlyFiles(t, dir, "audio.m4a")
 }
 
 func TestAirPlayLiveAudioNeedsHLS(t *testing.T) {

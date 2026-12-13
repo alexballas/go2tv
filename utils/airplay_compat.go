@@ -16,7 +16,8 @@ const (
 	AirPlayRemux
 	// AirPlayTranscode re-encodes video into fMP4 HLS.
 	AirPlayTranscode
-	// AirPlayAudioFile encodes audio to an AAC .m4a served with Range.
+	// AirPlayAudioFile writes audio to an .m4a served with Range: AAC, or
+	// the source FLAC copied (AudioCopy).
 	AirPlayAudioFile
 	// AirPlayStill renders an image to a short H.264 MP4.
 	AirPlayStill
@@ -277,6 +278,17 @@ func decideAirPlayAudio(in AirPlayDecisionInput, ext string) AirPlayDecision {
 		toAAC.Reason = "Selected audio track: converting to AAC"
 		return toAAC
 	}
+	if audio.Codec == "flac" && audio.Channels <= airPlayMaxChannels {
+		// Receivers seek raw FLAC by a byte estimate: the position runs ahead
+		// of the audio and seeks near the end hit EOF. MP4 indexes samples.
+		return AirPlayDecision{
+			Mode:          AirPlayAudioFile,
+			AudioCopy:     true,
+			AudioCodec:    "flac",
+			AudioChannels: audio.Channels,
+			Reason:        "FLAC: remuxing to MP4 for accurate seeking",
+		}
+	}
 	if audio.Channels <= airPlayMaxChannels && airPlayAudioFileCodecOK(ext, audio.Codec) {
 		return AirPlayDecision{
 			Mode:          AirPlayDirect,
@@ -300,8 +312,6 @@ func airPlayAudioFileCodecOK(ext, codec string) bool {
 		return codec == "aac" || codec == "alac"
 	case "aac":
 		return codec == "aac"
-	case "flac":
-		return codec == "flac"
 	case "wav", "aiff", "aif":
 		return pcm
 	case "caf":

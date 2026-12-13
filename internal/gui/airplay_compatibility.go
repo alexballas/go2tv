@@ -138,12 +138,12 @@ func airplayCompatibilityNote(screen *FyneScreen) string {
 	if !ok {
 		return ""
 	}
-	switch d.Mode {
-	case utils.AirPlayRemux:
+	switch {
+	case d.Mode == utils.AirPlayRemux, d.Mode == utils.AirPlayAudioFile && d.AudioCopy:
 		return lang.L("Will remux for AirPlay")
-	case utils.AirPlayTranscode:
+	case d.Mode == utils.AirPlayTranscode:
 		return lang.L("Will transcode for AirPlay")
-	case utils.AirPlayAudioFile:
+	case d.Mode == utils.AirPlayAudioFile:
 		return lang.L("Will convert audio for AirPlay")
 	}
 	return ""

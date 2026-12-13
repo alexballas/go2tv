@@ -300,6 +300,7 @@ var (
 	}
 	renderStill      = utils.RenderStillVideo
 	transcodeAudio   = utils.TranscodeAudioFile
+	remuxAudio       = utils.RemuxAudioFile
 	openPCM          = utils.OpenAudioPCM
 	extractSub       = utils.ExtractSubContext
 	extractSubReader = utils.ExtractSubReaderContext
@@ -590,7 +591,8 @@ func (b *builder) local() error {
 		p.Duration = streams.Duration
 	}
 	p.TranscodeFallback = b.have && !req.ForceTranscode &&
-		(d.Mode == utils.AirPlayDirect || d.Mode == utils.AirPlayRemux)
+		(d.Mode == utils.AirPlayDirect || d.Mode == utils.AirPlayRemux ||
+			d.Mode == utils.AirPlayAudioFile && d.AudioCopy)
 	// Direct HDR plays on macOS; were it refused, SDR is the safer retry.
 	p.SDRFallback = b.have && hdr && !d.ToneMap &&
 		(d.Mode == utils.AirPlayDirect || d.Mode == utils.AirPlayRemux || d.Mode == utils.AirPlayTranscode)
@@ -608,8 +610,12 @@ func (b *builder) local() error {
 		}
 		return b.startHLS(d, input)
 	case utils.AirPlayAudioFile:
+		write := transcodeAudio
+		if d.AudioCopy {
+			write = remuxAudio
+		}
 		return b.generate("audio.m4a", "audio/mp4", func(input any, out string) error {
-			return transcodeAudio(b.ctx, b.ffmpeg, input, d.AudioTrack, out)
+			return write(b.ctx, b.ffmpeg, input, d.AudioTrack, out)
 		})
 	case utils.AirPlayStill:
 		dur := max(req.ImageDuration+stillTail, stillMinDuration)

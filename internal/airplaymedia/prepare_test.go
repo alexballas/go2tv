@@ -69,26 +69,28 @@ type fakeEnv struct {
 	// the job tone-map instead, as when it fails to start.
 	hdrEncoder, hdrFails bool
 
-	probed    []string
-	hlsOpts   *utils.TranscodeOptions
-	hlsD      utils.AirPlayDecision
-	hlsInput  any
-	job       *fakeJob
-	liveURL   string
-	stillDur  time.Duration
-	audioOut  string
-	extracted bool
-	burned    bool
+	probed   []string
+	hlsOpts  *utils.TranscodeOptions
+	hlsD     utils.AirPlayDecision
+	hlsInput any
+	job      *fakeJob
+	liveURL  string
+	stillDur time.Duration
+	audioOut string
+	// audioCopied: the audio file was remuxed, not transcoded.
+	audioCopied bool
+	extracted   bool
+	burned      bool
 }
 
 func (e *fakeEnv) install(t *testing.T) {
 	t.Helper()
 	oldFind, oldProbe, oldProbeReader, oldDV := findFFmpeg, probe, probeReader, keepsDolbyVision
-	oldHLS, oldLive, oldStill, oldAudio := startHLS, startLiveHLS, renderStill, transcodeAudio
+	oldHLS, oldLive, oldStill, oldAudio, oldRemux := startHLS, startLiveHLS, renderStill, transcodeAudio, remuxAudio
 	oldExtract, oldExtractReader, oldBurn, oldHDR := extractSub, extractSubReader, burnSubtitle, hdrEncoder
 	t.Cleanup(func() {
 		findFFmpeg, probe, probeReader, keepsDolbyVision = oldFind, oldProbe, oldProbeReader, oldDV
-		startHLS, startLiveHLS, renderStill, transcodeAudio = oldHLS, oldLive, oldStill, oldAudio
+		startHLS, startLiveHLS, renderStill, transcodeAudio, remuxAudio = oldHLS, oldLive, oldStill, oldAudio, oldRemux
 		extractSub, extractSubReader, burnSubtitle, hdrEncoder = oldExtract, oldExtractReader, oldBurn, oldHDR
 	})
 	hdrEncoder = func(string) bool { return e.hdrEncoder }
@@ -153,6 +155,10 @@ func (e *fakeEnv) install(t *testing.T) {
 		e.audioOut = out
 		return os.WriteFile(out, []byte("audio"), 0o600)
 	}
+	remuxAudio = func(_ context.Context, _ string, _ any, _ int, out string) error {
+		e.audioOut, e.audioCopied = out, true
+		return os.WriteFile(out, []byte("audio"), 0o600)
+	}
 	extractSub = func(context.Context, string, int, string) (string, error) {
 		e.extracted = true
 		f, err := os.CreateTemp(t.TempDir(), "sub-*.srt")
@@ -214,6 +220,7 @@ func TestPrepare(t *testing.T) {
 		return s
 	}
 	ogg := &utils.MediaStreams{FormatNames: []string{"ogg"}, Duration: 200, Audio: []utils.AudioStream{{Codec: "vorbis", Channels: 2, Default: true}}}
+	flac := &utils.MediaStreams{FormatNames: []string{"flac"}, Duration: 200, Audio: []utils.AudioStream{{Codec: "flac", Channels: 2, Default: true}}}
 	hdr10 := func(formats ...string) *utils.MediaStreams {
 		s := h264AAC(formats...)
 		s.Video = &utils.VideoStream{Codec: "hevc", Tag: "hvc1", Profile: "Main 10", PixFmt: "yuv420p10le", ColorTransfer: "smpte2084", BitDepth: 10, Width: 3840, Height: 2160, FPS: 24}
@@ -487,6 +494,19 @@ func TestPrepare(t *testing.T) {
 				if p.Path != e.audioOut || p.MediaType != "audio/mp4" || p.Duration != 200 {
 					t.Fatalf("path %q mime %q duration %v; want %q audio/mp4 200", p.Path, p.MediaType, p.Duration, e.audioOut)
 				}
+			},
+		},
+		{
+			// Receivers seek raw FLAC by byte estimate: off by seconds, EOF near the end.
+			name:     "flac file remuxes to m4a, transcoding if refused",
+			req:      Request{Media: "/m/song.flac", EmbeddedSubtitle: -1, SeekSeconds: 30},
+			env:      fakeEnv{have: true, streams: flac},
+			wantForm: FormFile, wantPlay: airplay.MediaTypeFile, wantSubTrack: -1, wantSeekable: true, wantStart: 30 * time.Second,
+			check: func(t *testing.T, p *Prepared, e *fakeEnv) {
+				if !e.audioCopied || p.Path != e.audioOut || p.MediaType != "audio/mp4" {
+					t.Fatalf("copied %v path %q mime %q; want remuxed %q audio/mp4", e.audioCopied, p.Path, p.MediaType, e.audioOut)
+				}
+				retries(t, p, Request{}, false, true)
 			},
 		},
 		{

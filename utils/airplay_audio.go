@@ -23,38 +23,57 @@ const (
 // torrent logical path, http(s) URL or reader; the caller keeps ownership of
 // a reader. outPath appears only once complete.
 func TranscodeAudioFile(ctx context.Context, ffmpegPath string, input any, audioTrack int, outPath string) error {
-	if ffmpegPath == "" || outPath == "" {
-		return fmt.Errorf("TranscodeAudioFile: %w", ErrInvalidInput)
-	}
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("TranscodeAudioFile: %w", err)
-	}
-	input, in, err := airPlayFFmpegInput(ffmpegPath, input)
-	if err != nil {
-		return fmt.Errorf("TranscodeAudioFile: %w", err)
-	}
-	err = writeAtomic(outPath, func(tmp string) error {
-		var ff exec.Cmd
-		return runFFmpegToDir(ctx, &ff, input, in, audioFileArgs(ffmpegPath, in, audioTrack, tmp))
-	})
-	if err != nil {
+	if err := writeAudioFile(ctx, ffmpegPath, input, audioTrack, outPath, false); err != nil {
 		return fmt.Errorf("TranscodeAudioFile: %w", err)
 	}
 	return nil
 }
 
+// RemuxAudioFile is TranscodeAudioFile copying the track instead (FLAC):
+// the MP4 sample index makes it seek exactly.
+func RemuxAudioFile(ctx context.Context, ffmpegPath string, input any, audioTrack int, outPath string) error {
+	if err := writeAudioFile(ctx, ffmpegPath, input, audioTrack, outPath, true); err != nil {
+		return fmt.Errorf("RemuxAudioFile: %w", err)
+	}
+	return nil
+}
+
+func writeAudioFile(ctx context.Context, ffmpegPath string, input any, audioTrack int, outPath string, copyAudio bool) error {
+	if ffmpegPath == "" || outPath == "" {
+		return ErrInvalidInput
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	input, in, err := airPlayFFmpegInput(ffmpegPath, input)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(outPath, func(tmp string) error {
+		var ff exec.Cmd
+		return runFFmpegToDir(ctx, &ff, input, in, audioFileArgs(ffmpegPath, in, audioTrack, copyAudio, tmp))
+	})
+}
+
 // audioFileArgs maps exactly the chosen track: FFmpeg's default picks the
 // highest-channel stream, and cover art must not become a video track.
-func audioFileArgs(ffmpegPath, in string, track int, out string) []string {
-	return []string{
+func audioFileArgs(ffmpegPath, in string, track int, copyAudio bool, out string) []string {
+	codec := []string{"-c:a", "aac", "-profile:a", "aac_low", "-b:a", "256k", "-ar", "48000", "-ac", "2"}
+	if copyAudio {
+		// FFmpeg before 6.1 marks FLAC in MP4 experimental.
+		codec = []string{"-c:a", "copy", "-strict", "experimental"}
+	}
+	args := []string{
 		ffmpegPath, "-hide_banner", "-nostats", "-loglevel", "error",
 		"-i", in,
 		"-map", requiredAudioStreamMap(track),
 		"-vn", "-sn", "-dn",
-		"-c:a", "aac", "-profile:a", "aac_low", "-b:a", "256k", "-ar", "48000", "-ac", "2",
+	}
+	args = append(args, codec...)
+	return append(args,
 		"-movflags", "+faststart",
 		"-f", "mp4", "-y", out,
-	}
+	)
 }
 
 // AirPlayLiveAudioNeedsHLS reports whether an endless station with this
