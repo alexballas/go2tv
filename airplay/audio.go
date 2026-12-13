@@ -892,6 +892,41 @@ func (sr *streamer) paused() bool {
 	}
 }
 
+// padOut sends silence until what run r sent has played, then flushes the
+// silence. A speaker left to run dry ignores the next FLUSH (shairport-sync
+// does): it plays the next item as soon as it arrives, early, then drops
+// out to resync. stop reports a command ended the run with end.
+func (sr *streamer) padOut(r *audioRun) (end runEnd, stop bool) {
+	a := sr.a
+	played := r.began.Add(framesDuration(r.sent*audioSPF + a.delay))
+	silence := make([]byte, audioPacketBytes)
+	for n := r.sent; ; n++ {
+		due := r.began.Add(framesDuration(n * audioSPF))
+		if due.After(played) {
+			due = played
+		}
+		for {
+			cmd := sr.sleep(due)
+			if cmd == nil {
+				break
+			}
+			if end, stop := sr.handle(*cmd, r, nil); stop {
+				return end, true
+			}
+		}
+		if due.Equal(played) {
+			break
+		}
+		rtp := a.rtp
+		a.sendAudio(silence, false)
+		if (n+1)%audioSyncEvery == 0 {
+			a.sendSync(false, rtp, due)
+		}
+	}
+	a.flush()
+	return 0, false
+}
+
 // drain lets what was sent play out after the source ended, then reports
 // the item ended, or failed when the source broke.
 func (sr *streamer) drain(r *audioRun) runEnd {
@@ -910,15 +945,8 @@ func (sr *streamer) drain(r *audioRun) runEnd {
 		return runDone
 	}
 	if r.sent > 0 {
-		end := r.began.Add(framesDuration(r.sent*audioSPF + a.delay))
-		for {
-			cmd := sr.sleep(end)
-			if cmd == nil {
-				break
-			}
-			if end, stop := sr.handle(*cmd, r, nil); stop {
-				return end
-			}
+		if end, stop := sr.padOut(r); stop {
+			return end
 		}
 	}
 	// A source with nothing left (a seek to the end) ends at once.

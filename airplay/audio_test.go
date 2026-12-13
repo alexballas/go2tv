@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -280,7 +281,8 @@ func TestAudioStreamReachesSpeakerIntact(t *testing.T) {
 		}
 	}
 
-	pkts := f.waitPackets(40)
+	// Silence pads the end (TestAudioEndPadsThenFlushes).
+	pkts := f.waitPackets(40)[:40]
 	var got []int16
 	for i, p := range pkts {
 		if p.marker != (i == 0) {
@@ -398,6 +400,49 @@ func TestAudioSeekRestartsAtNewSource(t *testing.T) {
 	}
 	a.Close()
 	waitClosed(t, src)
+}
+
+// An item that plays to its end is padded with silence until it played
+// out, and the silence is flushed: a speaker left to run dry ignores the
+// FLUSH and plays the next item early, then drops out to resync.
+func TestAudioEndPadsThenFlushes(t *testing.T) {
+	a, f := testAudioSession(t, true)
+	ctx := context.Background()
+	raw, _ := pcmSource(10)
+	if err := a.Play(ctx, io.NopCloser(bytes.NewReader(raw)), AudioOptions{}); err != nil {
+		t.Fatalf("Play: %v", err)
+	}
+	st := waitAudioState(t, a, "stopped")
+	if st.Reason != "ended" || st.Position != framesDuration(10*audioSPF) {
+		t.Fatalf("end status %+v, want ended at the last sample", st)
+	}
+	flushes := f.requests("FLUSH")
+	pkts := f.packets()
+	if len(flushes) != 1 {
+		t.Fatalf("%d FLUSH requests at the end, want 1", len(flushes))
+	}
+	pad := pkts[10:]
+	// Silence spans the playout delay, so the speaker still holds some.
+	if min := int(a.delay/audioSPF) - 1; len(pad) < min {
+		t.Fatalf("%d silence packets after the item, want at least %d", len(pad), min)
+	}
+	for _, p := range pad {
+		if p.marker || slices.ContainsFunc(p.pcm, func(v int16) bool { return v != 0 }) {
+			t.Fatalf("packet %d after the item is not plain silence", p.seq)
+		}
+	}
+	last := pkts[len(pkts)-1]
+	if want := fmt.Sprintf("seq=%d;rtptime=%d", last.seq+1, last.rtp+audioSPF); flushes[0].headers.Get("RTP-Info") != want {
+		t.Fatalf("FLUSH RTP-Info %q, want %q", flushes[0].headers.Get("RTP-Info"), want)
+	}
+
+	if err := a.Play(ctx, io.NopCloser(bytes.NewReader(raw)), AudioOptions{}); err != nil {
+		t.Fatalf("Play (next): %v", err)
+	}
+	next := f.waitPackets(len(pkts) + 1)[len(pkts)]
+	if !next.marker || next.seq != last.seq+1 {
+		t.Fatalf("next item starts with marker=%t seq=%d, want a marked seq %d", next.marker, next.seq, last.seq+1)
+	}
 }
 
 // closeRecorder is a source that reports its Close.
@@ -652,8 +697,8 @@ func TestAudioUnderrunReplaysUnplayedAudio(t *testing.T) {
 		t.Fatalf("Play: %v", err)
 	}
 	waitAudioState(t, a, "stopped")
-	if n := len(f.requests("FLUSH")); n != 1 {
-		t.Fatalf("%d FLUSH requests, want 1 for the underrun", n)
+	if n := len(f.requests("FLUSH")); n != 2 {
+		t.Fatalf("%d FLUSH requests, want 2: the underrun and the end", n)
 	}
 	pkts := f.packets()
 	restart := -1
