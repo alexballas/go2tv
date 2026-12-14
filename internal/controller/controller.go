@@ -445,7 +445,8 @@ func (c *Controller) Snapshot(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, ErrInvalidOperation
 	}
 	var snapshot Snapshot
-	_, err := c.callActor(ctx, func(s *actorState) { snapshot = s.snapshot() })
+	// A read is no command: it must not fire a WithAccepted hook.
+	_, err := c.callActor(ctx, nil, func(s *actorState) { snapshot = s.snapshot() })
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -454,14 +455,14 @@ func (c *Controller) Snapshot(ctx context.Context) (Snapshot, error) {
 
 // callActor lets either cancellation or actor execution claim the call. Once
 // execution starts, the caller waits for its single outcome instead of racing.
-func (c *Controller) callActor(ctx context.Context, fn func(*actorState)) (uint64, error) {
+func (c *Controller) callActor(ctx context.Context, accepted func(), fn func(*actorState)) (uint64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 	var revision uint64
 	done := make(chan struct{})
 	call := &actorCall{}
-	err := c.enqueue(message{done: done, call: call, accepted: AcceptedFunc(ctx), fn: func(s *actorState) {
+	err := c.enqueue(message{done: done, call: call, accepted: accepted, fn: func(s *actorState) {
 		revision = s.revision
 		fn(s)
 	}})
@@ -651,7 +652,7 @@ func (c *Controller) mutate(ctx context.Context, mutation Mutation, fn func(*act
 		return fail(mutation.RequestID, 0, ErrInvalidOperation)
 	}
 	result := Result{RequestID: mutation.RequestID}
-	revision, err := c.callActor(ctx, func(s *actorState) { result = fn(s) })
+	revision, err := c.callActor(ctx, AcceptedFunc(ctx), func(s *actorState) { result = fn(s) })
 	if err != nil {
 		return fail(mutation.RequestID, revision, err)
 	}

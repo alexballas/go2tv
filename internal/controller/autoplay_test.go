@@ -764,7 +764,7 @@ func awaitParked(t *testing.T, c *Controller, n int) {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		var got int
-		if _, err := c.callActor(context.Background(), func(s *actorState) { got = len(s.parked) }); err == nil && got >= n {
+		if _, err := c.callActor(context.Background(), nil, func(s *actorState) { got = len(s.parked) }); err == nil && got >= n {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)

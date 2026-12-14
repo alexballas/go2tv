@@ -2321,3 +2321,25 @@ func TestCommandsDuringLoadWait(t *testing.T) {
 		})
 	}
 }
+
+// Only the command itself reports a WithAccepted hook: a read first (as the
+// Web UI logs) must not, or the caller sends its next command too early.
+func TestAcceptedHookFiresForCommandsOnly(t *testing.T) {
+	c, _, _ := newTestController(playback.Device{ID: "one", Protocol: "DLNA"})
+	defer c.Close()
+	awaitDevices(t, c, 1)
+	fired := 0
+	ctx := WithAccepted(context.Background(), func() { fired++ })
+	if _, err := c.Snapshot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fired != 0 {
+		t.Fatalf("snapshot fired the hook %d times", fired)
+	}
+	if result := c.SelectDevice(ctx, Mutation{}, "one"); !result.OK() {
+		t.Fatal(result)
+	}
+	if fired != 1 {
+		t.Fatalf("command fired the hook %d times, want 1", fired)
+	}
+}
