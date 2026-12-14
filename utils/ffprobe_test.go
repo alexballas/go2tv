@@ -252,6 +252,73 @@ func TestGetMediaStreamsDurationEstimated(t *testing.T) {
 	}
 }
 
+// A VBR MP3 without a Xing header probes to a bitrate guess; the stream copy
+// measures the real length, which bounds speaker seeks and the timeline. A
+// reader is measured only when a local file backs it, and keeps its offset.
+func TestStreamCopyDuration(t *testing.T) {
+	ffmpeg := requireFFmpegTools(t)
+	dir := t.TempDir()
+	vbr := filepath.Join(dir, "vbr.mp3")
+	if out, err := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=20",
+		"-c:a", "libmp3lame", "-q:a", "6", "-write_xing", "0", vbr).CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg cannot build fixture: %v: %s", err, out)
+	}
+	junk := filepath.Join(dir, "junk.mp3")
+	if err := os.WriteFile(junk, bytes.Repeat([]byte{0x5a}, 4096), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vbrBytes, err := os.ReadFile(vbr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileReader := func(t *testing.T) (float64, error) {
+		f, err := os.Open(vbr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := f.Seek(100, io.SeekStart); err != nil {
+			t.Fatal(err)
+		}
+		d, err := StreamCopyDurationReader(t.Context(), ffmpeg, f)
+		if pos, _ := f.Seek(0, io.SeekCurrent); pos != 100 {
+			t.Fatalf("reader offset = %d, want 100 restored", pos)
+		}
+		return d, err
+	}
+	tt := []struct {
+		name    string
+		measure func(t *testing.T) (float64, error)
+		want    float64
+		wantErr error
+	}{
+		{name: "vbr mp3 without xing", measure: func(t *testing.T) (float64, error) { return StreamCopyDuration(t.Context(), ffmpeg, vbr) }, want: 20},
+		{name: "file reader", measure: fileReader, want: 20},
+		{name: "reader without a file is not read through", measure: func(t *testing.T) (float64, error) {
+			return StreamCopyDurationReader(t.Context(), ffmpeg, bytes.NewReader(vbrBytes))
+		}, wantErr: ErrInvalidInput},
+		{name: "not media", measure: func(t *testing.T) (float64, error) { return StreamCopyDuration(t.Context(), ffmpeg, junk) }, wantErr: errAny},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.measure(t)
+			switch {
+			case tc.wantErr == nil && err != nil:
+				t.Fatalf("measure: %v", err)
+			case tc.wantErr == nil && math.Abs(got-tc.want) > 0.1:
+				t.Fatalf("duration = %v, want %v", got, tc.want)
+			case tc.wantErr != nil && err == nil:
+				t.Fatalf("duration = %v, want error", got)
+			case tc.wantErr != nil && tc.wantErr != errAny && !errors.Is(err, tc.wantErr):
+				t.Fatalf("error = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// errAny accepts any error in a table row.
+var errAny = errors.New("any error")
+
 // Only a local file FFprobe finds invalid is unplayable media. Pipes,
 // URLs (torrent readers) and I/O failures such as permissions stay unjudged:
 // they may play.

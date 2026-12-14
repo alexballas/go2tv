@@ -21,6 +21,12 @@ func mp3Streams() *utils.MediaStreams {
 	}
 }
 
+func estimatedMP3() *utils.MediaStreams {
+	s := mp3Streams()
+	s.Duration, s.DurationEstimated = 54, true
+	return s
+}
+
 func twoTracks() *utils.MediaStreams {
 	s := mp3Streams()
 	s.Audio = append(s.Audio, utils.AudioStream{Index: 1, Codec: "aac", Channels: 2, SampleRate: 48000})
@@ -46,7 +52,10 @@ func TestPrepareSpeaker(t *testing.T) {
 		req      Request
 		want     speakerWant
 		probed   bool
-		wantErr  error
+		// copyDuration answers the stream-copy measure; copied: it ran.
+		copyDuration float64
+		copied       bool
+		wantErr      error
 	}{
 		{
 			// No remux, transcode or subtitles: the client decodes the file as served.
@@ -96,6 +105,28 @@ func TestPrepareSpeaker(t *testing.T) {
 			want:   speakerWant{Form: FormDirectURL, URL: "https://example.com/mp3_in.m4a", MediaType: "video/mp4", Duration: 200, Seekable: true},
 			probed: true,
 		},
+		{
+			// MP3 without Xing: the probe guessed 54s from the bitrate. The
+			// packets say 60s; the guess ended the timeline and clamped seeks.
+			name: "estimated local duration measured", have: true, streams: estimatedMP3(), copyDuration: 60,
+			req:    Request{Media: "/music/vbr.mp3"},
+			want:   speakerWant{Form: FormDirectFile, Path: "/music/vbr.mp3", MediaType: "audio/mpeg", Duration: 60, Seekable: true},
+			probed: true, copied: true,
+		},
+		{
+			// Server mode passes the file as a confined reader.
+			name: "estimated duration of a served file measured", have: true, streams: estimatedMP3(), copyDuration: 60,
+			req:    Request{Media: "media.mp3", Open: func() (io.ReadSeekCloser, error) { return nopSeekCloser{strings.NewReader("x")}, nil }},
+			want:   speakerWant{Form: FormDirectFile, MediaType: "audio/mpeg", Duration: 60, Seekable: true},
+			probed: true, copied: true,
+		},
+		{
+			// Measuring would download the whole file.
+			name: "estimated remote duration kept", have: true, streams: estimatedMP3(), copyDuration: 60,
+			req:    Request{Media: "https://example.com/vbr.mp3", MediaType: "audio/mpeg"},
+			want:   speakerWant{Form: FormDirectURL, URL: "https://example.com/vbr.mp3", MediaType: "audio/mpeg", Duration: 54, Seekable: true},
+			probed: true,
+		},
 		{name: "video refused", have: true, streams: h264AAC("matroska"), req: Request{Media: "/films/movie.mkv"}, wantErr: ErrSpeakerAudioOnly},
 		{name: "remote video refused", have: true, streams: h264AAC("mov"), req: Request{Media: "https://example.com/movie.mp4", MediaType: "video/mp4"}, wantErr: ErrSpeakerAudioOnly},
 		{
@@ -111,7 +142,7 @@ func TestPrepareSpeaker(t *testing.T) {
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			e := fakeEnv{have: tc.have, streams: cmp.Or(tc.streams, mp3Streams()), probeErr: tc.probeErr}
+			e := fakeEnv{have: tc.have, streams: cmp.Or(tc.streams, mp3Streams()), probeErr: tc.probeErr, copyDuration: tc.copyDuration}
 			e.install(t)
 			tc.req.Speaker, tc.req.EmbeddedSubtitle, tc.req.WorkDir = true, -1, t.TempDir()
 			p, err := Prepare(context.Background(), tc.req)
@@ -133,6 +164,9 @@ func TestPrepareSpeaker(t *testing.T) {
 			}
 			if probed := len(e.probed) > 0; probed != tc.probed {
 				t.Fatalf("probed = %v, want %v", probed, tc.probed)
+			}
+			if copied := len(e.copied) > 0; copied != tc.copied {
+				t.Fatalf("stream-copy measured = %v, want %v", copied, tc.copied)
 			}
 		})
 	}

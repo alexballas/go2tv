@@ -402,6 +402,8 @@ func formatDuration(t time.Duration) string {
 var (
 	// ErrNoMediaStreams reports a probe without audio, video or subtitle streams.
 	ErrNoMediaStreams = errors.New("no media streams")
+	// ErrNoDuration reports FFmpeg output without an end time.
+	ErrNoDuration = errors.New("no duration in FFmpeg output")
 	// ErrUnreadableMedia reports a local file ffprobe rejected as invalid
 	// data: FFmpeg cannot play it either. I/O, permission and protocol
 	// errors are not it, nor URLs (the network) or pipes (an MP4 with a
@@ -850,4 +852,88 @@ func frameRate(rational string) float64 {
 		return 0
 	}
 	return n / d
+}
+
+// StreamCopyDuration measures the first audio stream of the local file path
+// by stream-copying it to FFmpeg's null muxer: the end time of its last
+// packet. Use it when MediaStreams.DurationEstimated holds, as for an MP3
+// without a Xing/VBRI header, whose probed duration is a bitrate guess.
+// Copying reads the file without decoding it.
+func StreamCopyDuration(ctx context.Context, ffmpegPath, path string) (float64, error) {
+	d, err := streamCopyDuration(ctx, ffmpegPath, path, nil)
+	if err != nil {
+		return 0, fmt.Errorf("StreamCopyDuration: %w", err)
+	}
+	return d, nil
+}
+
+// StreamCopyDurationReader is StreamCopyDuration for a reader backed by a
+// local file, e.g. server mode's confined opener. Other readers (torrents,
+// HTTP) fail with ErrInvalidInput: measuring would read them to the end. The
+// reader offset is restored.
+func StreamCopyDurationReader(ctx context.Context, ffmpegPath string, r io.ReadSeeker) (d float64, err error) {
+	file, ok := underlyingOSFile(r)
+	if !ok {
+		return 0, fmt.Errorf("StreamCopyDurationReader: %w", ErrInvalidInput)
+	}
+	offset, err := file.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return 0, fmt.Errorf("StreamCopyDurationReader: %w: %w", ErrInvalidInput, err)
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return 0, fmt.Errorf("StreamCopyDurationReader: rewind: %w", err)
+	}
+	defer func() {
+		if _, restoreErr := file.Seek(offset, io.SeekStart); err == nil && restoreErr != nil {
+			err = fmt.Errorf("StreamCopyDurationReader: restore: %w", restoreErr)
+		}
+	}()
+	d, err = streamCopyDuration(ctx, ffmpegPath, ffmpegInputForFileContext(ctx, ffmpegPath, file), file)
+	if err != nil {
+		return 0, fmt.Errorf("StreamCopyDurationReader: %w", err)
+	}
+	return d, nil
+}
+
+func streamCopyDuration(ctx context.Context, ffmpegPath, in string, stdin io.Reader) (float64, error) {
+	ctx, cancel := context.WithTimeout(ctx, mediaProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffmpegPath,
+		"-hide_banner", "-nostats", "-loglevel", "error",
+		"-i", in,
+		"-map", "0:a:0", "-c", "copy", "-f", "null",
+		"-progress", "pipe:1", "-",
+	)
+	setSysProcAttr(cmd)
+	cmd.WaitDelay = time.Second
+	cmd.Stdin = stdin
+	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	if err != nil {
+		return 0, err
+	}
+	seconds, ok := progressEndTime(output)
+	if !ok {
+		return 0, ErrNoDuration
+	}
+	return seconds, nil
+}
+
+// progressEndTime is the last out_time_us (out_time_ms on older FFmpeg, also
+// microseconds) of FFmpeg -progress output, in seconds.
+func progressEndTime(progress []byte) (float64, bool) {
+	var micros int64
+	found := false
+	for line := range strings.SplitSeq(string(progress), "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok || key != "out_time_us" && key != "out_time_ms" {
+			continue
+		}
+		if v, err := strconv.ParseInt(value, 10, 64); err == nil && v > 0 {
+			micros, found = v, true
+		}
+	}
+	return float64(micros) / 1e6, found
 }

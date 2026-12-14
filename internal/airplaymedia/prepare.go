@@ -284,7 +284,11 @@ var (
 	hdrEncoder  = utils.AirPlayHDREncoderAvailable
 	probe       = utils.GetMediaStreamsContext
 	probeReader = utils.GetMediaStreamsReaderContext
-	startHLS    = func(ctx context.Context, input any, opts *utils.TranscodeOptions, d utils.AirPlayDecision, dir string) (Job, error) {
+	// streamCopyDuration and streamCopyDurationReader measure a local file
+	// whose probed duration was a bitrate guess.
+	streamCopyDuration       = utils.StreamCopyDuration
+	streamCopyDurationReader = utils.StreamCopyDurationReader
+	startHLS                 = func(ctx context.Context, input any, opts *utils.TranscodeOptions, d utils.AirPlayDecision, dir string) (Job, error) {
 		j, err := utils.StartAirPlayHLS(ctx, input, opts, d, dir)
 		if err != nil {
 			return nil, err
@@ -437,6 +441,13 @@ func (b *builder) speaker() error {
 	case streams != nil:
 		p.Duration = streams.Duration
 		p.AudioTrack = audioOverride(streams, req.AudioTrack)
+		if streams.DurationEstimated && !b.remote {
+			// A bitrate guess (MP3 without Xing) ends the timeline and
+			// clamps seeks early; the packets give the real end.
+			if d, err := b.copyDuration(); err == nil && d > 0 {
+				p.Duration = d
+			}
+		}
 	}
 	return nil
 }
@@ -684,6 +695,20 @@ func (b *builder) probe() (*utils.MediaStreams, error) {
 		return nil, nil
 	}
 	return streams, nil
+}
+
+// copyDuration measures the local source by stream copy; a reader that is
+// no local file (a torrent) fails rather than being read to the end.
+func (b *builder) copyDuration() (float64, error) {
+	if b.req.Open == nil {
+		return streamCopyDuration(b.ctx, b.ffmpeg, b.req.Media)
+	}
+	r, err := b.req.Open()
+	if err != nil {
+		return 0, fmt.Errorf("open media: %w", err)
+	}
+	defer r.Close()
+	return streamCopyDurationReader(b.ctx, b.ffmpeg, r)
 }
 
 // ownSource reports a local file or reader: FFmpeg failing to read it

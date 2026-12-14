@@ -81,8 +81,11 @@ type fakeEnv struct {
 	audioCopied bool
 	// outStreams answers the probe of the written audio file.
 	outStreams *utils.MediaStreams
-	extracted  bool
-	burned     bool
+	// copyDuration answers streamCopyDuration; copied lists its inputs.
+	copyDuration float64
+	copied       []string
+	extracted    bool
+	burned       bool
 }
 
 func (e *fakeEnv) install(t *testing.T) {
@@ -90,12 +93,22 @@ func (e *fakeEnv) install(t *testing.T) {
 	oldFind, oldProbe, oldProbeReader, oldDV := findFFmpeg, probe, probeReader, keepsDolbyVision
 	oldHLS, oldLive, oldStill, oldAudio, oldRemux, oldMP3 := startHLS, startLiveHLS, renderStill, transcodeAudio, remuxAudio, remuxMP3
 	oldExtract, oldExtractReader, oldBurn, oldHDR := extractSub, extractSubReader, burnSubtitle, hdrEncoder
+	oldCopyDuration, oldCopyDurationReader := streamCopyDuration, streamCopyDurationReader
 	t.Cleanup(func() {
+		streamCopyDuration, streamCopyDurationReader = oldCopyDuration, oldCopyDurationReader
 		findFFmpeg, probe, probeReader, keepsDolbyVision = oldFind, oldProbe, oldProbeReader, oldDV
 		startHLS, startLiveHLS, renderStill, transcodeAudio, remuxAudio, remuxMP3 = oldHLS, oldLive, oldStill, oldAudio, oldRemux, oldMP3
 		extractSub, extractSubReader, burnSubtitle, hdrEncoder = oldExtract, oldExtractReader, oldBurn, oldHDR
 	})
 	hdrEncoder = func(string) bool { return e.hdrEncoder }
+	streamCopyDuration = func(_ context.Context, _ string, path string) (float64, error) {
+		e.copied = append(e.copied, path)
+		return e.copyDuration, nil
+	}
+	streamCopyDurationReader = func(context.Context, string, io.ReadSeeker) (float64, error) {
+		e.copied = append(e.copied, "reader")
+		return e.copyDuration, nil
+	}
 
 	findFFmpeg = func(context.Context, string) (string, bool) {
 		if e.have {
