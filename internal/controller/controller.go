@@ -1606,6 +1606,16 @@ func (c *Controller) applyRouteForm(ctx context.Context, route playback.MediaRou
 	}
 }
 
+// startDuration is the duration a just-started session shows before its
+// receiver reports one. AirPlay receivers report it only once the stream
+// plays, seconds later; the load already knows it, and seeks need it.
+func startDuration(a *activeSession) int {
+	if a.target.Protocol != protocolAirPlay || a.media.Live != nil || a.kind == mediamodel.MediaKindImage {
+		return 0
+	}
+	return a.expectedDuration
+}
+
 func isHLSMediaType(mediaType string) bool {
 	return utils.IsHLSStream("", mediaType)
 }
@@ -2126,7 +2136,7 @@ func (c *Controller) completePlay(completion playCompletion) {
 		}
 		s.pending = nil
 		s.mutation = false
-		s.active, s.state, s.position, s.duration, s.lastError, s.terminal = completion.session, PlaybackStatePlaying, 0, 0, "", ""
+		s.active, s.state, s.position, s.duration, s.lastError, s.terminal = completion.session, PlaybackStatePlaying, 0, startDuration(completion.session), "", ""
 		s.noteLevelSession(completion.session.target, false)
 		if s.mediaQueueID == completion.session.itemID || s.mediaQueueID == "" && sameMediaPath(s.media, completion.session.media) {
 			s.setSelectedMedia(cloneMediaRef(completion.session.media))

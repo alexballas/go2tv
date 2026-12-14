@@ -1653,6 +1653,44 @@ func TestAirPlayRouteFormDrivesLoad(t *testing.T) {
 	}
 }
 
+// AirPlay receivers report a duration only once the stream plays, seconds
+// after the start: a seek meanwhile uses the duration the load knew. Without
+// one, or for a still, seeking waits for the receiver.
+func TestAirPlaySeekBeforeReceiverDuration(t *testing.T) {
+	tt := []struct {
+		name         string
+		media        MediaRef
+		form         playback.MediaRoute
+		wantDuration int
+		wantSeek     bool
+	}{
+		{"known duration seeks at once", testMedia("song.mp3", mediamodel.MediaKindAudio), playback.MediaRoute{MediaType: "audio/mpeg", Duration: 60.03, Seekable: true}, 60, true},
+		{"unknown duration waits for the receiver", testMedia("movie.mp4", mediamodel.MediaKindVideo), playback.MediaRoute{MediaType: "video/mp4", Seekable: true}, 0, false},
+		{"still image does not seek", testMedia("photo.jpg", mediamodel.MediaKindImage), playback.MediaRoute{MediaType: "video/mp4", Duration: 30, Seekable: true}, 0, false},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAirPlayTest(t, func(_ *airplayFactory, server *fakeServer, _ *Config) {
+				server.form = tc.form
+			})
+			a.c.SelectMedia(context.Background(), Mutation{}, tc.media)
+			if result := a.c.Play(context.Background(), PlayRequest{}); !result.OK() {
+				t.Fatal(result)
+			}
+			if playing, _ := a.c.Snapshot(context.Background()); playing.Duration != tc.wantDuration {
+				t.Fatalf("duration before the receiver reports = %d, want %d", playing.Duration, tc.wantDuration)
+			}
+			result := a.c.Seek(context.Background(), SeekRequest{Seconds: 30})
+			if result.OK() != tc.wantSeek {
+				t.Fatalf("seek = %#v, want ok %v", result, tc.wantSeek)
+			}
+			if tc.wantSeek && !slices.Contains(a.log.snapshot(), "airplay-seek:30") {
+				t.Fatalf("seek not sent to the receiver: %v", a.log.snapshot())
+			}
+		})
+	}
+}
+
 func TestAirPlaySeekNativeOrRestart(t *testing.T) {
 	tt := []struct {
 		name        string
