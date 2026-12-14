@@ -125,7 +125,8 @@ func TestMPRISSliderSeekSignal(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer client.Close()
-			if err := client.AddMatchSignal(dbus.WithMatchObjectPath(mpris.Path), dbus.WithMatchInterface(mpris.PlayerIface), dbus.WithMatchMember("Seeked")); err != nil {
+			// Only this service: media players on the desktop session emit Seeked too.
+			if err := client.AddMatchSignal(dbus.WithMatchSender(service.Name()), dbus.WithMatchObjectPath(mpris.Path), dbus.WithMatchInterface(mpris.PlayerIface), dbus.WithMatchMember("Seeked")); err != nil {
 				t.Fatal(err)
 			}
 			signals := make(chan *dbus.Signal, 10)
