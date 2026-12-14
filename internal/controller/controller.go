@@ -42,6 +42,10 @@ type message struct {
 	call *actorCall
 	// accepted is the caller's WithAccepted hook.
 	accepted func()
+	// cancel answers a parked command canceled; nil for one that cannot be.
+	cancel func(revision uint64)
+	// start marks a parked play.
+	start bool
 }
 
 type acceptedKey struct{}
@@ -199,9 +203,11 @@ type actorState struct {
 	// parked holds commands that came while a load, seek, control or stop
 	// ran (mutation): they run in order once it ends, instead of failing busy.
 	// parkCurrent asks run to park the message being handled; replaying marks
-	// a parked command's run (its revision was checked when it came).
+	// a parked command's run (its revision was checked when it came);
+	// parkStart marks the parked command a play.
 	parked      []message
 	parkCurrent bool
+	parkStart   bool
 	replaying   bool
 	// gaplessUnsupported remembers renderers that reported they cannot stage a
 	// next URI, so later tracks fall back to ordinary autoplay instead of
@@ -311,14 +317,35 @@ func (c *Controller) run() {
 // maxParked bounds the commands waiting for a mutation; more fail busy.
 const maxParked = 16
 
-// park defers the command being handled until the running mutation ends. It
-// reports false when too many wait already; the caller then fails busy.
-func (s *actorState) park() bool {
+// park defers the command being handled until the running mutation ends;
+// start marks it a play. It reports false when too many wait already; the
+// caller then fails busy.
+func (s *actorState) park(start bool) bool {
 	if len(s.parked) >= maxParked {
 		return false
 	}
-	s.parkCurrent = true
+	s.parkCurrent, s.parkStart = true, start
 	return true
+}
+
+// dropParked answers the parked commands match picks canceled: a stop or a
+// newer start replaced them. Commands whose caller gave up are just dropped.
+func (s *actorState) dropParked(match func(message) bool) {
+	kept := s.parked[:0]
+	for _, msg := range s.parked {
+		if msg.cancel == nil || !match(msg) {
+			kept = append(kept, msg)
+			continue
+		}
+		if msg.call == nil || msg.call.state.CompareAndSwap(actorCallPending, actorCallRunning) {
+			msg.cancel(s.revision)
+		}
+		if msg.done != nil {
+			close(msg.done)
+		}
+	}
+	clear(s.parked[len(kept):])
+	s.parked = kept
 }
 
 // takePark parks msg when its handler asked to. Its caller may cancel it
@@ -327,7 +354,8 @@ func (s *actorState) takePark(msg message) bool {
 	if !s.parkCurrent {
 		return false
 	}
-	s.parkCurrent = false
+	msg.start = s.parkStart
+	s.parkCurrent, s.parkStart = false, false
 	if msg.call != nil {
 		msg.call.state.Store(actorCallPending)
 	}
@@ -349,7 +377,7 @@ func (s *actorState) runParked() {
 		s.replaying = false
 		if s.parkCurrent {
 			// Still busy: keep its place at the front.
-			s.parkCurrent = false
+			s.parkCurrent, s.parkStart = false, false
 			if msg.call != nil {
 				msg.call.state.Store(actorCallPending)
 			}
@@ -368,7 +396,7 @@ func (s *actorState) busy(requestID string, response chan<- Result) bool {
 	if !s.mutation && !s.cleanup {
 		return false
 	}
-	if !s.park() {
+	if !s.park(false) {
 		response <- fail(requestID, s.revision, ErrBusy)
 	}
 	return true
@@ -505,7 +533,8 @@ func (c *Controller) callResult(ctx context.Context, requestID string, fn func(*
 	}
 	response := make(chan Result, 1)
 	call := &actorCall{}
-	if err := c.enqueue(message{call: call, accepted: AcceptedFunc(ctx), fn: func(s *actorState) { fn(s, response) }}); err != nil {
+	cancel := func(revision uint64) { response <- fail(requestID, revision, context.Canceled) }
+	if err := c.enqueue(message{call: call, accepted: AcceptedFunc(ctx), cancel: cancel, fn: func(s *actorState) { fn(s, response) }}); err != nil {
 		return fail(requestID, 0, err)
 	}
 	select {
@@ -1327,16 +1356,47 @@ func (c *Controller) play(ctx context.Context, request PlayRequest) Result {
 			response <- result
 			return
 		}
-		if s.busy(request.RequestID, response) {
-			// A newer start replaces a load still in progress.
-			if s.parkCurrent && s.pending != nil && !s.cleanup {
-				s.pending.superseded.Store(true)
-				s.pending.cancel(playback.TerminalReplacement)
-			}
+		if !s.mutation && !s.cleanup {
+			s.beginPlay(request, response)
 			return
 		}
-		s.beginPlay(request, response)
+		// It waits for the running operation. A start that cannot run fails
+		// now, before it replaces anything.
+		if err := s.validatePlay(request); err != nil {
+			response <- fail(request.RequestID, s.revision, err)
+			return
+		}
+		if !s.replaying {
+			// Only the newest start runs: older ones waiting are replaced.
+			s.dropParked(func(msg message) bool { return msg.start })
+		}
+		if !s.park(true) {
+			response <- fail(request.RequestID, s.revision, ErrBusy)
+			return
+		}
+		// A newer start replaces a load still in progress.
+		if s.pending != nil && !s.cleanup {
+			s.pending.superseded.Store(true)
+			s.pending.cancel(playback.TerminalReplacement)
+		}
 	})
+}
+
+// validatePlay reports why request could not start now, as beginPlay would.
+func (s *actorState) validatePlay(request PlayRequest) error {
+	_, _, media, err := s.choosePlay(request)
+	if err != nil {
+		return err
+	}
+	if s.controller.cfg.TransportFactory == nil || s.controller.cfg.MediaServer == nil {
+		return ErrInvalidOperation
+	}
+	if request.queueMedia {
+		if _, ok := s.queueItemByMedia(media); !ok && s.queue != nil && s.queue.Len() >= MaxQueueItems {
+			return ErrQueueLimit
+		}
+	}
+	return nil
 }
 
 func (s *actorState) beginPlay(request PlayRequest, response chan<- Result) {
@@ -2222,11 +2282,17 @@ func (c *Controller) completePlay(completion playCompletion) {
 			s.pending = nil
 			s.mutation = false
 			if completion.operation.superseded.Load() {
-				// The newer start, parked meanwhile, runs next.
+				// The newer start, parked meanwhile, runs next. Committed:
+				// its caller may have given up, and LOADING must not stay.
 				s.active, s.state = nil, PlaybackStateStopped
+				s.commit()
 				completion.operation.finish()
 				actorResponded = true
 				completion.response <- fail(completion.request.RequestID, s.revision, context.Canceled)
+				if retry := completion.retry; retry != nil && retry.transport != nil {
+					// No retry: close the session it kept.
+					c.goOwned(func() { _ = cleanupTransport(retry.transport, nil, c.cfg.OperationTimeout) })
+				}
 				return
 			}
 			if retry := completion.retry; retry != nil {
@@ -2350,9 +2416,13 @@ func (c *Controller) Stop(ctx context.Context, mutation Mutation) Result {
 			response <- result
 			return
 		}
+		if !s.replaying {
+			// Nothing sent before a stop runs after it.
+			s.dropParked(func(message) bool { return true })
+		}
 		if s.cleanup {
 			// A stop is running: this one follows it.
-			if !s.park() {
+			if !s.park(false) {
 				response <- fail(mutation.RequestID, s.revision, ErrBusy)
 			}
 			return

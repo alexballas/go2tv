@@ -208,6 +208,8 @@ type fakeServer struct {
 	form playback.MediaRoute
 	// startErr fails Start.
 	startErr error
+	// stopBlock holds Stop until closed.
+	stopBlock chan struct{}
 }
 
 func (s *fakeServer) Start(_ context.Context, request playback.ServerRequest) (playback.MediaRoute, error) {
@@ -225,7 +227,17 @@ func (s *fakeServer) Start(_ context.Context, request playback.ServerRequest) (p
 	hdr := form.HDR && !request.ForceSDR
 	return playback.MediaRoute{URL: "http://127.0.0.1/media", ID: id, MediaType: form.MediaType, Duration: form.Duration, Seekable: form.Seekable, HDR: hdr}, nil
 }
-func (s *fakeServer) Stop(context.Context) error { s.log.add("server:stop"); return nil }
+func (s *fakeServer) Stop(ctx context.Context) error {
+	s.log.add("server:stop")
+	if s.stopBlock != nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.stopBlock:
+		}
+	}
+	return nil
+}
 func (s *fakeServer) Add(context.Context, playback.RouteRequest) (playback.MediaRoute, error) {
 	s.mu.Lock()
 	s.routes++
@@ -2274,6 +2286,15 @@ func TestCommandsDuringLoadWait(t *testing.T) {
 			},
 		},
 		{
+			name:    "mute applies to the loaded item",
+			command: func(c *Controller) Result { return c.SetMute(context.Background(), Mutation{}, true) },
+			check: func(t *testing.T, snapshot Snapshot) {
+				if snapshot.PlaybackState != "PLAYING" || !snapshot.Muted || snapshot.SelectedMedia != "a.mp3" {
+					t.Fatalf("after mute = %s muted=%v %s", snapshot.PlaybackState, snapshot.Muted, snapshot.SelectedMedia)
+				}
+			},
+		},
+		{
 			name: "newer start replaces the load",
 			command: func(c *Controller) Result {
 				return c.QueueAndPlay(context.Background(), Mutation{}, testMedia("b.mp3", mediamodel.MediaKindAudio))
@@ -2341,5 +2362,191 @@ func TestAcceptedHookFiresForCommandsOnly(t *testing.T) {
 	}
 	if fired != 1 {
 		t.Fatalf("command fired the hook %d times, want 1", fired)
+	}
+}
+
+// startLoading plays a.mp3 on the DLNA device "one" and returns once its
+// load runs; the result comes on the returned channel.
+func startLoading(t *testing.T, c *Controller, log *eventLog) <-chan Result {
+	t.Helper()
+	awaitDevices(t, c, 1)
+	c.SelectDevice(context.Background(), Mutation{}, "one")
+	c.SelectMedia(context.Background(), Mutation{}, testMedia("a.mp3", mediamodel.MediaKindAudio))
+	first := make(chan Result, 1)
+	go func() { first <- c.Play(context.Background(), PlayRequest{RequestID: "a"}) }()
+	deadline := time.Now().Add(time.Second)
+	for !slices.Contains(log.snapshot(), "load:one") && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	return first
+}
+
+func awaitResult(t *testing.T, name string, results <-chan Result) Result {
+	t.Helper()
+	select {
+	case result := <-results:
+		return result
+	case <-time.After(2 * time.Second):
+		t.Fatalf("%s: no result", name)
+		return Result{}
+	}
+}
+
+// A stop cancels the commands sent before it: a start waiting for the load
+// the stop cancels must not play afterwards.
+func TestStopCancelsParkedStart(t *testing.T) {
+	c, log, factory := newTestController(playback.Device{ID: "one", Protocol: "DLNA"})
+	defer c.Close()
+	// a's teardown holds in Stop, so b waits until the stop came.
+	stopBlock := make(chan struct{})
+	factory.loadBlock, factory.stopBlock = make(chan struct{}), stopBlock
+	first := startLoading(t, c, log)
+	second, stopped := make(chan Result, 1), make(chan Result, 1)
+	go func() {
+		second <- c.QueueAndPlay(context.Background(), Mutation{RequestID: "b"}, testMedia("b.mp3", mediamodel.MediaKindAudio))
+	}()
+	awaitParked(t, c, 1)
+	go func() { stopped <- c.Stop(context.Background(), Mutation{RequestID: "stop"}) }()
+	awaitSnapshotState(t, c, func(s Snapshot) bool { return s.PlaybackState == "STOPPING" })
+	close(stopBlock)
+	for _, tc := range []struct {
+		name    string
+		results <-chan Result
+		want    ErrorCode
+	}{{"stop", stopped, ""}, {"start a", first, CodeCanceled}, {"parked start b", second, CodeCanceled}} {
+		if got := awaitResult(t, tc.name, tc.results); got.Code != tc.want {
+			t.Fatalf("%s = %#v, want %q", tc.name, got, tc.want)
+		}
+	}
+	snapshot, _ := c.Snapshot(context.Background())
+	if snapshot.HasSession || snapshot.PlaybackState != "STOPPED" || count(log.snapshot(), "load:one") != 1 {
+		t.Fatalf("after stop: %#v %v", snapshot, log.snapshot())
+	}
+}
+
+// Of starts sent while a load unwinds only the newest runs: an older one
+// waiting answers canceled and never loads.
+func TestNewestParkedStartWins(t *testing.T) {
+	c, log, factory := newTestController(playback.Device{ID: "one", Protocol: "DLNA"})
+	defer c.Close()
+	loadBlock, stopBlock := make(chan struct{}), make(chan struct{})
+	factory.loadBlock, factory.stopBlock = loadBlock, stopBlock
+	first := startLoading(t, c, log)
+	second, third := make(chan Result, 1), make(chan Result, 1)
+	go func() {
+		second <- c.QueueAndPlay(context.Background(), Mutation{RequestID: "b"}, testMedia("b.mp3", mediamodel.MediaKindAudio))
+	}()
+	// a's load is canceled; its teardown holds in Stop.
+	deadline := time.Now().Add(time.Second)
+	for !slices.Contains(log.snapshot(), "stop:one") && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	go func() {
+		third <- c.QueueAndPlay(context.Background(), Mutation{RequestID: "c"}, testMedia("c.mp3", mediamodel.MediaKindAudio))
+	}()
+	if got := awaitResult(t, "start b", second); got.Code != CodeCanceled {
+		t.Fatalf("start b = %#v, want canceled", got)
+	}
+	close(stopBlock)
+	close(loadBlock)
+	if got := awaitResult(t, "start a", first); got.Code != CodeCanceled {
+		t.Fatalf("start a = %#v, want canceled", got)
+	}
+	if got := awaitResult(t, "start c", third); !got.OK() {
+		t.Fatalf("start c = %#v", got)
+	}
+	snapshot, _ := c.Snapshot(context.Background())
+	if snapshot.PlaybackState != "PLAYING" || snapshot.ActiveMediaName != "c.mp3" || count(log.snapshot(), "load:one") != 2 {
+		t.Fatalf("after c: %s %s %v", snapshot.PlaybackState, snapshot.ActiveMediaName, log.snapshot())
+	}
+}
+
+// A start that cannot run fails at once and leaves the load in progress.
+func TestInvalidStartKeepsLoad(t *testing.T) {
+	c, log, factory := newTestController(playback.Device{ID: "one", Protocol: "DLNA"})
+	defer c.Close()
+	loadBlock := make(chan struct{})
+	factory.loadBlock = loadBlock
+	first := startLoading(t, c, log)
+	bogus := make(chan Result, 1)
+	go func() {
+		bogus <- c.Play(context.Background(), PlayRequest{RequestID: "bogus", QueueItemID: "gone"})
+	}()
+	if got := awaitResult(t, "bogus start", bogus); got.Code != CodeNotFound {
+		t.Fatalf("bogus start = %#v, want not found", got)
+	}
+	close(loadBlock)
+	if got := awaitResult(t, "start a", first); !got.OK() {
+		t.Fatalf("start a = %#v", got)
+	}
+	if snapshot, _ := c.Snapshot(context.Background()); snapshot.PlaybackState != "PLAYING" || snapshot.ActiveMediaName != "a.mp3" {
+		t.Fatalf("after a: %s %s", snapshot.PlaybackState, snapshot.ActiveMediaName)
+	}
+}
+
+// When the start that replaced a load is given up while it waits, the
+// canceled load's stop is committed: the Web UI only redraws on a new
+// revision and would show LOADING for good.
+func TestSupersededLoadPublishesStop(t *testing.T) {
+	c, log, factory := newTestController(playback.Device{ID: "one", Protocol: "DLNA"})
+	defer c.Close()
+	stopBlock := make(chan struct{})
+	factory.loadBlock, factory.stopBlock = make(chan struct{}), stopBlock
+	first := startLoading(t, c, log)
+	loading, _ := c.Snapshot(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
+	second := make(chan Result, 1)
+	go func() {
+		second <- c.QueueAndPlay(ctx, Mutation{RequestID: "b"}, testMedia("b.mp3", mediamodel.MediaKindAudio))
+	}()
+	awaitParked(t, c, 1)
+	cancel()
+	if got := awaitResult(t, "start b", second); got.Code != CodeCanceled {
+		t.Fatalf("start b = %#v, want canceled", got)
+	}
+	close(stopBlock)
+	if got := awaitResult(t, "start a", first); got.Code != CodeCanceled {
+		t.Fatalf("start a = %#v, want canceled", got)
+	}
+	awaitSnapshotState(t, c, func(s Snapshot) bool {
+		return s.PlaybackState == "STOPPED" && !s.HasSession && s.Revision > loading.Revision
+	})
+}
+
+// An AirPlay load the receiver refused keeps its session for a transcoded
+// retry; when a newer start replaced the load, that session is closed.
+func TestSupersededRetryClosesSession(t *testing.T) {
+	notStarted := fmt.Errorf("airplay load: %w", playback.ErrAirPlayNotStarted)
+	stopBlock := make(chan struct{})
+	a := newAirPlayTest(t, func(f *airplayFactory, server *fakeServer, _ *Config) {
+		f.loadErrs = []error{notStarted}
+		server.stopBlock = stopBlock
+	})
+	a.c.SelectMedia(context.Background(), Mutation{}, testMedia("a.avi", mediamodel.MediaKindVideo))
+	first := make(chan Result, 1)
+	go func() { first <- a.c.Play(context.Background(), PlayRequest{RequestID: "a"}) }()
+	// The refused load keeps its session and stops its media server.
+	deadline := time.Now().Add(time.Second)
+	for !slices.Contains(a.log.snapshot(), "server:stop") && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	second := make(chan Result, 1)
+	go func() {
+		second <- a.c.QueueAndPlay(context.Background(), Mutation{RequestID: "b"}, testMedia("b.avi", mediamodel.MediaKindVideo))
+	}()
+	awaitParked(t, a.c, 1)
+	close(stopBlock)
+	if got := awaitResult(t, "start a", first); got.Code != CodeCanceled {
+		t.Fatalf("start a = %#v, want canceled", got)
+	}
+	if got := awaitResult(t, "start b", second); !got.OK() {
+		t.Fatalf("start b = %#v", got)
+	}
+	deadline = time.Now().Add(time.Second)
+	for count(a.log.snapshot(), "close:ap") != 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if events := a.log.snapshot(); a.factory.openedCount() != 2 || count(events, "close:ap") != 1 {
+		t.Fatalf("opened=%d events=%v, want the refused session closed", a.factory.openedCount(), events)
 	}
 }
