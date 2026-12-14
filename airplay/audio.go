@@ -640,7 +640,10 @@ func (a *AudioSession) flush() {
 	a.mu.Lock()
 	clear(a.hist[:])
 	a.mu.Unlock()
-	if _, err := a.s.checked(ctx, "FLUSH", a.s.rtspURI(), protoRTSP, []header{{"RTP-Info", info}}, nil); err != nil {
+	req := a.s.request("FLUSH", a.s.rtspURI(), protoRTSP, []header{{"RTP-Info", info}}, nil)
+	// Late is harmless: it names the first packet to keep.
+	req.lateOK = true
+	if _, err := a.s.checkedReq(ctx, req); err != nil {
 		a.s.log.Debug("airplay audio flush", "err", err)
 	}
 }

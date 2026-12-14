@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/textproto"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +35,11 @@ type request struct {
 	method, uri, proto string
 	headers            []header
 	body               []byte
+	// lateOK marks a request the receiver may still carry out after its
+	// timeout without misleading the session: idempotent, or its effect is
+	// reported by events (volume, feedback, pause). An unanswered one keeps
+	// the connection; any other closes it, as its outcome is unknown.
+	lateOK bool
 }
 
 type message struct {
@@ -113,10 +119,15 @@ type rtspConn struct {
 	cseq           uint64
 	broken         error
 	defaultTimeout time.Duration
-	// orphans counts requests that went out whole but timed out before any
-	// of their reply arrived, as in a network dropout. Their late replies
-	// are read and dropped by CSeq before the next exchange's own.
-	orphans int
+	// orphans are the CSeqs of lateOK requests that went out whole but
+	// timed out before any of their reply arrived, as in a network dropout.
+	// Their late replies are read and dropped by CSeq before the next
+	// exchange's own. Replies come in order, so a later request's reply
+	// proves the receiver skipped the orphans still pending.
+	orphans []uint64
+	// cseqLess is set once the receiver answered without CSeq: its late
+	// replies could not be told apart, so a timeout closes the connection.
+	cseqLess bool
 }
 
 func newRTSPConn(c net.Conn) *rtspConn {
@@ -229,10 +240,10 @@ func (c *rtspConn) roundTrip(ctx context.Context, req request) (*message, error)
 		err = c.raw.SetDeadline(time.Time{})
 	}
 	if err != nil {
-		if sent && isTimeout(err) {
+		if sent && isTimeout(err) && req.lateOK && !c.cseqLess && c.inStep() {
 			// The request went out whole and no reply byte came: the stream
 			// is still in step, so keep it and drop the reply when it comes.
-			c.orphans++
+			c.orphans = append(c.orphans, seq)
 			return nil, c.timedOut(ctx, req)
 		}
 		return nil, c.lose(ctx, req, err)
@@ -255,15 +266,29 @@ func (c *rtspConn) writeRead(req request, seq uint64) (resp *message, sent bool,
 		}
 		h := m.headers.Get("CSeq")
 		got, err := strconv.ParseUint(h, 10, 64)
+		i := slices.Index(c.orphans, got)
 		switch {
-		case h == "" && c.orphans == 0, err == nil && got == seq:
+		case h == "" && len(c.orphans) == 0:
+			c.cseqLess = true
 			return m, false, nil
-		case err == nil && got < seq && c.orphans > 0:
-			c.orphans--
+		case err == nil && got == seq:
+			c.orphans = c.orphans[:0]
+			return m, false, nil
+		case err == nil && i >= 0:
+			c.orphans = c.orphans[i+1:]
 		default:
-			return nil, false, fmt.Errorf("reply CSeq %q, want %d: %w", m.headers.Get("CSeq"), seq, ErrBadMessage)
+			// Also a reply without CSeq while orphans are pending: it may
+			// be theirs.
+			return nil, false, fmt.Errorf("reply CSeq %q, want %d: %w", h, seq, ErrBadMessage)
 		}
 	}
+}
+
+// inStep reports that no partial HAP frame was read: a timeout inside one
+// leaves the stream undecryptable.
+func (c *rtspConn) inStep() bool {
+	h, ok := c.conn.(*hapConn)
+	return !ok || h.stickyErr() == nil
 }
 
 func isTimeout(err error) bool {

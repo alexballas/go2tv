@@ -2,6 +2,7 @@ package airplay
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -58,7 +59,7 @@ func replyOK(w net.Conn, cseq string) {
 func echo(_ int, req *message, w net.Conn) { replyOK(w, req.headers.Get("CSeq")) }
 
 func testReq() request {
-	return request{method: "POST", uri: "/feedback", proto: protoRTSP}
+	return request{method: "POST", uri: "/feedback", proto: protoRTSP, lateOK: true}
 }
 
 func TestRTSPConnPoisonsOnDesync(t *testing.T) {
@@ -175,6 +176,124 @@ func TestRTSPConnLateReplyKeepsConnection(t *testing.T) {
 				t.Fatalf("receiver saw %d requests, want 2", n)
 			}
 		})
+	}
+}
+
+// An unanswered request leaves the connection only when its late reply can
+// be recognised and dropped; otherwise no reply may answer the wrong request.
+func TestRTSPConnUnansweredRequest(t *testing.T) {
+	noCSeq := func(w net.Conn) { _, _ = fmt.Fprint(w, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n") }
+	tt := []struct {
+		name string
+		// answered is how many requests are answered before the unanswered one.
+		answered int
+		req      request
+		handle   func(i int, req *message, w net.Conn)
+		lost     bool   // the unanswered request loses the connection
+		next     []bool // later requests: true = answered, false = ErrConnectionLost
+	}{
+		{
+			name: "skipped request, later replies without CSeq",
+			req:  testReq(),
+			handle: func(i int, req *message, w net.Conn) {
+				switch i {
+				case 0:
+				case 1:
+					replyOK(w, req.headers.Get("CSeq"))
+				default:
+					noCSeq(w)
+				}
+			},
+			next: []bool{true, true},
+		},
+		{
+			name: "reply without CSeq while one is unanswered",
+			req:  testReq(),
+			handle: func(i int, req *message, w net.Conn) {
+				if i > 0 {
+					noCSeq(w)
+				}
+			},
+			next: []bool{false},
+		},
+		{
+			name:     "receiver without CSeq",
+			answered: 1,
+			req:      testReq(),
+			handle: func(i int, req *message, w net.Conn) {
+				if i != 1 {
+					noCSeq(w)
+				}
+			},
+			lost: true,
+		},
+		{
+			name: "request whose late delivery matters",
+			req:  request{method: "POST", uri: "/command", proto: protoHTTP},
+			handle: func(i int, req *message, w net.Conn) {
+				if i > 0 {
+					replyOK(w, req.headers.Get("CSeq"))
+				}
+			},
+			lost: true,
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newFakeReceiver(t, tc.handle)
+			c.defaultTimeout = 50 * time.Millisecond
+			for i := range tc.answered {
+				if _, err := c.do(context.Background(), testReq()); err != nil {
+					t.Fatalf("answered do %d: %v", i, err)
+				}
+			}
+			_, err := c.do(context.Background(), tc.req)
+			if lost := errors.Is(err, ErrConnectionLost); err == nil || lost != tc.lost {
+				t.Fatalf("unanswered do: err = %v, want connection lost %v", err, tc.lost)
+			}
+			if !tc.lost && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("unanswered do: err = %v, want DeadlineExceeded", err)
+			}
+			if tc.lost {
+				if _, err := c.do(context.Background(), testReq()); !errors.Is(err, ErrConnectionLost) {
+					t.Fatalf("do after lost: err = %v, want ErrConnectionLost", err)
+				}
+			}
+			for i, ok := range tc.next {
+				_, err := c.do(context.Background(), testReq())
+				if ok != (err == nil) || (err != nil && !errors.Is(err, ErrConnectionLost)) {
+					t.Fatalf("next do %d: err = %v, want answered %v", i, err, ok)
+				}
+			}
+		})
+	}
+}
+
+// A timeout inside a HAP frame leaves the stream undecryptable: the
+// connection is lost, not kept for a late reply.
+func TestRTSPConnTimeoutInHAPFrameLosesConnection(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, 32)
+	client, server := net.Pipe()
+	t.Cleanup(func() { client.Close(); server.Close() })
+	go func() {
+		h, err := newHAPConn(server, key, key)
+		if err != nil {
+			return
+		}
+		if _, err := readMessage(bufio.NewReader(h)); err != nil {
+			return
+		}
+		// One byte of a frame's length, then the link stalls.
+		_, _ = server.Write([]byte{1})
+	}()
+	c := newRTSPConn(client)
+	if err := c.encrypt(key, key); err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := c.do(ctx, testReq()); !errors.Is(err, ErrConnectionLost) {
+		t.Fatalf("do: err = %v, want ErrConnectionLost", err)
 	}
 }
 

@@ -773,7 +773,9 @@ func (s *Session) feedbackLoop() {
 		case <-t.C:
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), s.feedbackWait)
-		resp, ok, err := s.ctl.tryDo(ctx, s.request("POST", "/feedback", protoRTSP, nil, nil))
+		req := s.request("POST", "/feedback", protoRTSP, nil, nil)
+		req.lateOK = true
+		resp, ok, err := s.ctl.tryDo(ctx, req)
 		cancel()
 		switch {
 		case !ok:
@@ -822,12 +824,17 @@ func (s *Session) request(method, uri, proto string, extra []header, body []byte
 
 // exchange sends one request. A lost connection ends the session.
 func (s *Session) exchange(ctx context.Context, method, uri, proto string, extra []header, body []byte) (*message, error) {
+	return s.send(ctx, s.request(method, uri, proto, extra, body))
+}
+
+// send is exchange for a built request.
+func (s *Session) send(ctx context.Context, req request) (*message, error) {
 	select {
 	case <-s.done:
 		return nil, ErrClosed
 	default:
 	}
-	resp, err := s.ctl.do(ctx, s.request(method, uri, proto, extra, body))
+	resp, err := s.ctl.do(ctx, req)
 	if err != nil && errors.Is(err, ErrConnectionLost) {
 		s.fail(lostErr(err))
 	}
@@ -835,8 +842,12 @@ func (s *Session) exchange(ctx context.Context, method, uri, proto string, extra
 }
 
 func (s *Session) checked(ctx context.Context, method, uri, proto string, extra []header, body []byte) (*message, error) {
-	req := request{method: method, uri: uri}
-	resp, err := s.exchange(ctx, method, uri, proto, extra, body)
+	return s.checkedReq(ctx, s.request(method, uri, proto, extra, body))
+}
+
+// checkedReq is send failing on a non 2xx reply.
+func (s *Session) checkedReq(ctx context.Context, req request) (*message, error) {
+	resp, err := s.send(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -889,8 +900,11 @@ func (s *Session) refusal() error {
 	return ErrNotAccepted
 }
 
-// command sends one play queue command on the control stream.
-func (s *Session) command(ctx context.Context, cmd map[string]any) error {
+// command sends one play queue command on the control stream. Unless lateOK
+// (see request.lateOK), a command left unanswered ends the session: a
+// receiver carrying it out later (a queued item playing) would contradict
+// the session.
+func (s *Session) command(ctx context.Context, cmd map[string]any, lateOK bool) error {
 	inner, err := plist.Marshal(cmd, plist.BinaryFormat)
 	if err != nil {
 		return fmt.Errorf("command: %w", err)
@@ -899,14 +913,15 @@ func (s *Session) command(ctx context.Context, cmd map[string]any) error {
 	if err != nil {
 		return fmt.Errorf("command: %w", err)
 	}
-	_, err = s.checked(ctx, "POST", "/command", protoHTTP, []header{
+	req := s.request("POST", "/command", protoHTTP, []header{
 		{"User-Agent", commandUserAgent},
 		{"X-Apple-ProtocolVersion", "1"},
 		{"X-Apple-Session-ID", s.sessionUUID},
 		{"X-Apple-StreamID", strconv.FormatInt(s.streamID, 10)},
 		{"Content-Type", contentBplist},
 	}, body)
-	if err != nil {
+	req.lateOK = lateOK
+	if _, err := s.checkedReq(ctx, req); err != nil {
 		return fmt.Errorf("command %v: %w", cmd["type"], err)
 	}
 	return nil
@@ -975,7 +990,7 @@ func (s *Session) Play(ctx context.Context, rawURL string, po PlayOptions) error
 	s.mu.Unlock()
 	s.changed()
 
-	if err := s.command(ctx, map[string]any{"type": "insertPlayQueueItem", "item": item}); err != nil {
+	if err := s.command(ctx, map[string]any{"type": "insertPlayQueueItem", "item": item}, false); err != nil {
 		s.mu.Lock()
 		if s.pending == id {
 			s.pending, s.status, s.verdict = "", prevStatus, prevVerdict
@@ -993,7 +1008,7 @@ func (s *Session) Play(ctx context.Context, rawURL string, po PlayOptions) error
 		{"type": "setProperty", "property": "actionAtItemEnd", "value": 1},
 		{"type": "setRate", "rate": 1.0},
 	} {
-		if err := s.command(ctx, cmd); err != nil {
+		if err := s.command(ctx, cmd, false); err != nil {
 			return fmt.Errorf("Play: %w", err)
 		}
 	}
@@ -1022,7 +1037,7 @@ func (s *Session) Clear(ctx context.Context) error {
 	if id == "" {
 		return nil
 	}
-	err := s.command(ctx, map[string]any{"type": "removePlayQueueItem", "item": map[string]any{"uuid": id}})
+	err := s.command(ctx, map[string]any{"type": "removePlayQueueItem", "item": map[string]any{"uuid": id}}, false)
 	if err == nil && wait {
 		t := time.NewTimer(removeAckWait)
 		select {
@@ -1099,7 +1114,7 @@ func (s *Session) WaitStarted(ctx context.Context) error {
 				// Paused before playing: a receiver that dropped Play's
 				// setRate starts now; one that cannot play stays paused.
 				nudged = true
-				if err := s.command(pctx, map[string]any{"type": "setRate", "rate": 1.0}); err != nil {
+				if err := s.command(pctx, map[string]any{"type": "setRate", "rate": 1.0}, true); err != nil {
 					s.log.Debug("airplay: resume paused item", "error", err)
 				}
 			}
@@ -1111,12 +1126,12 @@ func (s *Session) WaitStarted(ctx context.Context) error {
 
 // Pause pauses playback.
 func (s *Session) Pause(ctx context.Context) error {
-	return s.command(ctx, map[string]any{"type": "setRate", "rate": 0.0})
+	return s.command(ctx, map[string]any{"type": "setRate", "rate": 0.0}, true)
 }
 
 // Resume resumes paused playback.
 func (s *Session) Resume(ctx context.Context) error {
-	return s.command(ctx, map[string]any{"type": "setRate", "rate": 1.0})
+	return s.command(ctx, map[string]any{"type": "setRate", "rate": 1.0}, true)
 }
 
 // Seek moves the current item to d, clamped to the seekable range. Live items
@@ -1140,7 +1155,7 @@ func (s *Session) Seek(ctx context.Context, d time.Duration) error {
 	return s.command(ctx, map[string]any{
 		"type": "seek", "kind": "request", "messageID": s.msgID.Add(1),
 		"item": map[string]any{"uuid": id}, "time": cmTime(d),
-	})
+	}, true)
 }
 
 // VolumeDB maps a 0..100 volume to receiver dB: 0 mutes (-144), 1..100 is
@@ -1218,7 +1233,9 @@ func (s *Session) ReadVolumeDB(ctx context.Context) (float64, error) {
 }
 
 func (s *Session) volumeRequest(ctx context.Context, method string, body []byte) (*message, error) {
-	resp, err := s.checked(ctx, method, s.rtspURI(), protoRTSP, []header{{"Content-Type", "text/parameters"}}, body)
+	req := s.request(method, s.rtspURI(), protoRTSP, []header{{"Content-Type", "text/parameters"}}, body)
+	req.lateOK = true
+	resp, err := s.checkedReq(ctx, req)
 	if se, ok := errors.AsType[*StatusError](err); ok && se.Code/100 == 4 {
 		return nil, fmt.Errorf("%w: %w", ErrVolumeUnsupported, err)
 	}
@@ -1243,7 +1260,7 @@ func (s *Session) SelectSubtitle(ctx context.Context, id int) error {
 	return s.command(ctx, map[string]any{
 		"type": "setProperty", "property": "selectedMediaArray",
 		"value": []any{sel}, "item": map[string]any{"uuid": item},
-	})
+	}, true)
 }
 
 // PlaybackInfo asks the receiver for a fresh status. When it does not answer
@@ -1272,7 +1289,7 @@ func (s *Session) askInfo(ctx context.Context, item string) (info map[string]any
 		delete(s.waiting, id)
 		s.mu.Unlock()
 	}()
-	if err := s.command(ctx, map[string]any{"type": "playbackInfo", "kind": "request", "messageID": id}); err != nil {
+	if err := s.command(ctx, map[string]any{"type": "playbackInfo", "kind": "request", "messageID": id}, true); err != nil {
 		return nil, false, err
 	}
 	select {

@@ -1064,3 +1064,94 @@ func TestRetryAfterRefusalIgnoresRefusedItemEvents(t *testing.T) {
 		})
 	}
 }
+
+// A request left unanswered, as in a network dropout, may still reach the
+// receiver. One that changes the play queue or starts playback must end the
+// session: the receiver would play an item the session dropped. Volume and
+// pause are reported back by events, so the session stays.
+func TestUnansweredRequestDuringDropout(t *testing.T) {
+	tt := []struct {
+		name      string
+		silent    string // request left unanswered: method or command type
+		playing   bool   // an item plays first
+		act       func(ctx context.Context, s *Session) error
+		wantEnded bool
+	}{
+		{
+			name:      "queue item",
+			silent:    "insertPlayQueueItem",
+			act:       func(ctx context.Context, s *Session) error { return s.Play(ctx, "http://h/b.mp4", PlayOptions{}) },
+			wantEnded: true,
+		},
+		{
+			name:      "start playback",
+			silent:    "setRate",
+			act:       func(ctx context.Context, s *Session) error { return s.Play(ctx, "http://h/b.mp4", PlayOptions{}) },
+			wantEnded: true,
+		},
+		{
+			name:      "remove item",
+			silent:    "removePlayQueueItem",
+			playing:   true,
+			act:       func(ctx context.Context, s *Session) error { return s.Clear(ctx) },
+			wantEnded: true,
+		},
+		{
+			name:    "volume",
+			silent:  "SET_PARAMETER",
+			playing: true,
+			act:     func(ctx context.Context, s *Session) error { return s.SetVolume(ctx, 40) },
+		},
+		{
+			name:    "pause",
+			silent:  "setRate",
+			playing: true,
+			act:     func(ctx context.Context, s *Session) error { return s.Pause(ctx) },
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			var silence atomic.Bool
+			s, _ := testSession(t, Options{}, func(req *message, w net.Conn) {
+				name := req.first[0]
+				if req.first[1] == "/command" {
+					cmd, _ := decodeEvent(req.body)
+					name, _ = cmd["type"].(string)
+				}
+				if silence.Load() && name == tc.silent {
+					return
+				}
+				reply(w, req, 200, "")
+			})
+			if tc.playing {
+				if err := s.Play(context.Background(), "http://h/a.mp4", PlayOptions{}); err != nil {
+					t.Fatalf("Play: %v", err)
+				}
+			}
+			silence.Store(true)
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			err := tc.act(ctx, s)
+			cancel()
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("unanswered: err = %v, want DeadlineExceeded", err)
+			}
+			select {
+			case <-s.Done():
+				if !tc.wantEnded {
+					t.Fatalf("session ended: %v", s.Err())
+				}
+				if !errors.Is(s.Err(), ErrConnectionLost) {
+					t.Fatalf("session Err = %v, want ErrConnectionLost", s.Err())
+				}
+			default:
+				if tc.wantEnded {
+					t.Fatal("session kept after an unanswered queue change")
+				}
+				silence.Store(false)
+				if err := s.Resume(context.Background()); err != nil {
+					t.Fatalf("Resume after unanswered request: %v", err)
+				}
+			}
+		})
+	}
+}
