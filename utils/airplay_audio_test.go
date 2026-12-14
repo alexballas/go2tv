@@ -19,7 +19,7 @@ import (
 // Track mapping is covered with real files below; cover art and moov
 // placement are not visible in those fixtures.
 func TestAudioFileArgs(t *testing.T) {
-	args := audioFileArgs("ffmpeg", "in.flac", 0, false, "out.tmp")
+	args := audioFileArgs("ffmpeg", "in.flac", 0, audioFileAAC, "out.tmp")
 	if !slices.Contains(args, "-vn") || argAfter(args, "-movflags") != "+faststart" {
 		t.Fatalf("cover art must be dropped and moov placed first: %q", args)
 	}
@@ -91,6 +91,34 @@ func TestRemuxAudioFileWithFFmpeg(t *testing.T) {
 		t.Fatalf("duration = %.2f, want 2", d)
 	}
 	assertOnlyFiles(t, dir, "audio.m4a")
+}
+
+// An MP3 without a Xing header is copied with one, so its duration is
+// exact rather than guessed from the bitrate.
+func TestRemuxMP3FileWithFFmpeg(t *testing.T) {
+	ffmpeg := requireFFmpegTools(t)
+	src := filepath.Join(t.TempDir(), "song.mp3")
+	cmd := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "sine=f=440:d=2", "-c:a", "libmp3lame", "-q:a", "2", "-write_xing", "0", src)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("render mp3: %v: %s", err, out)
+	}
+	dir := t.TempDir()
+	out := filepath.Join(dir, "audio.mp3")
+	if err := RemuxMP3File(t.Context(), ffmpeg, src, 0, out); err != nil {
+		t.Fatalf("RemuxMP3File: %v", err)
+	}
+	got, err := GetMediaStreamsContext(t.Context(), ffmpeg, out)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if len(got.Audio) != 1 || got.Audio[0].Codec != "mp3" || got.FormatNames[0] != "mp3" || got.DurationEstimated {
+		t.Fatalf("probe = %+v; want one MP3 stream in MP3 with a known duration", got)
+	}
+	if math.Abs(got.Duration-2) > 0.1 {
+		t.Fatalf("duration = %.2f, want 2", got.Duration)
+	}
+	assertOnlyFiles(t, dir, "audio.mp3")
 }
 
 func TestAirPlayLiveAudioNeedsHLS(t *testing.T) {

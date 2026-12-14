@@ -16,8 +16,8 @@ const (
 	AirPlayRemux
 	// AirPlayTranscode re-encodes video into fMP4 HLS.
 	AirPlayTranscode
-	// AirPlayAudioFile writes audio to an .m4a served with Range: AAC, or
-	// the source FLAC copied (AudioCopy).
+	// AirPlayAudioFile writes audio to a file served with Range: AAC .m4a,
+	// or copied (AudioCopy): FLAC into .m4a, MP3 into .mp3 with a header.
 	AirPlayAudioFile
 	// AirPlayStill renders an image to a short H.264 MP4.
 	AirPlayStill
@@ -287,6 +287,18 @@ func decideAirPlayAudio(in AirPlayDecisionInput, ext string) AirPlayDecision {
 			AudioCodec:    "flac",
 			AudioChannels: audio.Channels,
 			Reason:        "FLAC: remuxing to MP4 for accurate seeking",
+		}
+	}
+	if in.Streams.DurationEstimated && audio.Codec == "mp3" && airPlayAudioFileCodecOK(ext, audio.Codec) {
+		// No Xing/VBRI header: receivers guess the duration from the
+		// bitrate, so seeks land wrong and items end early or right after
+		// a seek. A copy with a Xing header carries the frame count.
+		return AirPlayDecision{
+			Mode:          AirPlayAudioFile,
+			AudioCopy:     true,
+			AudioCodec:    audio.Codec,
+			AudioChannels: audio.Channels,
+			Reason:        "MP3 without a seek header: adding one for accurate seeking",
 		}
 	}
 	if audio.Channels <= airPlayMaxChannels && airPlayAudioFileCodecOK(ext, audio.Codec) {

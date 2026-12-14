@@ -301,6 +301,7 @@ var (
 	renderStill      = utils.RenderStillVideo
 	transcodeAudio   = utils.TranscodeAudioFile
 	remuxAudio       = utils.RemuxAudioFile
+	remuxMP3         = utils.RemuxMP3File
 	openPCM          = utils.OpenAudioPCM
 	extractSub       = utils.ExtractSubContext
 	extractSubReader = utils.ExtractSubReaderContext
@@ -610,13 +611,26 @@ func (b *builder) local() error {
 		}
 		return b.startHLS(d, input)
 	case utils.AirPlayAudioFile:
-		write := transcodeAudio
-		if d.AudioCopy {
+		name, mimeType, write := "audio.m4a", "audio/mp4", transcodeAudio
+		switch {
+		case d.AudioCopy && d.AudioCodec == "mp3":
+			name, mimeType, write = "audio.mp3", "audio/mpeg", remuxMP3
+		case d.AudioCopy:
 			write = remuxAudio
 		}
-		return b.generate("audio.m4a", "audio/mp4", func(input any, out string) error {
+		if err := b.generate(name, mimeType, func(input any, out string) error {
 			return write(b.ctx, b.ffmpeg, input, d.AudioTrack, out)
-		})
+		}); err != nil {
+			return err
+		}
+		if streams != nil && streams.DurationEstimated {
+			// The source duration was a bitrate guess; the copy's header has
+			// the frame count. Status shows this duration over the receiver's.
+			if out, err := probe(b.ctx, b.ffmpeg, p.Path); err == nil && out.Duration > 0 {
+				p.Duration = out.Duration
+			}
+		}
+		return nil
 	case utils.AirPlayStill:
 		dur := max(req.ImageDuration+stillTail, stillMinDuration)
 		if err := b.generate("still.mp4", "video/mp4", func(input any, out string) error {

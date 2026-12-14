@@ -18,12 +18,21 @@ const (
 	liveAudioMinSegments = 2
 )
 
+// audioFileForm is what writeAudioFile produces.
+type audioFileForm int
+
+const (
+	audioFileAAC     audioFileForm = iota // AAC in MP4
+	audioFileCopyMP4                      // the track copied into MP4
+	audioFileCopyMP3                      // MP3 copied with a Xing header
+)
+
 // TranscodeAudioFile encodes one audio track (one-based, 0 = first) of a
 // finite file to a seekable AAC .m4a at outPath. input is a file path,
 // torrent logical path, http(s) URL or reader; the caller keeps ownership of
 // a reader. outPath appears only once complete.
 func TranscodeAudioFile(ctx context.Context, ffmpegPath string, input any, audioTrack int, outPath string) error {
-	if err := writeAudioFile(ctx, ffmpegPath, input, audioTrack, outPath, false); err != nil {
+	if err := writeAudioFile(ctx, ffmpegPath, input, audioTrack, outPath, audioFileAAC); err != nil {
 		return fmt.Errorf("TranscodeAudioFile: %w", err)
 	}
 	return nil
@@ -32,13 +41,23 @@ func TranscodeAudioFile(ctx context.Context, ffmpegPath string, input any, audio
 // RemuxAudioFile is TranscodeAudioFile copying the track instead (FLAC):
 // the MP4 sample index makes it seek exactly.
 func RemuxAudioFile(ctx context.Context, ffmpegPath string, input any, audioTrack int, outPath string) error {
-	if err := writeAudioFile(ctx, ffmpegPath, input, audioTrack, outPath, true); err != nil {
+	if err := writeAudioFile(ctx, ffmpegPath, input, audioTrack, outPath, audioFileCopyMP4); err != nil {
 		return fmt.Errorf("RemuxAudioFile: %w", err)
 	}
 	return nil
 }
 
-func writeAudioFile(ctx context.Context, ffmpegPath string, input any, audioTrack int, outPath string, copyAudio bool) error {
+// RemuxMP3File copies an MP3 track to an .mp3 with a Xing header, whose
+// frame count and seek table replace the receiver's bitrate guess. macOS
+// does not play MP3 in MP4.
+func RemuxMP3File(ctx context.Context, ffmpegPath string, input any, audioTrack int, outPath string) error {
+	if err := writeAudioFile(ctx, ffmpegPath, input, audioTrack, outPath, audioFileCopyMP3); err != nil {
+		return fmt.Errorf("RemuxMP3File: %w", err)
+	}
+	return nil
+}
+
+func writeAudioFile(ctx context.Context, ffmpegPath string, input any, audioTrack int, outPath string, form audioFileForm) error {
 	if ffmpegPath == "" || outPath == "" {
 		return ErrInvalidInput
 	}
@@ -51,29 +70,31 @@ func writeAudioFile(ctx context.Context, ffmpegPath string, input any, audioTrac
 	}
 	return writeAtomic(outPath, func(tmp string) error {
 		var ff exec.Cmd
-		return runFFmpegToDir(ctx, &ff, input, in, audioFileArgs(ffmpegPath, in, audioTrack, copyAudio, tmp))
+		return runFFmpegToDir(ctx, &ff, input, in, audioFileArgs(ffmpegPath, in, audioTrack, form, tmp))
 	})
 }
 
 // audioFileArgs maps exactly the chosen track: FFmpeg's default picks the
 // highest-channel stream, and cover art must not become a video track.
-func audioFileArgs(ffmpegPath, in string, track int, copyAudio bool, out string) []string {
-	codec := []string{"-c:a", "aac", "-profile:a", "aac_low", "-b:a", "256k", "-ar", "48000", "-ac", "2"}
-	if copyAudio {
-		// FFmpeg before 6.1 marks FLAC in MP4 experimental.
-		codec = []string{"-c:a", "copy", "-strict", "experimental"}
-	}
+func audioFileArgs(ffmpegPath, in string, track int, form audioFileForm, out string) []string {
 	args := []string{
 		ffmpegPath, "-hide_banner", "-nostats", "-loglevel", "error",
 		"-i", in,
 		"-map", requiredAudioStreamMap(track),
 		"-vn", "-sn", "-dn",
 	}
-	args = append(args, codec...)
-	return append(args,
-		"-movflags", "+faststart",
-		"-f", "mp4", "-y", out,
-	)
+	switch form {
+	case audioFileCopyMP3:
+		// The muxer writes the Xing header once it knows every frame.
+		args = append(args, "-c:a", "copy", "-write_xing", "1", "-f", "mp3")
+	case audioFileCopyMP4:
+		// FFmpeg before 6.1 marks FLAC in MP4 experimental.
+		args = append(args, "-c:a", "copy", "-strict", "experimental", "-movflags", "+faststart", "-f", "mp4")
+	default:
+		args = append(args, "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "256k", "-ar", "48000", "-ac", "2",
+			"-movflags", "+faststart", "-f", "mp4")
+	}
+	return append(args, "-y", out)
 }
 
 // AirPlayLiveAudioNeedsHLS reports whether an endless station with this

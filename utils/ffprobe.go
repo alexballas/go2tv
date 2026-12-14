@@ -414,10 +414,14 @@ type MediaStreams struct {
 	// FormatNames is ffprobe's format_name split on commas, e.g. "mov", "mp4".
 	FormatNames []string
 	// Duration in seconds; 0 when unknown.
-	Duration  float64
-	Video     *VideoStream
-	Audio     []AudioStream
-	Subtitles []SubtitleStream
+	Duration float64
+	// DurationEstimated: FFmpeg guessed Duration from the bitrate, as for an
+	// MP3 without a Xing/VBRI header. Players then map seek times to byte
+	// offsets with that guess and land in the wrong place.
+	DurationEstimated bool
+	Video             *VideoStream
+	Audio             []AudioStream
+	Subtitles         []SubtitleStream
 }
 
 // VideoStream describes the main video stream; cover art is never one.
@@ -591,6 +595,10 @@ func isHTTPInput(input string) bool {
 // read the input.
 const ffmpegInvalidData = "Invalid data found when processing input"
 
+// ffmpegBitrateDuration is FFmpeg's warning for a duration estimated from
+// the bitrate (AVFMT_DURATION_FROM_BITRATE).
+const ffmpegBitrateDuration = "Estimating duration from bitrate"
+
 // probeMediaStreams runs ffprobe on in. localFile marks a complete local
 // file, whose invalid data means ErrUnreadableMedia.
 func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Reader, localFile bool) (*MediaStreams, error) {
@@ -602,7 +610,8 @@ func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Read
 	defer cancel()
 	cmd := exec.CommandContext(ctx,
 		ffprobePath,
-		"-loglevel", "error",
+		// Warnings tell a bitrate-estimated duration (DurationEstimated).
+		"-loglevel", "warning",
 		"-show_streams",
 		"-show_format",
 		"-of", "json",
@@ -611,6 +620,8 @@ func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Read
 	setSysProcAttr(cmd)
 	cmd.WaitDelay = time.Second
 	cmd.Stdin = stdin
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	output, err := cmd.Output()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -622,6 +633,7 @@ func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Read
 		if err != nil {
 			return nil, err
 		}
+		streams.DurationEstimated = bytes.Contains(stderr.Bytes(), []byte(ffmpegBitrateDuration))
 		if streams.Video.mayHideTransfer() {
 			// A failed frame probe keeps the stream-level result.
 			if trc, err := probeFrameTransfer(ctx, ffprobePath, in, stdin, streams.Video.Index); err == nil {
@@ -629,7 +641,7 @@ func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Read
 			}
 		}
 		return streams, nil
-	case errors.As(err, &exitErr) && localFile && bytes.Contains(exitErr.Stderr, []byte(ffmpegInvalidData)):
+	case errors.As(err, &exitErr) && localFile && bytes.Contains(stderr.Bytes(), []byte(ffmpegInvalidData)):
 		return nil, fmt.Errorf("probeMediaStreams: %w: %w", ErrUnreadableMedia, err)
 	default:
 		return nil, fmt.Errorf("probeMediaStreams: %w", err)

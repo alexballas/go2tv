@@ -79,18 +79,20 @@ type fakeEnv struct {
 	audioOut string
 	// audioCopied: the audio file was remuxed, not transcoded.
 	audioCopied bool
-	extracted   bool
-	burned      bool
+	// outStreams answers the probe of the written audio file.
+	outStreams *utils.MediaStreams
+	extracted  bool
+	burned     bool
 }
 
 func (e *fakeEnv) install(t *testing.T) {
 	t.Helper()
 	oldFind, oldProbe, oldProbeReader, oldDV := findFFmpeg, probe, probeReader, keepsDolbyVision
-	oldHLS, oldLive, oldStill, oldAudio, oldRemux := startHLS, startLiveHLS, renderStill, transcodeAudio, remuxAudio
+	oldHLS, oldLive, oldStill, oldAudio, oldRemux, oldMP3 := startHLS, startLiveHLS, renderStill, transcodeAudio, remuxAudio, remuxMP3
 	oldExtract, oldExtractReader, oldBurn, oldHDR := extractSub, extractSubReader, burnSubtitle, hdrEncoder
 	t.Cleanup(func() {
 		findFFmpeg, probe, probeReader, keepsDolbyVision = oldFind, oldProbe, oldProbeReader, oldDV
-		startHLS, startLiveHLS, renderStill, transcodeAudio, remuxAudio = oldHLS, oldLive, oldStill, oldAudio, oldRemux
+		startHLS, startLiveHLS, renderStill, transcodeAudio, remuxAudio, remuxMP3 = oldHLS, oldLive, oldStill, oldAudio, oldRemux, oldMP3
 		extractSub, extractSubReader, burnSubtitle, hdrEncoder = oldExtract, oldExtractReader, oldBurn, oldHDR
 	})
 	hdrEncoder = func(string) bool { return e.hdrEncoder }
@@ -104,6 +106,9 @@ func (e *fakeEnv) install(t *testing.T) {
 	keepsDolbyVision = func(context.Context, string) bool { return !e.oldFFmpeg }
 	probe = func(_ context.Context, _ string, input string) (*utils.MediaStreams, error) {
 		e.probed = append(e.probed, input)
+		if e.outStreams != nil && input == e.audioOut {
+			return e.outStreams, nil
+		}
 		if e.probeErr != nil {
 			return nil, e.probeErr
 		}
@@ -156,6 +161,10 @@ func (e *fakeEnv) install(t *testing.T) {
 		return os.WriteFile(out, []byte("audio"), 0o600)
 	}
 	remuxAudio = func(_ context.Context, _ string, _ any, _ int, out string) error {
+		e.audioOut, e.audioCopied = out, true
+		return os.WriteFile(out, []byte("audio"), 0o600)
+	}
+	remuxMP3 = func(_ context.Context, _ string, _ any, _ int, out string) error {
 		e.audioOut, e.audioCopied = out, true
 		return os.WriteFile(out, []byte("audio"), 0o600)
 	}
@@ -220,6 +229,7 @@ func TestPrepare(t *testing.T) {
 		return s
 	}
 	ogg := &utils.MediaStreams{FormatNames: []string{"ogg"}, Duration: 200, Audio: []utils.AudioStream{{Codec: "vorbis", Channels: 2, Default: true}}}
+	noXing := &utils.MediaStreams{FormatNames: []string{"mp3"}, Duration: 250, DurationEstimated: true, Audio: []utils.AudioStream{{Codec: "mp3", Channels: 2, Default: true}}}
 	flac := &utils.MediaStreams{FormatNames: []string{"flac"}, Duration: 200, Audio: []utils.AudioStream{{Codec: "flac", Channels: 2, Default: true}}}
 	hdr10 := func(formats ...string) *utils.MediaStreams {
 		s := h264AAC(formats...)
@@ -505,6 +515,25 @@ func TestPrepare(t *testing.T) {
 			check: func(t *testing.T, p *Prepared, e *fakeEnv) {
 				if !e.audioCopied || p.Path != e.audioOut || p.MediaType != "audio/mp4" {
 					t.Fatalf("copied %v path %q mime %q; want remuxed %q audio/mp4", e.audioCopied, p.Path, p.MediaType, e.audioOut)
+				}
+				retries(t, p, Request{}, false, true)
+			},
+		},
+		{
+			// Receivers guess a header-less MP3's duration from its bitrate:
+			// seeks land wrong, items end early. macOS plays no MP3 in MP4.
+			name: "mp3 without seek header gets one, transcoding if refused",
+			req:  Request{Media: "/m/song.mp3", EmbeddedSubtitle: -1, SeekSeconds: 30},
+			env: fakeEnv{have: true, streams: noXing, outStreams: &utils.MediaStreams{FormatNames: []string{"mp3"}, Duration: 190.5,
+				Audio: []utils.AudioStream{{Codec: "mp3", Channels: 2, Default: true}}}},
+			wantForm: FormFile, wantPlay: airplay.MediaTypeFile, wantSubTrack: -1, wantSeekable: true, wantStart: 30 * time.Second,
+			check: func(t *testing.T, p *Prepared, e *fakeEnv) {
+				if !e.audioCopied || p.Path != e.audioOut || filepath.Base(p.Path) != "audio.mp3" || p.MediaType != "audio/mpeg" {
+					t.Fatalf("copied %v path %q mime %q; want copied audio.mp3 audio/mpeg", e.audioCopied, p.Path, p.MediaType)
+				}
+				// The guessed 250 s would override the receiver's duration.
+				if p.Duration != 190.5 {
+					t.Fatalf("duration = %v, want the copy's 190.5", p.Duration)
 				}
 				retries(t, p, Request{}, false, true)
 			},

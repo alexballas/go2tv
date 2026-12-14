@@ -203,6 +203,50 @@ func TestGetMediaStreamsWithFFprobe(t *testing.T) {
 	}
 }
 
+// A VBR MP3 without a Xing header has a bitrate-guessed duration, which
+// AirPlay receivers seek wrongly; one with the header does not.
+func TestGetMediaStreamsDurationEstimated(t *testing.T) {
+	ffmpeg := requireFFmpegTools(t)
+	tt := []struct {
+		name   string
+		xing   string
+		reader bool
+		want   bool
+	}{
+		{name: "xing header", xing: "1"},
+		{name: "no xing header", xing: "0", want: true},
+		{name: "no xing header from a reader", xing: "0", reader: true, want: true},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			media := filepath.Join(t.TempDir(), "song.mp3")
+			cmd := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=d=3",
+				"-c:a", "libmp3lame", "-q:a", "2", "-write_xing", tc.xing, media)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Skipf("ffmpeg cannot build fixture: %v: %s", err, out)
+			}
+			var got *MediaStreams
+			var err error
+			if tc.reader {
+				f, ferr := os.Open(media)
+				if ferr != nil {
+					t.Fatal(ferr)
+				}
+				defer f.Close()
+				got, err = GetMediaStreamsReaderContext(context.Background(), ffmpeg, f)
+			} else {
+				got, err = GetMediaStreamsContext(context.Background(), ffmpeg, media)
+			}
+			if err != nil {
+				t.Fatalf("probe: %v", err)
+			}
+			if got.DurationEstimated != tc.want {
+				t.Fatalf("DurationEstimated = %v, want %v", got.DurationEstimated, tc.want)
+			}
+		})
+	}
+}
+
 // Only a local file FFprobe finds invalid is unplayable media. Pipes,
 // URLs (torrent readers) and I/O failures such as permissions stay unjudged:
 // they may play.
