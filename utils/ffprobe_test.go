@@ -228,6 +228,11 @@ func TestGetMediaStreamsDurationEstimated(t *testing.T) {
 			var got *MediaStreams
 			var err error
 			if tc.reader {
+				if !ffmpegInputProtocolAvailableContext(t.Context(), ffmpeg, "fd") {
+					// FFmpeg 4.4: readers go through pipe:0, whose unknown size
+					// leaves the duration unknown, not estimated.
+					t.Skip("FFmpeg lacks the fd protocol")
+				}
 				f, ferr := os.Open(media)
 				if ferr != nil {
 					t.Fatal(ferr)
