@@ -737,19 +737,39 @@ func TestTerminalCleanupFencesReplay(t *testing.T) {
 	if stopping.PlaybackState != "STOPPING" || stopping.HasSession {
 		t.Fatalf("cleanup state = %#v", stopping)
 	}
-	if result := c.Stop(context.Background(), Mutation{}); result.Code != CodeBusy {
-		t.Fatalf("stop during cleanup = %#v", result)
-	}
-	if result := c.Play(context.Background(), PlayRequest{}); result.Code != CodeBusy {
-		t.Fatalf("replay during cleanup = %#v", result)
+	// Commands during cleanup wait for it, then run in order.
+	stopped, replayed := make(chan Result, 1), make(chan Result, 1)
+	go func() { stopped <- c.Stop(context.Background(), Mutation{}) }()
+	awaitParked(t, c, 1)
+	go func() { replayed <- c.Play(context.Background(), PlayRequest{}) }()
+	awaitParked(t, c, 2)
+	if snapshot, _ := c.Snapshot(context.Background()); snapshot.PlaybackState != "STOPPING" || snapshot.HasSession {
+		t.Fatalf("replay started during cleanup: %#v", snapshot)
 	}
 	close(factory.stopBlock)
-	awaitAutoplaySnapshot(t, c, func(snapshot Snapshot) bool {
-		return snapshot.PlaybackState == "STOPPED"
-	})
-	if result := c.Play(context.Background(), PlayRequest{}); !result.OK() {
-		t.Fatal(result)
+	if result := <-stopped; !result.OK() {
+		t.Fatalf("stop after cleanup = %#v", result)
 	}
+	if result := <-replayed; !result.OK() {
+		t.Fatalf("replay after cleanup = %#v", result)
+	}
+	if snapshot, _ := c.Snapshot(context.Background()); snapshot.PlaybackState != "PLAYING" {
+		t.Fatalf("state after replay = %q", snapshot.PlaybackState)
+	}
+}
+
+// awaitParked waits until n commands wait for the running mutation.
+func awaitParked(t *testing.T, c *Controller, n int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var got int
+		if _, err := c.callActor(context.Background(), func(s *actorState) { got = len(s.parked) }); err == nil && got >= n {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("%d commands did not park", n)
 }
 
 func TestReplacementIgnoresCanceledSessionTerminal(t *testing.T) {

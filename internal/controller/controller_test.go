@@ -1199,7 +1199,7 @@ func TestStopCancelsPendingPlay(t *testing.T) {
 		t.Fatalf("stop = %#v", result)
 	}
 	result := <-playResult
-	if result.Code != CodeBusy {
+	if result.Code != CodeCanceled {
 		t.Fatalf("play = %#v", result)
 	}
 	snapshot, _ := c.Snapshot(context.Background())
@@ -2251,6 +2251,73 @@ func TestAirPlaySubtitleBurnFollowsPolicy(t *testing.T) {
 			if request := a.serverRequest(); request.Subtitle == nil || request.BurnSubtitle != tc.burn {
 				t.Fatalf("server request = %+v", request)
 			}
+		})
+	}
+}
+
+// Commands sent while a load runs wait for it instead of failing busy; a
+// newer start replaces the load.
+func TestCommandsDuringLoadWait(t *testing.T) {
+	tt := []struct {
+		name      string
+		command   func(c *Controller) Result
+		wantFirst ErrorCode
+		check     func(t *testing.T, snapshot Snapshot)
+	}{
+		{
+			name:    "pause applies to the loaded item",
+			command: func(c *Controller) Result { return c.Pause(context.Background(), Mutation{}) },
+			check: func(t *testing.T, snapshot Snapshot) {
+				if snapshot.PlaybackState != "PAUSED" || snapshot.SelectedMedia != "a.mp3" {
+					t.Fatalf("after pause = %s %s", snapshot.PlaybackState, snapshot.SelectedMedia)
+				}
+			},
+		},
+		{
+			name: "newer start replaces the load",
+			command: func(c *Controller) Result {
+				return c.QueueAndPlay(context.Background(), Mutation{}, testMedia("b.mp3", mediamodel.MediaKindAudio))
+			},
+			wantFirst: CodeCanceled,
+			check: func(t *testing.T, snapshot Snapshot) {
+				if snapshot.PlaybackState != "PLAYING" || snapshot.SelectedMedia != "b.mp3" || snapshot.LastError != "" {
+					t.Fatalf("after replacement = %s %s %q", snapshot.PlaybackState, snapshot.SelectedMedia, snapshot.LastError)
+				}
+			},
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			c, log, factory := newTestController(playback.Device{ID: "one", Protocol: "DLNA"})
+			defer c.Close()
+			block := make(chan struct{})
+			factory.loadBlock = block
+			awaitDevices(t, c, 1)
+			c.SelectDevice(context.Background(), Mutation{}, "one")
+			c.SelectMedia(context.Background(), Mutation{}, testMedia("a.mp3", mediamodel.MediaKindAudio))
+			first := make(chan Result, 1)
+			go func() { first <- c.Play(context.Background(), PlayRequest{}) }()
+			deadline := time.Now().Add(time.Second)
+			for !slices.Contains(log.snapshot(), "load:one") && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			second := make(chan Result, 1)
+			go func() { second <- tc.command(c) }()
+			if tc.wantFirst == "" {
+				awaitParked(t, c, 1)
+				close(block) // the load finishes
+			}
+			if got := <-first; got.Code != tc.wantFirst {
+				t.Fatalf("first play = %#v", got)
+			}
+			if tc.wantFirst != "" {
+				close(block) // the replacing load finishes
+			}
+			if got := <-second; !got.OK() {
+				t.Fatalf("command during load = %#v", got)
+			}
+			snapshot, _ := c.Snapshot(context.Background())
+			tc.check(t, snapshot)
 		})
 	}
 }

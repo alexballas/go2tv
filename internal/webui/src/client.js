@@ -10,7 +10,7 @@ const codeMessages = {
   unplayable: "The device could not play this media.",
 };
 const pairingActiveStates = ["waiting_accept", "enter_pin", "verifying"];
-// Commands that may start AirPlay playback and wait on the receiver.
+// Commands that may start playback (and wait on an AirPlay receiver).
 const airplayStartTypes = new Set([
   "player.play",
   "library.play",
@@ -1315,6 +1315,11 @@ export function startClient(env) {
           showToast("This device does not support volume control.", "error");
           renderPending(request);
           renderPlayback();
+          break;
+        }
+        if (p.code === "canceled" && airplayStartTypes.has(request?.type)) {
+          // A stop or a newer start replaced this one: nothing failed.
+          renderPending(request);
           break;
         }
         if (request?.type === "airplay.pair_start" && !pairingActive()) {

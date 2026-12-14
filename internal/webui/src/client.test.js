@@ -624,6 +624,46 @@ test("merges partial playback/policy, clears pending, reports errors and shutdow
   assert.equal(ids.status.textContent, "Server stopped");
 });
 
+test("a start replaced by a stop or newer start shows no error", async () => {
+  const { ids, env } = fixture();
+  const client = startClient(env);
+  await settle();
+  const ws = FakeSocket.instances[0];
+  ws.emit("open");
+  const tt = [
+    {
+      name: "replaced start",
+      type: "player.play",
+      code: "canceled",
+      toast: false,
+    },
+    {
+      name: "canceled seek",
+      type: "player.seek",
+      code: "canceled",
+      toast: true,
+    },
+    {
+      name: "failed start",
+      type: "player.play",
+      code: "unplayable",
+      toast: true,
+    },
+  ];
+  for (const tc of tt) {
+    ids.toast.children.length = 0;
+    const id = client.send(tc.type, {});
+    ws.message({
+      protocol_version: 1,
+      type: "error",
+      id,
+      payload: { code: tc.code, message: "operation " + tc.code },
+    });
+    assert.equal(client.pending.size, 0, tc.name);
+    assert.equal(ids.toast.children.length > 0, tc.toast, tc.name);
+  }
+});
+
 test("reconnects after a server restart when assets are unchanged", async () => {
   const { ids, env, timers } = fixture();
   const bootstrapFetch = env.fetch;

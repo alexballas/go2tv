@@ -108,6 +108,8 @@ const (
 type playOperation struct {
 	generation uint64
 	cancel     context.CancelCauseFunc
+	// superseded: a newer start cancelled this load; it ends quietly.
+	superseded atomic.Bool
 	done       chan struct{}
 	state      atomic.Uint32
 	finishOnce sync.Once
@@ -176,6 +178,13 @@ type actorState struct {
 	terminal       playback.TerminalReason
 	deferred       *playback.MonitorEvent
 	cleanup        bool
+	// parked holds commands that came while a load, seek, control or stop
+	// ran (mutation): they run in order once it ends, instead of failing busy.
+	// parkCurrent asks run to park the message being handled; replaying marks
+	// a parked command's run (its revision was checked when it came).
+	parked      []message
+	parkCurrent bool
+	replaying   bool
 	// gaplessUnsupported remembers renderers that reported they cannot stage a
 	// next URI, so later tracks fall back to ordinary autoplay instead of
 	// re-attempting gapless queueing on every session.
@@ -264,12 +273,83 @@ func (c *Controller) run() {
 		case msg := <-c.queue:
 			if msg.call == nil || msg.call.state.CompareAndSwap(actorCallPending, actorCallRunning) {
 				msg.fn(s)
+				if s.takePark(msg) {
+					s.runParked()
+					continue
+				}
 			}
 			if msg.done != nil {
 				close(msg.done)
 			}
+			s.runParked()
 		}
 	}
+}
+
+// maxParked bounds the commands waiting for a mutation; more fail busy.
+const maxParked = 16
+
+// park defers the command being handled until the running mutation ends. It
+// reports false when too many wait already; the caller then fails busy.
+func (s *actorState) park() bool {
+	if len(s.parked) >= maxParked {
+		return false
+	}
+	s.parkCurrent = true
+	return true
+}
+
+// takePark parks msg when its handler asked to. Its caller may cancel it
+// meanwhile, as before it first ran.
+func (s *actorState) takePark(msg message) bool {
+	if !s.parkCurrent {
+		return false
+	}
+	s.parkCurrent = false
+	if msg.call != nil {
+		msg.call.state.Store(actorCallPending)
+	}
+	s.parked = append(s.parked, msg)
+	return true
+}
+
+// runParked replays parked commands in order while no mutation runs. A
+// command that starts one holds the rest back until it ends.
+func (s *actorState) runParked() {
+	for !s.mutation && !s.cleanup && len(s.parked) > 0 {
+		msg := s.parked[0]
+		s.parked = s.parked[1:]
+		if msg.call != nil && !msg.call.state.CompareAndSwap(actorCallPending, actorCallRunning) {
+			continue // its caller gave up
+		}
+		s.replaying = true
+		msg.fn(s)
+		s.replaying = false
+		if s.parkCurrent {
+			// Still busy: keep its place at the front.
+			s.parkCurrent = false
+			if msg.call != nil {
+				msg.call.state.Store(actorCallPending)
+			}
+			s.parked = append([]message{msg}, s.parked...)
+			return
+		}
+		if msg.done != nil {
+			close(msg.done)
+		}
+	}
+}
+
+// busy parks the command being handled while a mutation runs; it reports
+// whether the command must stop here (parked, or failed when too many wait).
+func (s *actorState) busy(requestID string, response chan<- Result) bool {
+	if !s.mutation && !s.cleanup {
+		return false
+	}
+	if !s.park() {
+		response <- fail(requestID, s.revision, ErrBusy)
+	}
+	return true
 }
 
 func (c *Controller) forwardCallbacks() {
@@ -482,7 +562,8 @@ func (s *actorState) setDevices(devices []playback.Device) {
 func (s *actorState) commit() { s.revision++ }
 
 func (s *actorState) check(m Mutation) Result {
-	if m.ExpectedRevision != nil && *m.ExpectedRevision != s.revision {
+	// A parked command was checked when it came; the wait moved the revision.
+	if !s.replaying && m.ExpectedRevision != nil && *m.ExpectedRevision != s.revision {
 		return fail(m.RequestID, s.revision, ErrConflict)
 	}
 	return Result{RequestID: m.RequestID, Revision: s.revision}
@@ -1219,6 +1300,18 @@ func (c *Controller) play(ctx context.Context, request PlayRequest) Result {
 	}
 	request.ctx = ctx
 	return c.callResult(ctx, request.RequestID, func(s *actorState, response chan<- Result) {
+		if result := s.check(request.Mutation); !result.OK() {
+			response <- result
+			return
+		}
+		if s.busy(request.RequestID, response) {
+			// A newer start replaces a load still in progress.
+			if s.parkCurrent && s.pending != nil && !s.cleanup {
+				s.pending.superseded.Store(true)
+				s.pending.cancel(playback.TerminalReplacement)
+			}
+			return
+		}
 		s.beginPlay(request, response)
 	})
 }
@@ -2105,6 +2198,14 @@ func (c *Controller) completePlay(completion playCompletion) {
 			}
 			s.pending = nil
 			s.mutation = false
+			if completion.operation.superseded.Load() {
+				// The newer start, parked meanwhile, runs next.
+				s.active, s.state = nil, PlaybackStateStopped
+				completion.operation.finish()
+				actorResponded = true
+				completion.response <- fail(completion.request.RequestID, s.revision, context.Canceled)
+				return
+			}
 			if retry := completion.retry; retry != nil {
 				s.active = nil
 				if c.cfg.Logger != nil {
@@ -2188,7 +2289,8 @@ func (c *Controller) completePlay(completion playCompletion) {
 		return
 	}
 	if stale {
-		completion.response <- fail(completion.request.RequestID, revision, ErrBusy)
+		// A stop or newer start replaced this load.
+		completion.response <- fail(completion.request.RequestID, revision, context.Canceled)
 	}
 }
 
@@ -2226,7 +2328,10 @@ func (c *Controller) Stop(ctx context.Context, mutation Mutation) Result {
 			return
 		}
 		if s.cleanup {
-			response <- fail(mutation.RequestID, s.revision, ErrBusy)
+			// A stop is running: this one follows it.
+			if !s.park() {
+				response <- fail(mutation.RequestID, s.revision, ErrBusy)
+			}
 			return
 		}
 		s.generation++
@@ -2307,8 +2412,7 @@ func (c *Controller) Seek(ctx context.Context, request SeekRequest) Result {
 			response <- result
 			return
 		}
-		if s.mutation {
-			response <- fail(request.RequestID, s.revision, ErrBusy)
+		if s.busy(request.RequestID, response) {
 			return
 		}
 		if s.active == nil {
@@ -2445,8 +2549,7 @@ func (c *Controller) transportControl(ctx context.Context, mutation Mutation, st
 			response <- result
 			return
 		}
-		if s.mutation {
-			response <- fail(mutation.RequestID, s.revision, ErrBusy)
+		if s.busy(mutation.RequestID, response) {
 			return
 		}
 		if s.active == nil {
@@ -2529,8 +2632,7 @@ func (c *Controller) deviceControl(ctx context.Context, mutation Mutation, call 
 			response <- result
 			return
 		}
-		if s.mutation {
-			response <- fail(mutation.RequestID, s.revision, ErrBusy)
+		if s.busy(mutation.RequestID, response) {
 			return
 		}
 		var transport Transport
