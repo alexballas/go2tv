@@ -1060,7 +1060,7 @@ func (f *Factory) openAirPlay(ctx context.Context, device playback.Device) (*Air
 	info, mode := airplayReceiver(device)
 	cfg := airplaycast.Config{
 		Addr: device.Endpoint, PairingID: device.PairingID, Name: device.Name,
-		DeviceID: info.DeviceID, Model: info.Model,
+		DeviceID: info.DeviceID, Model: info.Model, Features: info.Features,
 		Mode: mode, Store: f.AirPlayStore,
 		Dial: f.airplayDial, Probe: f.airplayProbe,
 		// Speakers stream the served media's audio, decoded here.

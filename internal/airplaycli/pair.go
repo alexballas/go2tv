@@ -119,7 +119,7 @@ func (d deps) pinLess(ctx context.Context, addr string, info airplay.ReceiverInf
 		newClient = airplaycast.New
 	}
 	c := newClient(airplaycast.Config{
-		Addr: addr, Name: name, PairingID: info.PairingID, DeviceID: info.DeviceID, Model: info.Model,
+		Addr: addr, Name: name, PairingID: info.PairingID, DeviceID: info.DeviceID, Model: info.Model, Features: info.Features,
 		Mode: airplay.PairingTransient, AudioOnly: devices.AirPlayAudioOnly(info),
 		OnAcceptPrompt: func() { fmt.Fprintln(w, "Accept the AirPlay request on "+name) },
 	})

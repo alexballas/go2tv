@@ -91,6 +91,10 @@ type Config struct {
 	// their deviceid (shairport-sync); Model tells a non-Apple speaker's
 	// refused NTP SETUP from a declined accept prompt.
 	DeviceID, Model string
+	// Features is what the receiver announced, when known: a speaker that
+	// prefers PTP (airplay.ReceiverInfo.PrefersPTP) is timed with it from
+	// the start.
+	Features airplay.Features
 	// Name is the receiver's display name, for logs.
 	Name string
 	// SenderName is how receivers show go2tv; default airplay.DefaultPairingName.

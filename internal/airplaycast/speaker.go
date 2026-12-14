@@ -68,28 +68,57 @@ func (c *Client) speakerKey() string {
 	return "addr:" + c.addr
 }
 
+// ptpSilent holds speakers (by speakerKey) that announced PTP yet never
+// answered it: their later sessions try NTP first again.
+var ptpSilent sync.Map
+
 // notePTP records how a PTP session's item started: played, the speaker
 // needs PTP; silent, it may not (NTP timing lost on the way).
 func (c *Client) notePTP(err error) {
 	switch {
 	case err == nil:
 		ptpSpeakers.Store(c.speakerKey(), true)
+		ptpSilent.Delete(c.speakerKey())
 	case errors.Is(err, airplay.ErrNoPTPReply):
 		ptpSpeakers.Delete(c.speakerKey())
+		ptpSilent.Store(c.speakerKey(), true)
 	}
 }
 
+// announcesPTP reports a speaker to time with PTP from the start.
+func (c *Client) announcesPTP() bool {
+	if _, silent := ptpSilent.Load(c.speakerKey()); silent {
+		return false
+	}
+	return airplay.ReceiverInfo{Model: c.cfg.Model, Features: c.cfg.Features}.PrefersPTP()
+}
+
 // dialSpeaker opens an audio session timed with NTP, or with PTP when the
-// speaker needs it: it refuses NTP now, or played over PTP before. airplay
-// never reports an Apple speaker as needing PTP, so those stay on NTP.
+// speaker needs it: it announces PTP, refuses NTP now, or played over PTP
+// before. airplay never reports an Apple speaker as needing PTP, so those
+// stay on NTP.
 func (c *Client) dialSpeaker(ctx context.Context, auth airplay.Auth) (Session, error) {
 	dial := c.cfg.DialAudio
 	if dial == nil {
 		dial = dialAirPlayAudio
 	}
 	opts := c.options()
-	_, opts.PTP = ptpSpeakers.Load(c.speakerKey())
+	_, known := ptpSpeakers.Load(c.speakerKey())
+	announced := !known && c.announcesPTP()
+	opts.PTP = known || announced
 	audio, err := dial(ctx, c.addr, auth, opts)
+	var portsErr error
+	if err != nil && announced && errors.Is(err, airplay.ErrPTPPorts) && ctx.Err() == nil {
+		// PTP cannot be served here (ports taken, or no capability): NTP
+		// as before, which may still work.
+		c.log.Info("airplay: speaker announces PTP but its ports are unavailable, trying NTP", "addr", c.addr, "error", err)
+		portsErr, opts.PTP = err, false
+		audio, err = dial(ctx, c.addr, auth, opts)
+		if err != nil && errors.Is(err, airplay.ErrNeedsPTP) {
+			// It needs PTP after all: the ports are the problem to report.
+			return nil, portsErr
+		}
+	}
 	var ntpSilent error
 	if err != nil && !opts.PTP && errors.Is(err, airplay.ErrNeedsPTP) && ctx.Err() == nil {
 		c.log.Info("airplay: speaker needs PTP timing, using PTP", "addr", c.addr, "error", err)

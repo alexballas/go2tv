@@ -232,6 +232,13 @@ func audioOnlyModel(model string) bool {
 // appleModels prefix the model names Apple receivers announce.
 var appleModels = []string{"AppleTV", "AudioAccessory", "HomeAccessory", "AirPort", "Mac", "iMac", "iPad", "iPhone"}
 
+// PrefersPTP reports a speaker to time with PTP from the start: a non-Apple
+// receiver that announces PTP (shairport-sync, Sonos) refuses NTP or never
+// asks for it. Apple receivers keep NTP, which needs no PTP ports.
+func (r ReceiverInfo) PrefersPTP() bool {
+	return r.Features.Has(FeaturePTP) && r.Model != "" && !appleModel(r.Model)
+}
+
 // appleModel reports an Apple receiver. Only Apple receivers hold a session
 // SETUP behind an accept prompt; others refuse one they cannot serve.
 func appleModel(model string) bool {

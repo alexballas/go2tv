@@ -251,7 +251,7 @@ func (r *runner) connect(ctx context.Context, addr string) error {
 	info, ok := r.d.receiverInfo(ctx, addr)
 	if ok {
 		cfg.PairingID, cfg.Mode = info.PairingID, info.PairingMode()
-		cfg.DeviceID, cfg.Model = info.DeviceID, info.Model
+		cfg.DeviceID, cfg.Model, cfg.Features = info.DeviceID, info.Model, info.Features
 	}
 	// Speakers stream audio go2tv decodes with FFmpeg.
 	cfg.AudioOnly, cfg.FFmpegPath = devices.AirPlayAudioOnly(info), r.cfg.FFmpegPath

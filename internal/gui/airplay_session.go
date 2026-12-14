@@ -252,6 +252,7 @@ func newAirPlayClient(screen *FyneScreen, device devType, onAcceptPrompt func())
 		PairingID:      device.id,
 		DeviceID:       info.DeviceID,
 		Model:          info.Model,
+		Features:       info.Features,
 		Name:           device.name,
 		Mode:           mode,
 		Store:          airplayCredentialStore(screen),

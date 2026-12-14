@@ -226,9 +226,16 @@ func TestSpeakerFailedLoadStopsAudio(t *testing.T) {
 func TestSpeakerFallsBackToPTP(t *testing.T) {
 	needsPTP := fmt.Errorf("DialAudio: %w: setupRequest: 400", airplay.ErrNeedsPTP)
 	silentNTP := fmt.Errorf("DialAudio: awaitNTP: %w: %w", airplay.ErrNeedsPTP, airplay.ErrNoNTPRequest)
+	ptpFeatures := func() airplay.Features {
+		var f airplay.Features
+		f[airplay.FeaturePTP/64] |= 1 << (airplay.FeaturePTP % 64)
+		return f
+	}()
 	tt := []struct {
 		name       string
 		remembered bool
+		// model with ptpFeatures announced; "" announces nothing.
+		model      string
 		ntpDialErr error
 		ptpDialErr error
 		ptpWaitErr error
@@ -257,6 +264,17 @@ func TestSpeakerFallsBackToPTP(t *testing.T) {
 		{name: "known PTP speaker", remembered: true, wantDials: []bool{true}, wantLater: true},
 		{name: "known PTP speaker goes silent", remembered: true, ptpWaitErr: airplay.ErrNoPTPReply,
 			wantErr: airplay.ErrNoPTPReply, wantDials: []bool{true}},
+		// Announced PTP spares the NTP attempt.
+		{name: "announces PTP", model: "ShairportSync", ntpDialErr: needsPTP, wantDials: []bool{true}, wantLater: true},
+		{name: "announces PTP, ports taken, plays on NTP", model: "ShairportSync",
+			ptpDialErr: fmt.Errorf("usePTP: %w", airplay.ErrPTPPorts), wantDials: []bool{true, false}, wantLater: true},
+		{name: "announces PTP, ports taken, refuses NTP", model: "ShairportSync", ntpDialErr: needsPTP,
+			ptpDialErr: fmt.Errorf("usePTP: %w", airplay.ErrPTPPorts), wantErr: airplay.ErrPTPPorts, wantDials: []bool{true, false}, wantLater: true},
+		// Announced yet silent on PTP: next time NTP first, as before.
+		{name: "announces PTP, silent on it", model: "ShairportSync", ptpWaitErr: fmt.Errorf("WaitStarted: %w", airplay.ErrNoPTPReply),
+			wantErr: airplay.ErrNoPTPReply, wantDials: []bool{true}},
+		// Apple receivers keep NTP even when they announce PTP.
+		{name: "Apple speaker announces PTP", model: "AudioAccessory5,1", wantDials: []bool{false}},
 		// Apple receivers refuse SETUP when the user declines: no PTP.
 		{name: "declined accept prompt", ntpDialErr: airplay.ErrNotAccepted, wantErr: airplay.ErrNotAccepted,
 			wantDials: []bool{false}},
@@ -267,7 +285,7 @@ func TestSpeakerFallsBackToPTP(t *testing.T) {
 			var sessions []*fakeAudio
 			cfg := Config{
 				Addr: "http://" + testAddr, PairingID: fmt.Sprintf("PTP-%d", i), Mode: airplay.PairingTransient,
-				Probe: noProbe(t), AudioOnly: true,
+				Probe: noProbe(t), AudioOnly: true, Model: tc.model,
 				DialAudio: func(_ context.Context, _ string, _ airplay.Auth, opts airplay.Options) (AudioSession, error) {
 					dials = append(dials, opts.PTP)
 					dialErr, waitErr := tc.ntpDialErr, error(nil)
@@ -282,10 +300,14 @@ func TestSpeakerFallsBackToPTP(t *testing.T) {
 					return s, nil
 				},
 			}
+			if tc.model != "" {
+				cfg.Features = ptpFeatures
+			}
 			c := New(cfg)
 			t.Cleanup(func() {
 				_ = c.ForceClose()
 				ptpSpeakers.Delete(c.speakerKey())
+				ptpSilent.Delete(c.speakerKey())
 			})
 			if tc.remembered {
 				ptpSpeakers.Store(c.speakerKey(), true)
