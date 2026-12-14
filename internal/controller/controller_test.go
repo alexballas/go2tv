@@ -1691,6 +1691,40 @@ func TestAirPlaySeekBeforeReceiverDuration(t *testing.T) {
 	}
 }
 
+// An AirPlay speaker reports an item ended while its last seconds still
+// play, polls before the end: the finished item shows its whole length.
+// Other receivers report the end when it plays and keep their last poll.
+func TestAirPlayFinishedShowsWholeLength(t *testing.T) {
+	tt := []struct {
+		name         string
+		speaker      bool
+		wantPosition int
+	}{
+		{name: "speaker", speaker: true, wantPosition: 60},
+		{name: "video receiver", wantPosition: 56},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAirPlayTest(t, func(_ *airplayFactory, server *fakeServer, cfg *Config) {
+				server.form = playback.MediaRoute{MediaType: "audio/mpeg", Duration: 60, Seekable: true}
+				cfg.Discovery = newFakeDiscovery(playback.Device{ID: "ap", Name: "Pi Speaker", Protocol: "AirPlay", AudioOnly: tc.speaker})
+			})
+			a.c.SelectMedia(context.Background(), Mutation{}, testMedia("song.mp3", mediamodel.MediaKindAudio))
+			if result := a.c.Play(context.Background(), PlayRequest{}); !result.OK() {
+				t.Fatal(result)
+			}
+			playing, _ := a.c.Snapshot(context.Background())
+			a.c.HandleMonitorEvent(context.Background(), playback.MonitorEvent{Generation: playing.Generation, Position: 56, Duration: 60})
+			awaitSnapshotState(t, a.c, func(s Snapshot) bool { return s.Position == 56 })
+			a.c.HandleMonitorEvent(context.Background(), playback.MonitorEvent{Generation: playing.Generation, Terminal: playback.TerminalFinished})
+			stopped := awaitSnapshotState(t, a.c, func(s Snapshot) bool { return !s.HasSession && s.PlaybackState == PlaybackStateStopped })
+			if stopped.Position != tc.wantPosition || stopped.Duration != 60 {
+				t.Fatalf("finished at %d/%d, want %d/60", stopped.Position, stopped.Duration, tc.wantPosition)
+			}
+		})
+	}
+}
+
 func TestAirPlaySeekNativeOrRestart(t *testing.T) {
 	tt := []struct {
 		name        string

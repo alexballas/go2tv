@@ -1606,6 +1606,11 @@ func (c *Controller) applyRouteForm(ctx context.Context, route playback.MediaRou
 	}
 }
 
+// isAirPlaySpeaker reports an audio-only AirPlay target, streamed by go2tv.
+func isAirPlaySpeaker(d playback.Device) bool {
+	return d.Protocol == protocolAirPlay && d.AudioOnly
+}
+
 // startDuration is the duration a just-started session shows before its
 // receiver reports one. AirPlay receivers report it only once the stream
 // plays, seconds later; the load already knows it, and seeks need it.
@@ -2740,6 +2745,11 @@ func (s *actorState) monitor(event playback.MonitorEvent) {
 			}
 		}
 		s.terminal, s.state, changed = event.Terminal, PlaybackStateStopped, true
+		if event.Terminal == playback.TerminalFinished && s.duration > 0 && isAirPlaySpeaker(s.active.target) {
+			// A speaker reports the end while its last seconds still play,
+			// past the last poll: it plays to the end.
+			s.position = s.duration
+		}
 		if event.Terminal == playback.TerminalError {
 			s.lastError = playbackFailure(event.Err)
 		}
