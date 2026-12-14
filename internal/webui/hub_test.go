@@ -121,3 +121,22 @@ func TestHubStopNotBlockedByPendingAirPlayStart(t *testing.T) {
 		t.Fatalf("play reply = %+v", reply)
 	}
 }
+
+// A request refused before the controller (an invalid payload) still
+// carries the current revision: the browser adopts it, and a zero makes its
+// next command conflict.
+func TestHubRefusedRequestKeepsRevision(t *testing.T) {
+	command := func(_ context.Context, message envelope) (controller.Result, map[string]any) {
+		return controller.Result{RequestID: message.ID, Code: controller.CodeInvalid, Message: "invalid request"}, nil
+	}
+	h := newHubWithConfig(fixedSnapshot{Revision: 7}, command, defaultHubConfig())
+	t.Cleanup(h.close)
+	conn := dialHub(t, h)
+	if err := conn.WriteJSON(map[string]any{"protocol_version": ProtocolVersion, "type": "player.seek", "id": "bad", "payload": map[string]any{"seconds": -5}}); err != nil {
+		t.Fatal(err)
+	}
+	reply := readReply(t, conn)
+	if reply.Type != "error" || reply.Payload["code"] != string(controller.CodeInvalid) || reply.Payload["revision"] != float64(7) {
+		t.Fatalf("reply = %+v, want invalid at revision 7", reply)
+	}
+}

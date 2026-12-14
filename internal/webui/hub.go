@@ -387,6 +387,14 @@ func (c *client) run(message envelope, wait time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	result, extra := c.hub.command(ctx, message)
+	if !result.OK() && result.Revision == 0 {
+		// Requests refused before reaching the controller (invalid payloads)
+		// carry no revision; the browser adopts it and its next command
+		// would conflict.
+		if snapshot, err := c.hub.controller.Snapshot(context.Background()); err == nil {
+			result.Revision = snapshot.Revision
+		}
+	}
 	c.enqueueResult(result, extra)
 }
 
