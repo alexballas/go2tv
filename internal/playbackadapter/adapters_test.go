@@ -628,6 +628,7 @@ type apSession struct {
 	waitErr   error
 	waitBlock bool
 	volErr    error
+	volStall  bool          // SetVolume waits for ctx, as a request in a dropout
 	infoGate  chan struct{} // PlaybackInfo blocks until closed, when set
 	played    chan struct{}
 	plays     []airplay.PlayOptions
@@ -686,7 +687,14 @@ func (s *apSession) Resume(context.Context) error {
 
 func (s *apSession) Seek(context.Context, time.Duration) error { return nil }
 
-func (s *apSession) SetVolume(context.Context, float64) error {
+func (s *apSession) SetVolume(ctx context.Context, _ float64) error {
+	s.mu.Lock()
+	stall := s.volStall
+	s.mu.Unlock()
+	if stall {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.volErr
@@ -968,6 +976,30 @@ func TestAirPlayCancelledLoadInterruptsAndReleasesCall(t *testing.T) {
 	case <-next:
 	case <-time.After(2 * time.Second):
 		t.Fatal("call after cancelled load stayed blocked")
+	}
+}
+
+// A control the receiver leaves unanswered until the operation deadline, as
+// in a network dropout, fails alone: the cast goes on.
+func TestAirPlayUnansweredControlKeepsSession(t *testing.T) {
+	sess := newAPSession()
+	ap := openTestAirPlay(t, sess)
+	if err := ap.Load(t.Context(), playback.LoadRequest{MediaURL: "http://h/song.mp3", MediaType: "audio/mpeg"}); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	sess.mu.Lock()
+	sess.volStall = true
+	sess.mu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	if err := ap.SetVolume(ctx, 40); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unanswered volume = %v", err)
+	}
+	if sess.closed() {
+		t.Fatal("unanswered volume closed the receiver session")
+	}
+	if err := ap.Pause(t.Context()); err != nil {
+		t.Fatalf("pause after unanswered volume: %v", err)
 	}
 }
 

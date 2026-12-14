@@ -830,12 +830,29 @@ func newAirPlay(client *airplaycast.Client) *AirPlay {
 }
 
 // call runs fn serialised; cancelling ctx mid call force-closes the client,
-// which ends the receiver session.
+// which ends the receiver session. fn gets a deadline a little earlier than
+// ctx's: a request the receiver left unanswered, as in a network dropout,
+// then fails on its own and keeps the session.
 func (a *AirPlay) call(ctx context.Context, fn func(context.Context) error) error {
 	if ctx == nil {
 		return errors.New("AirPlay context required")
 	}
-	return interruptibleCall(ctx, &a.mu, a.client.ForceClose, func() error { return fn(ctx) })
+	inner, cancel := earlierDeadline(ctx)
+	defer cancel()
+	return interruptibleCall(ctx, &a.mu, a.client.ForceClose, func() error { return fn(inner) })
+}
+
+// airplayCallMargin is how much earlier than its operation an AirPlay call
+// times out (at most a quarter of the time left).
+const airplayCallMargin = time.Second
+
+func earlierDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
+	dl, ok := ctx.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	margin := min(airplayCallMargin, time.Until(dl)/4)
+	return context.WithDeadline(ctx, dl.Add(-margin))
 }
 
 func (a *AirPlay) connect(ctx context.Context) error {
