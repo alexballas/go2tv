@@ -780,6 +780,8 @@ type streamer struct {
 	base int64
 	// dry: the speaker ran dry before this restart (audioDryPrime).
 	dry bool
+	// cmd came for an appended item while its source started (tail).
+	cmd *audioCmd
 }
 
 func (a *AudioSession) stream(it *audioItem, base int64) {
@@ -818,11 +820,9 @@ func (sr *streamer) run() runEnd {
 			if !errors.Is(sr.it.err, io.EOF) || r.sent == 0 && !r.appended {
 				return sr.drain(r)
 			}
-			next, end, stop := sr.tail(r)
-			if stop {
+			if end, stop := sr.tail(r); stop {
 				return end
 			}
-			sr.appendItem(r, next)
 			continue
 		}
 		now := time.Now()
@@ -912,6 +912,10 @@ func (r *audioRun) keep(pcm []byte) {
 // next returns the next packet: replayed, else read. more is false once the
 // source ended.
 func (sr *streamer) next() (pcm []byte, more bool, cmd *audioCmd) {
+	if c := sr.cmd; c != nil {
+		sr.cmd = nil
+		return nil, true, c
+	}
 	if len(sr.replay) > 0 {
 		pcm, sr.replay = sr.replay[0], sr.replay[1:]
 		return pcm, true, nil
@@ -1033,16 +1037,17 @@ func (sr *streamer) paused() bool {
 // the item ended at once, while the speaker still plays its last seconds,
 // so the next item can be appended (AudioOptions.Append) right after its
 // last sample. Until then it holds silence back, adding it only to keep
-// tailMargin on the speaker. An item appended in time plays gaplessly; one
-// later follows the silence. Without one, it flushes tailGrace after the
-// last sample played, the speaker still holding silence: a speaker left to
-// run dry ignores FLUSH (shairport-sync does), plays the next item early,
-// then drops out to resync.
-// next is the appended item; stop reports the tail ended with end.
-func (sr *streamer) tail(r *audioRun) (next *audioItem, end runEnd, stop bool) {
+// tailMargin on the speaker; it does so too while an appended item's source
+// starts. An item appended in time plays gaplessly; one later follows the
+// silence. Without one, it flushes tailGrace after the last sample played,
+// the speaker still holding silence: a speaker left to run dry ignores FLUSH
+// (shairport-sync does), plays the next item early, then drops out to
+// resync. On an append, run r carries on with the new item, sr.it; stop
+// reports the tail ended with end instead.
+func (sr *streamer) tail(r *audioRun) (end runEnd, stop bool) {
 	a, it := sr.a, sr.it
 	it.start(nil)
-	lastPlays := r.began.Add(framesDuration(r.sent*audioSPF + a.delay))
+	lastPlays := r.plays(a.delay)
 	pos := sr.base + r.sent*audioSPF
 	a.mu.Lock()
 	a.tailUntil = lastPlays
@@ -1060,36 +1065,54 @@ func (sr *streamer) tail(r *audioRun) (next *audioItem, end runEnd, stop bool) {
 	margin := min(a.tailMargin, framesDuration(a.delay))
 	giveUp := lastPlays.Add(a.tailGrace)
 	silence := make([]byte, audioPacketBytes)
+	// frames is the appended item's source while it starts.
+	var frames <-chan []byte
 	for {
 		// The next packet plays delay after it was due to be sent.
 		plays := r.plays(a.delay)
 		wake := plays.Add(-margin)
-		if wake.After(giveUp) {
+		if frames == nil && wake.After(giveUp) {
 			wake = giveUp
 		}
 		timer := time.NewTimer(time.Until(wake))
 		select {
 		case next := <-it.handoff:
 			timer.Stop()
-			return next, 0, false
+			it.tailing.Store(false)
+			sr.switchItem(next)
+			it, frames = next, next.frames
+			continue
+		case pcm, more := <-frames:
+			timer.Stop()
+			sr.carryOn(r)
+			if more {
+				sr.replay = [][]byte{pcm}
+			}
+			return 0, false
 		case cmd := <-it.cmds:
 			timer.Stop()
+			if frames != nil {
+				// For the appended item: its run handles it.
+				sr.carryOn(r)
+				sr.cmd = &cmd
+				return 0, false
+			}
 			if cmd.op == audioStop {
 				a.flush()
 				close(cmd.done)
-				return nil, runDone, true
+				return runDone, true
 			}
 			// Pause and Resume change nothing on an ended item.
 			close(cmd.done)
 			continue
 		case <-a.s.done:
 			timer.Stop()
-			return nil, runDone, true
+			return runDone, true
 		case <-timer.C:
 		}
-		if !time.Now().Before(giveUp) {
+		if frames == nil && !time.Now().Before(giveUp) {
 			a.flush()
-			return nil, runDone, true
+			return runDone, true
 		}
 		rtp := a.rtp
 		a.sendAudio(silence, false, plays)
@@ -1100,14 +1123,17 @@ func (sr *streamer) tail(r *audioRun) (next *audioItem, end runEnd, stop bool) {
 	}
 }
 
-// appendItem carries run r on with next after the tail of the item before:
-// its first packet is due where the tail stopped, so it plays right after
-// what the speaker holds.
-func (sr *streamer) appendItem(r *audioRun, next *audioItem) {
+// switchItem makes next, appended to the ended item, the streamer's item.
+func (sr *streamer) switchItem(next *audioItem) {
 	old := sr.it
 	close(old.done)
 	_ = old.src.Close()
 	sr.it, sr.base, sr.replay = next, next.base, nil
+}
+
+// carryOn restarts the count of run r where the tail stopped: the next
+// packet is due there, so it plays right after what the speaker holds.
+func (sr *streamer) carryOn(r *audioRun) {
 	r.began = r.began.Add(framesDuration(r.sent * audioSPF))
 	r.sent, r.recent, r.first = 0, nil, 0
 	r.appended, r.catchingUp = true, true

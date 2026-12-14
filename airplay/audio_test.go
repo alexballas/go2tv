@@ -519,6 +519,56 @@ func TestAudioAppendPlaysGaplessly(t *testing.T) {
 	}
 }
 
+// An appended item whose source is slow to start (FFmpeg probing) keeps
+// the speaker fed with silence until its first audio: it follows on the
+// same stream. Starving the speaker meanwhile would trip the underrun
+// restart, whose first packets a dry speaker plays early before resyncing.
+func TestAudioAppendWaitsForSlowSource(t *testing.T) {
+	a, f := testAudioSession(t, true)
+	// The tail lags delay-margin (450 ms) behind; the stall alone would lag
+	// 900 ms past the underrun limit.
+	a.delay, a.tailMargin, a.underrun = 22050, 50*time.Millisecond, 600*time.Millisecond
+	ctx := context.Background()
+	rawA, _ := pcmSource(10)
+	if err := a.Play(ctx, io.NopCloser(bytes.NewReader(rawA)), AudioOptions{}); err != nil {
+		t.Fatalf("Play: %v", err)
+	}
+	waitAudioState(t, a, "stopped")
+	rawB, samplesB := pcmSource(20)
+	slow := &stallingReader{raw: rawB, stall: 900 * time.Millisecond}
+	if err := a.Play(ctx, slow, AudioOptions{Append: true}); err != nil {
+		t.Fatalf("Play (next): %v", err)
+	}
+	if err := a.WaitStarted(ctx); err != nil {
+		t.Fatalf("WaitStarted: %v", err)
+	}
+	silent := func(p rxPacket) bool { return !slices.ContainsFunc(p.pcm, func(v int16) bool { return v != 0 }) }
+	pkts := f.waitPackets(11)
+	for !slices.ContainsFunc(pkts[10:], func(p rxPacket) bool { return !silent(p) }) && len(pkts) < 400 {
+		pkts = f.waitPackets(len(pkts) + 1)
+	}
+	first := 10 + slices.IndexFunc(pkts[10:], func(p rxPacket) bool { return !silent(p) })
+	pkts = f.waitPackets(first + 20)
+	if n := len(f.requests("FLUSH")); n != 0 {
+		t.Fatalf("%d FLUSH requests, want none: the stream restarted", n)
+	}
+	for i := 10; i <= first; i++ {
+		if pkts[i].marker || pkts[i].seq != pkts[i-1].seq+1 || pkts[i].rtp != pkts[i-1].rtp+audioSPF {
+			t.Fatalf("packet %d breaks the stream (marker %t, seq %d after %d)", i, pkts[i].marker, pkts[i].seq, pkts[i-1].seq)
+		}
+	}
+	if first == 10 {
+		t.Fatal("no silence held the speaker while the source started")
+	}
+	var got []int16
+	for _, p := range pkts[first : first+20] {
+		got = append(got, p.pcm...)
+	}
+	if !reflect.DeepEqual(got, samplesB) {
+		t.Fatal("appended item's samples differ from its source")
+	}
+}
+
 // Close after an item ended lets its last samples play: the item reported
 // its end while the speaker still held them.
 func TestAudioCloseLetsTailPlay(t *testing.T) {
