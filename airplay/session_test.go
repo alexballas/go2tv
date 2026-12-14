@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"howett.net/plist"
@@ -349,6 +351,8 @@ func TestSetupWaitsLongerThanRequestTimeout(t *testing.T) {
 }
 
 func TestFeedbackDetectsLostReceiver(t *testing.T) {
+	// A network dropout delays replies; the session waits feedbackWait
+	// (here 150 ms) before it gives the receiver up.
 	tt := []struct {
 		name    string
 		handle  func(req *message, w net.Conn)
@@ -357,11 +361,16 @@ func TestFeedbackDetectsLostReceiver(t *testing.T) {
 		{"receiver errors", func(req *message, w net.Conn) { reply(w, req, 503, "") }, ErrReceiverGone},
 		{"receiver closes", func(_ *message, w net.Conn) { w.Close() }, ErrReceiverClosed},
 		{"feedback unsupported", func(req *message, w net.Conn) { reply(w, req, 404, "") }, nil},
+		{"reply delayed by a dropout", func(req *message, w net.Conn) {
+			time.Sleep(100 * time.Millisecond)
+			reply(w, req, 200, "")
+		}, nil},
+		{"receiver silent", func(*message, net.Conn) {}, context.DeadlineExceeded},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			s, rec := testSession(t, Options{}, tc.handle)
-			s.feedbackEvery = 5 * time.Millisecond
+			s.feedbackEvery, s.feedbackWait = 5*time.Millisecond, 150*time.Millisecond
 			go s.feedbackLoop()
 			select {
 			case <-s.Done():
@@ -385,6 +394,42 @@ func TestFeedbackDetectsLostReceiver(t *testing.T) {
 			t.Fatalf("Err after Close = %v", err)
 		}
 	})
+}
+
+// The receiver closing the event channel ends the session (it left, or
+// another sender took over). A reset, as shairport-sync sends after a
+// network dropout while it keeps the session, does not.
+func TestEventChannelLoss(t *testing.T) {
+	reset := &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")}
+	tt := []struct {
+		name    string
+		err     error
+		wantErr error
+	}{
+		{name: "receiver closes", err: io.EOF, wantErr: ErrReceiverClosed},
+		{name: "network resets", err: reset},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := testSession(t, Options{}, nil)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				s.watchEvents(iotest.ErrReader(tc.err), io.Discard)
+			}()
+			<-done
+			select {
+			case <-s.Done():
+				if tc.wantErr == nil || !errors.Is(s.Err(), tc.wantErr) {
+					t.Fatalf("session ended with %v, want %v", s.Err(), tc.wantErr)
+				}
+			default:
+				if tc.wantErr != nil {
+					t.Fatal("session still up after the receiver closed the event channel")
+				}
+			}
+		})
+	}
 }
 
 func TestOnStatusDispatch(t *testing.T) {

@@ -23,9 +23,13 @@ var (
 	ErrBadInfo = errors.New("invalid airplay /info reply")
 )
 
+// receiverLinkTimeout is how long a receiver connection outlasts a network
+// dropout (see linkControl): longer than feedbackTimeout.
+const receiverLinkTimeout = 50 * time.Second
+
 // dialReceiver opens a TCP connection to addr, bounded by receiverDialTimeout.
 func dialReceiver(ctx context.Context, addr string) (net.Conn, error) {
-	return (&net.Dialer{Timeout: receiverDialTimeout}).DialContext(ctx, "tcp", withPort(addr))
+	return (&net.Dialer{Timeout: receiverDialTimeout, Control: linkControl}).DialContext(ctx, "tcp", withPort(addr))
 }
 
 // Probe reads the receiver's unauthenticated GET /info ("host" or "host:port").

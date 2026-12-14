@@ -34,7 +34,13 @@ const (
 	bundleID = "app.go2tv"
 
 	feedbackInterval = 2 * time.Second
-	feedbackTimeout  = 5 * time.Second
+	// feedbackTimeout is how long a feedback exchange may wait before the
+	// receiver counts as lost. It outlasts network dropouts of about half a
+	// minute: the stream picks up after them (shairport-sync waits 60 s for
+	// us), and TCP delivers the reply on its next retransmit, which backs
+	// off to tens of seconds. A receiver that went away shows as lost after
+	// it too.
+	feedbackTimeout = 45 * time.Second
 	// feedbackStrikes consecutive 5xx feedback replies mean the receiver is gone.
 	feedbackStrikes = 3
 	// infoWait bounds how long PlaybackInfo waits for the receiver's reply.
@@ -243,9 +249,11 @@ type Session struct {
 	msgID         atomic.Uint64
 	streamID      int64
 	feedbackEvery time.Duration
-	acceptHint    time.Duration
-	hintOnce      sync.Once
-	notify        chan struct{}
+	// feedbackWait is feedbackTimeout; tests shorten it.
+	feedbackWait time.Duration
+	acceptHint   time.Duration
+	hintOnce     sync.Once
+	notify       chan struct{}
 	// snapshot is what OnStatus reports; nil is Status. An AudioSession
 	// reports its own.
 	snapshot func() Status
@@ -318,10 +326,10 @@ func newSession(nc net.Conn, opts Options) *Session {
 		dacpID:        strings.ToUpper(strconv.FormatUint(randUint(1<<63), 16)),
 		activeRemote:  strconv.FormatUint(randUint(1<<32), 10),
 		rtspSessionID: strconv.FormatUint(randUint(1<<32), 10),
-		feedbackEvery: feedbackInterval,
-		acceptHint:    acceptHintDelay,
-		waiting:       make(map[uint64]infoWaiter),
-		done:          make(chan struct{}),
+		feedbackEvery: feedbackInterval, feedbackWait: feedbackTimeout,
+		acceptHint: acceptHintDelay,
+		waiting:    make(map[uint64]infoWaiter),
+		done:       make(chan struct{}),
 	}
 	s.ctl.defaultTimeout = opts.RequestTimeout
 	if opts.OnStatus != nil {
@@ -542,7 +550,7 @@ func (s *Session) connectEvents(ctx context.Context, shared []byte, port int) er
 	var nc net.Conn
 	for attempt := range eventsDialAttempts {
 		actx, cancel := context.WithTimeout(ctx, eventsDialTimeout)
-		nc, err = (&net.Dialer{}).DialContext(actx, "tcp", addr)
+		nc, err = (&net.Dialer{Control: linkControl}).DialContext(actx, "tcp", addr)
 		cancel()
 		if err == nil {
 			break
@@ -563,11 +571,25 @@ func (s *Session) connectEvents(ctx context.Context, shared []byte, port int) er
 		return fmt.Errorf("connectEvents: %w", err)
 	}
 	s.events = hc
-	go func() {
-		err := serveEvents(hc, hc, s.handleEvent)
-		s.fail(lostErr(fmt.Errorf("event channel: %w", err)))
-	}()
+	go s.watchEvents(hc, hc)
 	return nil
+}
+
+// watchEvents serves the event channel until it fails. The receiver closing
+// it ends the session: it left, or another sender took over. A reset or
+// timeout is the network: shairport-sync drops the channel after a dropout
+// yet keeps the session, whose control connection feedback watches.
+func (s *Session) watchEvents(r io.Reader, w io.Writer) {
+	err := serveEvents(r, w, s.handleEvent)
+	if !errors.Is(err, io.EOF) {
+		select {
+		case <-s.done:
+		default:
+			s.log.Warn("airplay event channel lost; session continues", "err", err)
+		}
+		return
+	}
+	s.fail(lostErr(fmt.Errorf("event channel: %w", err)))
 }
 
 // lostErr marks a connection the receiver closed with ErrReceiverClosed.
@@ -748,7 +770,7 @@ func (s *Session) feedbackLoop() {
 			return
 		case <-t.C:
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), feedbackTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), s.feedbackWait)
 		resp, ok, err := s.ctl.tryDo(ctx, s.request("POST", "/feedback", protoRTSP, nil, nil))
 		cancel()
 		switch {
