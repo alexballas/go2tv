@@ -63,31 +63,20 @@ func testReq() request {
 
 func TestRTSPConnPoisonsOnDesync(t *testing.T) {
 	tt := []struct {
-		name    string
-		handle  func(i int, req *message, w net.Conn)
-		ctx     func() (context.Context, context.CancelFunc)
-		timeout time.Duration
-		ctxErr  error
+		name   string
+		handle func(i int, req *message, w net.Conn)
+		ctx    func() (context.Context, context.CancelFunc)
 	}{
 		{
-			name: "reply after ctx deadline",
+			name: "deadline mid reply",
 			handle: func(i int, req *message, w net.Conn) {
+				_, _ = fmt.Fprintf(w, "RTSP/1.0 200 OK\r\nCSe")
 				time.Sleep(150 * time.Millisecond)
-				replyOK(w, req.headers.Get("CSeq"))
+				_, _ = fmt.Fprintf(w, "q: %s\r\n\r\n", req.headers.Get("CSeq"))
 			},
 			ctx: func() (context.Context, context.CancelFunc) {
 				return context.WithTimeout(context.Background(), 30*time.Millisecond)
 			},
-			ctxErr: context.DeadlineExceeded,
-		},
-		{
-			name: "no reply within default timeout",
-			handle: func(i int, req *message, w net.Conn) {
-				time.Sleep(150 * time.Millisecond)
-				replyOK(w, req.headers.Get("CSeq"))
-			},
-			ctx:     func() (context.Context, context.CancelFunc) { return context.Background(), func() {} },
-			timeout: 30 * time.Millisecond,
 		},
 		{
 			name:   "reply cseq mismatch",
@@ -106,17 +95,11 @@ func TestRTSPConnPoisonsOnDesync(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			c, f := newFakeReceiver(t, tc.handle)
-			if tc.timeout > 0 {
-				c.defaultTimeout = tc.timeout
-			}
 			ctx, cancel := tc.ctx()
 			_, err := c.do(ctx, testReq())
 			cancel()
 			if !errors.Is(err, ErrConnectionLost) {
 				t.Fatalf("first do: err = %v, want ErrConnectionLost", err)
-			}
-			if tc.ctxErr != nil && !errors.Is(err, tc.ctxErr) {
-				t.Fatalf("first do: err = %v, want %v", err, tc.ctxErr)
 			}
 			// A late reply must never be taken as the answer to the next request.
 			time.Sleep(200 * time.Millisecond)
@@ -128,6 +111,107 @@ func TestRTSPConnPoisonsOnDesync(t *testing.T) {
 				t.Fatalf("receiver saw %d requests, want 1", n)
 			}
 		})
+	}
+}
+
+// A dropout holds a reply past its request's deadline. The connection stays,
+// and the late reply never answers a later request.
+func TestRTSPConnLateReplyKeepsConnection(t *testing.T) {
+	tt := []struct {
+		name    string
+		ctx     func() (context.Context, context.CancelFunc)
+		timeout time.Duration
+	}{
+		{
+			name: "ctx deadline",
+			ctx: func() (context.Context, context.CancelFunc) {
+				return context.WithTimeout(context.Background(), 30*time.Millisecond)
+			},
+		},
+		{
+			name:    "default timeout",
+			ctx:     func() (context.Context, context.CancelFunc) { return context.Background(), func() {} },
+			timeout: 30 * time.Millisecond,
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			answered := make(chan struct{})
+			c, f := newFakeReceiver(t, func(i int, req *message, w net.Conn) {
+				answer := func() {
+					_, _ = fmt.Fprintf(w, "RTSP/1.0 200 OK\r\nCSeq: %s\r\nX-Req: %d\r\nContent-Length: 0\r\n\r\n", req.headers.Get("CSeq"), i)
+				}
+				if i == 0 {
+					// The reply arrives after the next request went out.
+					go func() {
+						time.Sleep(150 * time.Millisecond)
+						answer()
+						close(answered)
+					}()
+					return
+				}
+				<-answered
+				answer()
+			})
+			if tc.timeout > 0 {
+				c.defaultTimeout = tc.timeout
+			}
+			ctx, cancel := tc.ctx()
+			_, err := c.do(ctx, testReq())
+			cancel()
+			if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrConnectionLost) {
+				t.Fatalf("first do: err = %v, want DeadlineExceeded only", err)
+			}
+			ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel2()
+			resp, err := c.do(ctx2, testReq())
+			if err != nil {
+				t.Fatalf("next do: %v", err)
+			}
+			if got := resp.headers.Get("X-Req"); got != "1" {
+				t.Fatalf("next do got the reply to request %s, want 1", got)
+			}
+			if n := f.seen.Load(); n != 2 {
+				t.Fatalf("receiver saw %d requests, want 2", n)
+			}
+		})
+	}
+}
+
+// A request waiting behind one held up by a dropout gives up at its own
+// deadline and leaves the connection usable.
+func TestRTSPConnWaitHonoursCtx(t *testing.T) {
+	release := make(chan struct{})
+	arrived := make(chan struct{})
+	c, _ := newFakeReceiver(t, func(i int, req *message, w net.Conn) {
+		if i == 0 {
+			close(arrived)
+			<-release
+		}
+		replyOK(w, req.headers.Get("CSeq"))
+	})
+	first := make(chan error, 1)
+	go func() {
+		_, err := c.do(context.Background(), testReq())
+		first <- err
+	}()
+	<-arrived
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := c.do(ctx, testReq()); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrConnectionLost) {
+		t.Fatalf("queued do: err = %v, want DeadlineExceeded only", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("queued do returned after %v, want at its deadline", d)
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatalf("held do: %v", err)
+	}
+	if _, err := c.do(context.Background(), testReq()); err != nil {
+		t.Fatalf("next do: %v", err)
 	}
 }
 

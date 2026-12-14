@@ -35,12 +35,14 @@ const (
 
 	feedbackInterval = 2 * time.Second
 	// feedbackTimeout is how long a feedback exchange may wait before the
-	// receiver counts as lost. It outlasts network dropouts of about half a
-	// minute: the stream picks up after them (shairport-sync waits 60 s for
-	// us), and TCP delivers the reply on its next retransmit, which backs
-	// off to tens of seconds. A receiver that went away shows as lost after
-	// it too.
-	feedbackTimeout = 45 * time.Second
+	// receiver counts as lost. A dropout leaves the request to TCP
+	// retransmits, which back off from ~0.2-0.3 s by doubling: Windows
+	// resends ~38 s and ~77 s in, Linux ~25 s and ~51 s in. The reply comes
+	// only with the first resend after the network is back, so the wait must
+	// reach the ~77 s one: dropouts then last up to the receiver's own limit
+	// (shairport-sync waits 60 s for us). A receiver that went away shows as
+	// lost after it too.
+	feedbackTimeout = 85 * time.Second
 	// feedbackStrikes consecutive 5xx feedback replies mean the receiver is gone.
 	feedbackStrikes = 3
 	// infoWait bounds how long PlaybackInfo waits for the receiver's reply.

@@ -11,7 +11,6 @@ import (
 	"net/textproto"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -105,23 +104,63 @@ var ErrConnectionLost = errors.New("airplay connection lost")
 // rtspConn serialises request/response exchanges on one connection and
 // numbers them with CSeq in wire order.
 type rtspConn struct {
-	mu             sync.Mutex
+	// sem holds the exchange in flight; waiting for it honours ctx.
+	sem            chan struct{}
 	raw            net.Conn
 	conn           net.Conn
+	in             *countReader
 	br             *bufio.Reader
 	cseq           uint64
 	broken         error
 	defaultTimeout time.Duration
+	// orphans counts requests that went out whole but timed out before any
+	// of their reply arrived, as in a network dropout. Their late replies
+	// are read and dropped by CSeq before the next exchange's own.
+	orphans int
 }
 
 func newRTSPConn(c net.Conn) *rtspConn {
-	return &rtspConn{raw: c, conn: c, br: bufio.NewReader(c), defaultTimeout: defaultRequestTimeout}
+	r := &rtspConn{sem: make(chan struct{}, 1), raw: c, conn: c, defaultTimeout: defaultRequestTimeout}
+	r.setReader(c)
+	return r
 }
+
+// countReader counts the bytes read through it.
+type countReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func (c *rtspConn) setReader(r io.Reader) {
+	c.in = &countReader{r: r}
+	c.br = bufio.NewReader(c.in)
+}
+
+// consumed is how many reply bytes were parsed so far.
+func (c *rtspConn) consumed() int64 { return c.in.n - int64(c.br.Buffered()) }
+
+// lock takes the exchange slot, or fails when ctx ends first.
+func (c *rtspConn) lock(ctx context.Context) error {
+	select {
+	case c.sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *rtspConn) unlock() { <-c.sem }
 
 // encrypt switches the connection to HAP framing. Call between exchanges only.
 func (c *rtspConn) encrypt(outKey, inKey []byte) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.sem <- struct{}{}
+	defer c.unlock()
 	if c.broken != nil {
 		return c.broken
 	}
@@ -130,29 +169,33 @@ func (c *rtspConn) encrypt(outKey, inKey []byte) error {
 		return fmt.Errorf("encrypt: %w", err)
 	}
 	c.conn = h
-	c.br = bufio.NewReader(h)
+	c.setReader(h)
 	return nil
 }
 
 // do sends req and returns the reply. Any CSeq header in req is replaced.
 // Without a ctx deadline the exchange is bounded by c.defaultTimeout.
 func (c *rtspConn) do(ctx context.Context, req request) (*message, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if err := c.lock(ctx); err != nil {
+		return nil, fmt.Errorf("do %s %s: %w", req.method, req.uri, err)
+	}
+	defer c.unlock()
 	return c.roundTrip(ctx, req)
 }
 
 // tryDo is do without queueing: ok is false when another exchange is in flight.
 func (c *rtspConn) tryDo(ctx context.Context, req request) (resp *message, ok bool, err error) {
-	if !c.mu.TryLock() {
+	select {
+	case c.sem <- struct{}{}:
+	default:
 		return nil, false, nil
 	}
-	defer c.mu.Unlock()
+	defer c.unlock()
 	resp, err = c.roundTrip(ctx, req)
 	return resp, true, err
 }
 
-// roundTrip runs one exchange. The caller holds c.mu.
+// roundTrip runs one exchange. The caller holds the exchange slot.
 func (c *rtspConn) roundTrip(ctx context.Context, req request) (*message, error) {
 	if c.broken != nil {
 		return nil, c.broken
@@ -160,7 +203,8 @@ func (c *rtspConn) roundTrip(ctx context.Context, req request) (*message, error)
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("do %s %s: %w", req.method, req.uri, err)
 	}
-	cseq := strconv.FormatUint(c.cseq, 10)
+	seq := c.cseq
+	cseq := strconv.FormatUint(seq, 10)
 	c.cseq++
 	req.headers = withCSeq(req.headers, cseq)
 
@@ -176,7 +220,7 @@ func (c *rtspConn) roundTrip(ctx context.Context, req request) (*message, error)
 		_ = c.raw.SetDeadline(time.Unix(1, 0))
 		close(fired)
 	})
-	resp, err := c.writeRead(req)
+	resp, sent, err := c.writeRead(req, seq)
 	if !stop() {
 		// The cancel hook is running; it must not move the next exchange's deadline.
 		<-fired
@@ -185,19 +229,55 @@ func (c *rtspConn) roundTrip(ctx context.Context, req request) (*message, error)
 		err = c.raw.SetDeadline(time.Time{})
 	}
 	if err != nil {
+		if sent && isTimeout(err) {
+			// The request went out whole and no reply byte came: the stream
+			// is still in step, so keep it and drop the reply when it comes.
+			c.orphans++
+			return nil, c.timedOut(ctx, req)
+		}
 		return nil, c.lose(ctx, req, err)
-	}
-	if got := resp.headers.Get("CSeq"); got != "" && got != cseq {
-		return nil, c.lose(ctx, req, fmt.Errorf("reply CSeq %s, want %s: %w", got, cseq, ErrBadMessage))
 	}
 	return resp, nil
 }
 
-func (c *rtspConn) writeRead(req request) (*message, error) {
+// writeRead sends req and reads its reply, first dropping the late replies of
+// orphaned requests. sent reports that req went out whole and nothing of its
+// reply was read.
+func (c *rtspConn) writeRead(req request, seq uint64) (resp *message, sent bool, err error) {
 	if err := writeRequest(c.conn, req); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return readMessage(c.br)
+	for {
+		start := c.consumed()
+		m, err := readMessage(c.br)
+		if err != nil {
+			return nil, c.consumed() == start, err
+		}
+		h := m.headers.Get("CSeq")
+		got, err := strconv.ParseUint(h, 10, 64)
+		switch {
+		case h == "" && c.orphans == 0, err == nil && got == seq:
+			return m, false, nil
+		case err == nil && got < seq && c.orphans > 0:
+			c.orphans--
+		default:
+			return nil, false, fmt.Errorf("reply CSeq %q, want %d: %w", m.headers.Get("CSeq"), seq, ErrBadMessage)
+		}
+	}
+}
+
+func isTimeout(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// timedOut reports an exchange that got no reply in time; the connection stays.
+func (c *rtspConn) timedOut(ctx context.Context, req request) error {
+	err := ctx.Err()
+	if err == nil {
+		err = context.DeadlineExceeded
+	}
+	return fmt.Errorf("do %s %s: no reply: %w", req.method, req.uri, err)
 }
 
 // lose poisons the connection after a failure that may have left a request or

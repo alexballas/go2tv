@@ -20,6 +20,10 @@ const hapFrameLen = 1024
 // ErrFrameTooLarge reports an encrypted frame longer than HAP allows.
 var ErrFrameTooLarge = errors.New("hap frame too large")
 
+// errHAPIdle wraps a read timeout before any byte of a frame: not sticky, as
+// the stream stays in step.
+var errHAPIdle = errors.New("no frame before deadline")
+
 func deriveKey(secret []byte, salt, info string) ([]byte, error) {
 	k, err := hkdf.Key(sha512.New, secret, []byte(salt), info, 32)
 	if err != nil {
@@ -65,7 +69,8 @@ func openLabel(key []byte, label string, sealed []byte) ([]byte, error) {
 // hapConn encrypts a stream with HAP framing: 2 byte little endian length,
 // then ChaCha20-Poly1305 ciphertext with the length as additional data.
 // The first read or write error is sticky: a partial frame desyncs the nonce
-// counters, so every later call returns it.
+// counters, so every later call returns it. A read timeout before a frame
+// starts is not: nothing was consumed.
 type hapConn struct {
 	net.Conn
 
@@ -139,6 +144,9 @@ func (h *hapConn) Read(p []byte) (int, error) {
 	}
 	for len(h.plain) == 0 {
 		plain, err := h.readFrame()
+		if errors.Is(err, errHAPIdle) {
+			return 0, err
+		}
 		if err != nil {
 			return 0, h.setErr(err)
 		}
@@ -153,9 +161,13 @@ func (h *hapConn) Read(p []byte) (int, error) {
 // is returned as io.EOF; EOF inside a frame is io.ErrUnexpectedEOF.
 func (h *hapConn) readFrame() ([]byte, error) {
 	var hdr [2]byte
-	if _, err := io.ReadFull(h.Conn, hdr[:]); err != nil {
+	if got, err := io.ReadFull(h.Conn, hdr[:]); err != nil {
 		if err == io.EOF {
 			return nil, io.EOF
+		}
+		if got == 0 && isTimeout(err) {
+			// No frame started: the stream is still in step.
+			return nil, fmt.Errorf("hapConn read: %w: %w", errHAPIdle, err)
 		}
 		return nil, fmt.Errorf("hapConn read: %w", err)
 	}

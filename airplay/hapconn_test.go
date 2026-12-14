@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"net"
 	"testing"
+	"time"
 )
 
 func TestHAPConnTruncatedFrameIsSticky(t *testing.T) {
@@ -49,5 +51,32 @@ func TestHAPConnTruncatedFrameIsSticky(t *testing.T) {
 				t.Fatalf("wrote %d bytes on a desynced stream", out.Len())
 			}
 		})
+	}
+}
+
+// A read that times out before a frame starts, as in a network dropout, must
+// leave the stream usable once frames flow again.
+func TestHAPConnIdleTimeoutIsNotSticky(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, 32)
+	a, b := net.Pipe()
+	t.Cleanup(func() { a.Close(); b.Close() })
+	reader, err := newHAPConn(a, key, key)
+	if err != nil {
+		t.Fatalf("newHAPConn: %v", err)
+	}
+	writer, err := newHAPConn(b, key, key)
+	if err != nil {
+		t.Fatalf("newHAPConn: %v", err)
+	}
+	buf := make([]byte, 64)
+	_ = reader.SetDeadline(time.Now().Add(20 * time.Millisecond))
+	if _, err := reader.Read(buf); !isTimeout(err) {
+		t.Fatalf("idle read: err = %v, want timeout", err)
+	}
+	_ = reader.SetDeadline(time.Time{})
+	go func() { _, _ = writer.Write([]byte("late reply")) }()
+	n, err := reader.Read(buf)
+	if err != nil || string(buf[:n]) != "late reply" {
+		t.Fatalf("read after idle timeout = %q, %v", buf[:n], err)
 	}
 }

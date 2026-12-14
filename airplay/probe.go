@@ -24,8 +24,9 @@ var (
 )
 
 // receiverLinkTimeout is how long a receiver connection outlasts a network
-// dropout (see linkControl): longer than feedbackTimeout.
-const receiverLinkTimeout = 50 * time.Second
+// dropout (see linkControl): longer than feedbackTimeout, so the feedback
+// verdict comes first.
+const receiverLinkTimeout = 90 * time.Second
 
 // dialReceiver opens a TCP connection to addr, bounded by receiverDialTimeout.
 func dialReceiver(ctx context.Context, addr string) (net.Conn, error) {
