@@ -269,19 +269,18 @@ func TestAirPlayWatcherSeeksBeforeFirstPoll(t *testing.T) {
 	// Ends the watcher at its next poll.
 	defer screen.nextChromecastActionID()
 
+	// The watcher sets both on the UI thread: wait for both, not the first.
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for {
 		fyne.DoAndWait(func() {})
-		if duration, ok, _ := screen.airplaySeekDuration(); ok && duration == 60 {
+		duration, ok, _ := screen.airplaySeekDuration()
+		end, _ := screen.EndPos.Get()
+		if ok && duration == 60 && end == "00:01:00" {
 			break
 		}
 		if time.Now().After(deadline) {
-			duration, ok, _ := screen.airplaySeekDuration()
-			t.Fatalf("slider timeline before the first poll = %v (seekable %v), want 60 seekable", duration, ok)
+			t.Fatalf("before the first poll: timeline %v (seekable %v), end time %q; want 60 seekable, 00:01:00", duration, ok, end)
 		}
 		time.Sleep(10 * time.Millisecond)
-	}
-	if end, _ := screen.EndPos.Get(); end != "00:01:00" {
-		t.Fatalf("end time = %q, want 00:01:00", end)
 	}
 }
