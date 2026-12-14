@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -75,8 +76,9 @@ func dialHub(t *testing.T, h *hub) *websocket.Conn {
 	return conn
 }
 
-// A Stop from the same tab must reach the controller while an AirPlay start
-// waits on the receiver's accept prompt.
+// A Stop from the same tab must reach the controller while AirPlay starts
+// wait on the receiver's accept prompt; a newer start is passed on too (the
+// controller replaces the older one).
 func TestHubStopNotBlockedByPendingAirPlayStart(t *testing.T) {
 	release := make(chan struct{})
 	command := func(ctx context.Context, message envelope) (controller.Result, map[string]any) {
@@ -90,7 +92,9 @@ func TestHubStopNotBlockedByPendingAirPlayStart(t *testing.T) {
 		return controller.Result{RequestID: message.ID, Revision: 4}, nil
 	}
 	snapshot := fixedSnapshot{Revision: 3, SelectedDeviceID: "ap", Devices: []playback.Device{{ID: "ap", Protocol: "AirPlay"}}}
-	h := newHubWithConfig(snapshot, command, defaultHubConfig())
+	cfg := defaultHubConfig()
+	cfg.acceptWait = 50 * time.Millisecond
+	h := newHubWithConfig(snapshot, command, cfg)
 	t.Cleanup(h.close)
 	conn := dialHub(t, h)
 	send := func(kind, id string) {
@@ -101,24 +105,59 @@ func TestHubStopNotBlockedByPendingAirPlayStart(t *testing.T) {
 	send("player.play", "play")
 	send("player.play", "again")
 	send("player.stop", "stop")
-	tt := []struct {
-		id, kind, code string
-	}{
-		{id: "again", kind: "error", code: string(controller.CodeBusy)},
-		{id: "stop", kind: "ack"},
+	if reply := readReply(t, conn); reply.ID != "stop" || reply.Type != "ack" || reply.Payload["revision"] == float64(0) {
+		t.Fatalf("first reply = %+v, want stop ack", reply)
 	}
-	for _, want := range tt {
+	close(release)
+	got := map[string]string{}
+	for range 2 {
 		reply := readReply(t, conn)
-		if reply.ID != want.id || reply.Type != want.kind || want.code != "" && reply.Payload["code"] != want.code {
-			t.Fatalf("reply = %+v, want %s %s %s", reply, want.id, want.kind, want.code)
+		got[reply.ID] = reply.Type
+	}
+	if got["play"] != "ack" || got["again"] != "ack" {
+		t.Fatalf("start replies = %v, want both passed on", got)
+	}
+}
+
+// A command that waits for a load in progress must not hold up later ones
+// from the same tab, and their order into the controller stays as sent.
+func TestHubWaitingCommandKeepsOrderAndReader(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+	release := make(chan struct{})
+	command := func(ctx context.Context, message envelope) (controller.Result, map[string]any) {
+		mu.Lock()
+		order = append(order, message.Type)
+		mu.Unlock()
+		if fn := controller.AcceptedFunc(ctx); fn != nil {
+			fn()
 		}
-		if reply.Payload["revision"] == float64(0) {
-			t.Fatalf("reply %s reset the client revision: %+v", reply.ID, reply)
+		if message.Type == "player.pause" {
+			<-release // waits for the load, as the controller parks it
+		}
+		return controller.Result{RequestID: message.ID, Revision: 4}, nil
+	}
+	h := newHubWithConfig(fixedSnapshot{Revision: 3}, command, defaultHubConfig())
+	t.Cleanup(h.close)
+	conn := dialHub(t, h)
+	for _, m := range []struct{ kind, id string }{{"player.pause", "pause"}, {"player.mute", "mute"}, {"player.stop", "stop"}} {
+		if err := conn.WriteJSON(map[string]any{"protocol_version": ProtocolVersion, "type": m.kind, "id": m.id, "payload": map[string]any{}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []string{"mute", "stop"} {
+		if reply := readReply(t, conn); reply.ID != want || reply.Type != "ack" {
+			t.Fatalf("reply = %+v, want %s ack while pause waits", reply, want)
 		}
 	}
 	close(release)
-	if reply := readReply(t, conn); reply.ID != "play" || reply.Type != "ack" {
-		t.Fatalf("play reply = %+v", reply)
+	if reply := readReply(t, conn); reply.ID != "pause" {
+		t.Fatalf("reply = %+v, want pause", reply)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(order, []string{"player.pause", "player.mute", "player.stop"}) {
+		t.Fatalf("controller order = %v", order)
 	}
 }
 

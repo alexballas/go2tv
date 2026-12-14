@@ -57,10 +57,13 @@ type hubConfig struct {
 	project func(controller.Snapshot) snapshotDTO
 	// greet returns handler-owned state for a newly connected client.
 	greet func() []outbound
+	// acceptWait bounds how long the reader holds the next command behind an
+	// AirPlay start that has not reached the controller yet.
+	acceptWait time.Duration
 }
 
 func defaultHubConfig() hubConfig {
-	return hubConfig{writeWait: writeWait, pongWait: pongWait, pingEvery: pingEvery, snapshotEvery: snapshotEvery}
+	return hubConfig{writeWait: writeWait, pongWait: pongWait, pingEvery: pingEvery, snapshotEvery: snapshotEvery, acceptWait: acceptWait}
 }
 
 type hub struct {
@@ -94,8 +97,8 @@ type client struct {
 	once   sync.Once
 	ids    map[string]struct{}
 	order  []string
-	// long is set while an AirPlay start command runs off the reader.
-	long atomic.Bool
+	// running counts commands running off the reader.
+	running atomic.Int32
 }
 
 func newHubWithConfig(c snapshotController, command commandFunc, cfg hubConfig) *hub {
@@ -374,17 +377,12 @@ func (c *client) reader() {
 			continue
 		}
 		c.enqueue("pending", mustEnvelope("pending", message.ID, map[string]any{}))
-		wait := c.hub.commandWait(message.Type)
-		if wait > commandWait {
-			c.startLong(message, wait)
-			continue
-		}
-		c.run(message, wait)
+		c.dispatch(message, c.hub.commandWait(message.Type))
 	}
 }
 
-func (c *client) run(message envelope, wait time.Duration) {
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
+func (c *client) run(ctx context.Context, message envelope, wait time.Duration) {
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	result, extra := c.hub.command(ctx, message)
 	if !result.OK() && result.Revision == 0 {
@@ -398,24 +396,47 @@ func (c *client) run(message envelope, wait time.Duration) {
 	c.enqueueResult(result, extra)
 }
 
-// startLong runs an AirPlay start off the reader so a Stop from the same tab
-// can cancel it while the receiver prompt or FFmpeg start-up is pending. One
-// such command per client: the controller rejects a concurrent start anyway.
-func (c *client) startLong(message envelope, wait time.Duration) {
-	if !c.long.CompareAndSwap(false, true) {
+// maxRunning bounds the commands one client has running at once.
+const maxRunning = 16
+
+// acceptWait is hubConfig.acceptWait's default.
+const acceptWait = 2 * time.Second
+
+// dispatch runs a command off the reader, so a command waiting for a load
+// (or an AirPlay start waiting for the receiver) never holds up a Stop sent
+// after it. The reader moves on once the controller takes the command in
+// turn, keeping this client's commands in order.
+func (c *client) dispatch(message envelope, wait time.Duration) {
+	if c.running.Add(1) > maxRunning {
+		c.running.Add(-1)
 		c.enqueueResult(c.hub.fail(message.ID, controller.ErrBusy), nil)
 		return
 	}
 	if !c.hub.track() {
-		c.long.Store(false)
+		c.running.Add(-1)
 		c.enqueueResult(c.hub.fail(message.ID, controller.ErrClosed), nil)
 		return
 	}
+	accepted, done := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	ctx := controller.WithAccepted(context.Background(), func() { once.Do(func() { close(accepted) }) })
 	go func() {
 		defer c.hub.wg.Done()
-		defer c.long.Store(false)
-		c.run(message, wait)
+		defer c.running.Add(-1)
+		defer close(done)
+		c.run(ctx, message, wait)
 	}()
+	var bound <-chan time.Time
+	if wait > commandWait {
+		t := time.NewTimer(c.hub.cfg.acceptWait)
+		defer t.Stop()
+		bound = t.C
+	}
+	select {
+	case <-accepted:
+	case <-done:
+	case <-bound:
+	}
 }
 
 // track registers a command goroutine unless the hub is closing, so close

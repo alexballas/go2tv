@@ -40,6 +40,24 @@ type message struct {
 	fn   func(*actorState)
 	done chan struct{}
 	call *actorCall
+	// accepted is the caller's WithAccepted hook.
+	accepted func()
+}
+
+type acceptedKey struct{}
+
+// WithAccepted returns ctx carrying fn, which a command made with it calls
+// once the controller takes it in turn: it then runs, or waits for the
+// operation in progress. Callers that must keep their commands in order can
+// send the next one then, without waiting for the result.
+func WithAccepted(ctx context.Context, fn func()) context.Context {
+	return context.WithValue(ctx, acceptedKey{}, fn)
+}
+
+// AcceptedFunc returns the WithAccepted hook ctx carries, or nil.
+func AcceptedFunc(ctx context.Context) func() {
+	fn, _ := ctx.Value(acceptedKey{}).(func())
+	return fn
 }
 
 type actorCall struct{ state atomic.Uint32 }
@@ -272,6 +290,10 @@ func (c *Controller) run() {
 			return
 		case msg := <-c.queue:
 			if msg.call == nil || msg.call.state.CompareAndSwap(actorCallPending, actorCallRunning) {
+				if msg.accepted != nil {
+					msg.accepted()
+					msg.accepted = nil
+				}
 				msg.fn(s)
 				if s.takePark(msg) {
 					s.runParked()
@@ -439,7 +461,7 @@ func (c *Controller) callActor(ctx context.Context, fn func(*actorState)) (uint6
 	var revision uint64
 	done := make(chan struct{})
 	call := &actorCall{}
-	err := c.enqueue(message{done: done, call: call, fn: func(s *actorState) {
+	err := c.enqueue(message{done: done, call: call, accepted: AcceptedFunc(ctx), fn: func(s *actorState) {
 		revision = s.revision
 		fn(s)
 	}})
@@ -482,7 +504,7 @@ func (c *Controller) callResult(ctx context.Context, requestID string, fn func(*
 	}
 	response := make(chan Result, 1)
 	call := &actorCall{}
-	if err := c.enqueue(message{call: call, fn: func(s *actorState) { fn(s, response) }}); err != nil {
+	if err := c.enqueue(message{call: call, accepted: AcceptedFunc(ctx), fn: func(s *actorState) { fn(s, response) }}); err != nil {
 		return fail(requestID, 0, err)
 	}
 	select {
