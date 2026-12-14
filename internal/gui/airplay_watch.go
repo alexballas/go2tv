@@ -124,6 +124,18 @@ func airplayStatusWatcher(screen *FyneScreen, actionID uint64, client *airplayca
 		return
 	}
 	st := airplayWatchState{itemID: client.ItemID(), image: image}
+	if _, duration, seekable := airplayTimeline(media, airplaycast.Status{}); !image && duration > 0 {
+		// The receiver reports a duration once it plays, seconds later
+		// (speakers after their buffer): the slider seeks meanwhile.
+		fyne.Do(func() {
+			if screen.SlideBar != nil {
+				screen.SlideBar.setAirPlayDuration(client, actionID, duration, seekable)
+			}
+			if screen.EndPos != nil && screen.isChromecastActionCurrent(actionID) {
+				screen.EndPos.Set(utils.SecondsToClockTime(int(duration)))
+			}
+		})
+	}
 	// shownMuted is the last mute state polled; nil before the first.
 	var shownMuted *bool
 	ticker := time.NewTicker(time.Second)

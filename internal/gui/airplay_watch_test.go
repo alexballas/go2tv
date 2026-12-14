@@ -3,8 +3,13 @@ package gui
 import (
 	"context"
 	"errors"
+	fyne "github.com/alexballas/refyne/v2"
+	"github.com/alexballas/refyne/v2/data/binding"
+	"github.com/alexballas/refyne/v2/test"
+	"github.com/alexballas/refyne/v2/widget"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"go2tv.app/go2tv/v2/airplay"
 	"go2tv.app/go2tv/v2/devices"
@@ -236,5 +241,47 @@ func TestAirPlayVolumeStepBase(t *testing.T) {
 				t.Fatal("a failed level read disabled volume control")
 			}
 		})
+	}
+}
+
+// The receiver reports a duration only once it plays, seconds after the
+// start (a speaker after its buffer): the slider seeks with the prepared
+// duration from the start, not after the first poll.
+func TestAirPlayWatcherSeeksBeforeFirstPoll(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+	device := devType{name: "Pi Speaker", addr: "http://192.0.2.11:7000", deviceType: devices.DeviceTypeAirPlay, isAudioOnly: true}
+	client, _ := connectedAirPlayClient(t, device.addr)
+	screen := &FyneScreen{
+		mediafile:      "/music/song.mp3",
+		activeDevice:   device,
+		selectedDevice: device,
+		SlideBar:       &tappedSlider{Slider: widget.NewSlider(0, 100)},
+		CurrentPos:     binding.NewString(),
+		EndPos:         binding.NewString(),
+		State:          "Playing",
+	}
+	screen.SlideBar.screen = screen
+	screen.airplayClient = client
+	screen.airplayMedia = &airplaymedia.Prepared{Form: airplaymedia.FormDirectFile, Speaker: true, Duration: 60, Seekable: true}
+	actionID := screen.nextChromecastActionID()
+	go airplayStatusWatcher(screen, actionID, client)
+	// Ends the watcher at its next poll.
+	defer screen.nextChromecastActionID()
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		fyne.DoAndWait(func() {})
+		if duration, ok, _ := screen.airplaySeekDuration(); ok && duration == 60 {
+			break
+		}
+		if time.Now().After(deadline) {
+			duration, ok, _ := screen.airplaySeekDuration()
+			t.Fatalf("slider timeline before the first poll = %v (seekable %v), want 60 seekable", duration, ok)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if end, _ := screen.EndPos.Get(); end != "00:01:00" {
+		t.Fatalf("end time = %q, want 00:01:00", end)
 	}
 }
