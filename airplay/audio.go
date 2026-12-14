@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -42,6 +43,13 @@ const (
 	audioReadAhead = 64
 	// audioTeardownTimeout bounds the TEARDOWN Close sends.
 	audioTeardownTimeout = time.Second
+	// audioTailMargin is how much audio an ended item's tail keeps on the
+	// speaker before it adds silence: an appended next item that comes
+	// sooner plays right after the last sample (see AudioOptions.Append).
+	audioTailMargin = 400 * time.Millisecond
+	// audioTailGrace is how long after the last sample played a tail waits
+	// for an appended item, the speaker playing silence, before it flushes.
+	audioTailGrace = 1500 * time.Millisecond
 	// audioTimingWait bounds the wait for the speaker's first timing
 	// message: an NTP request, which NTP receivers send right after session
 	// SETUP, or any PTP message (nqptp wakes our clock up, Sonos and Samsung
@@ -79,6 +87,11 @@ type AudioOptions struct {
 	Duration time.Duration
 	// Live marks an endless stream: Status reports it unseekable.
 	Live bool
+	// Append plays the item gaplessly after an item that played to its end:
+	// right after its last sample, which the speaker may still be playing,
+	// on the same stream. Without it, or when nothing ended, Play replaces
+	// what plays at once (a seek).
+	Append bool
 }
 
 // AudioSession streams PCM to an AirPlay 2 speaker as realtime audio:
@@ -100,6 +113,9 @@ type AudioSession struct {
 	// timingWait bounds the wait for the receiver's first timing message
 	// (see audioTimingWait).
 	timingWait time.Duration
+	// tailMargin and tailGrace time an ended item's tail (audioTailMargin,
+	// audioTailGrace).
+	tailMargin, tailGrace time.Duration
 
 	// Owned by the running streamer; one runs at a time.
 	seq   uint16
@@ -113,6 +129,9 @@ type AudioSession struct {
 	mu   sync.Mutex
 	hist [audioHistory]sentPacket
 	st   audioState
+	// tailUntil is when the last sample of an ended item plays while its
+	// tail runs; Close lets it play out.
+	tailUntil time.Time
 
 	closeOnce sync.Once
 }
@@ -267,6 +286,7 @@ func newAudioSession(s *Session) *AudioSession {
 	a := &AudioSession{
 		s: s, ahead: audioAhead, delay: audioAhead + audioLatencyMin,
 		underrun: framesDuration(audioAhead), timingWait: audioTimingWait,
+		tailMargin: audioTailMargin, tailGrace: audioTailGrace,
 		ssrc: uint32(randUint(1 << 32)),
 		seq:  uint16(randUint(1 << 16)),
 		rtp:  uint32(randUint(1 << 32)),
@@ -384,26 +404,43 @@ func (a *AudioSession) Play(ctx context.Context, src io.ReadCloser, opts AudioOp
 		return fmt.Errorf("Play: %w", ErrClosed)
 	default:
 	}
-	if a.item != nil {
-		a.item.command(audioCmd{op: audioStop})
-	}
 	it := &audioItem{
 		src:     src,
+		base:    durationFrames(opts.Start),
 		frames:  make(chan []byte, audioReadAhead),
 		cmds:    make(chan audioCmd),
+		handoff: make(chan *audioItem),
 		started: make(chan struct{}),
 		done:    make(chan struct{}),
 	}
-	a.item = it
-	a.mu.Lock()
-	a.st = audioState{
-		id: strings.ToUpper(uuid.NewString()), opts: opts, state: "loading",
-		pos: durationFrames(opts.Start),
+	loading := func() {
+		a.mu.Lock()
+		a.st = audioState{
+			id: strings.ToUpper(uuid.NewString()), opts: opts, state: "loading",
+			pos: it.base,
+		}
+		a.mu.Unlock()
+		a.s.changed()
 	}
-	a.mu.Unlock()
-	a.s.changed()
+	old := a.item
+	a.item = it
 	go it.read()
-	go a.stream(it, durationFrames(opts.Start))
+	if opts.Append && old != nil && old.tailing.Load() {
+		// The ended item's streamer carries on with it, gaplessly. Its
+		// state goes first: the streamer reports it playing.
+		loading()
+		select {
+		case old.handoff <- it:
+			return nil
+		case <-old.done:
+		}
+	} else {
+		if old != nil {
+			old.command(audioCmd{op: audioStop})
+		}
+		loading()
+	}
+	go a.stream(it, it.base)
 	return nil
 }
 
@@ -538,6 +575,7 @@ func (a *AudioSession) Err() error { return a.s.Err() }
 // does not wait for a running Play, Pause or Resume.
 func (a *AudioSession) Close() error {
 	a.closeOnce.Do(func() {
+		a.awaitTail()
 		select {
 		case <-a.s.done:
 		default:
@@ -551,6 +589,24 @@ func (a *AudioSession) Close() error {
 		a.s.Close()
 	})
 	return nil
+}
+
+// awaitTail lets the last sample of an ended item play: the item reported
+// its end when its source ended, while the speaker still held its last
+// seconds.
+func (a *AudioSession) awaitTail() {
+	a.mu.Lock()
+	wait := time.Until(a.tailUntil)
+	a.mu.Unlock()
+	if wait <= 0 {
+		return
+	}
+	t := time.NewTimer(min(wait, framesDuration(a.delay)))
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-a.s.done:
+	}
 }
 
 // flush makes the speaker drop what it buffered; the next packet carries
@@ -614,10 +670,16 @@ type audioCmd struct {
 
 // audioItem is one source being played.
 type audioItem struct {
-	src    io.ReadCloser
+	src io.ReadCloser
+	// base is the media frame of the first sample.
+	base   int64
 	frames chan []byte
 	err    error // why frames closed; set before
 	cmds   chan audioCmd
+	// tailing: the item ended and its streamer takes an appended item on
+	// handoff (AudioOptions.Append).
+	tailing atomic.Bool
+	handoff chan *audioItem
 	// started is closed once the first packet went out, or the item ended
 	// before; startErr then says why.
 	started   chan struct{}
@@ -693,9 +755,12 @@ type streamer struct {
 }
 
 func (a *AudioSession) stream(it *audioItem, base int64) {
-	defer close(it.done)
-	defer it.src.Close()
 	sr := &streamer{a: a, it: it, base: base}
+	// An appended item replaces it (streamer.tail).
+	defer func() {
+		close(sr.it.done)
+		_ = sr.it.src.Close()
+	}()
 	for {
 		switch sr.run() {
 		case runPaused:
@@ -722,19 +787,34 @@ func (sr *streamer) run() runEnd {
 			continue
 		}
 		if !more {
-			return sr.drain(r)
+			if !errors.Is(sr.it.err, io.EOF) || r.sent == 0 && !r.appended {
+				return sr.drain(r)
+			}
+			next, end, stop := sr.tail(r)
+			if stop {
+				return end
+			}
+			sr.appendItem(r, next)
+			continue
 		}
 		now := time.Now()
 		if r.sent == 0 {
-			r.began = now
+			if !r.appended {
+				r.began = now
+				a.sendSync(true, a.rtp, now)
+			}
+			began, base := r.began, sr.base
 			a.update(func(st *audioState) {
-				st.state, st.running, st.began, st.base, st.sent = "playing", true, now, sr.base, 0
+				st.state, st.running, st.began, st.base, st.sent = "playing", true, began, base, 0
 			})
-			a.sendSync(true, a.rtp, now)
-		} else {
+		}
+		if r.sent > 0 || r.appended {
 			due := r.began.Add(framesDuration(r.sent * audioSPF))
 			late := now.Sub(due)
-			if late > 100*time.Millisecond {
+			switch {
+			case r.catchingUp && late <= 0:
+				r.catchingUp = false
+			case !r.catchingUp && late > 100*time.Millisecond:
 				a.s.log.Debug("airplay audio packet late", "late", late)
 			}
 			if late > a.underrun {
@@ -751,7 +831,7 @@ func (sr *streamer) run() runEnd {
 			}
 		}
 		rtp := a.rtp
-		a.sendAudio(pcm, r.sent == 0)
+		a.sendAudio(pcm, r.sent == 0 && !r.appended)
 		sr.it.start(nil)
 		r.keep(pcm)
 		a.mu.Lock()
@@ -769,6 +849,10 @@ func (sr *streamer) run() runEnd {
 type audioRun struct {
 	began time.Time
 	sent  int64 // packets
+	// appended: the run carries on an ended item's stream (streamer.tail);
+	// began is when its first packet was due there. catchingUp: it sends
+	// what the tail held back, late on purpose.
+	appended, catchingUp bool
 	// recent holds the last packets sent; recent[0] is packet first.
 	recent [][]byte
 	first  int64
@@ -892,50 +976,99 @@ func (sr *streamer) paused() bool {
 	}
 }
 
-// padOut sends silence until what run r sent has played, then flushes the
-// silence. A speaker left to run dry ignores the next FLUSH (shairport-sync
-// does): it plays the next item as soon as it arrives, early, then drops
-// out to resync. stop reports a command ended the run with end.
-func (sr *streamer) padOut(r *audioRun) (end runEnd, stop bool) {
-	a := sr.a
-	played := r.began.Add(framesDuration(r.sent*audioSPF + a.delay))
+// tail ends an item whose source ended after run r sent audio. It reports
+// the item ended at once, while the speaker still plays its last seconds,
+// so the next item can be appended (AudioOptions.Append) right after its
+// last sample. Until then it holds silence back, adding it only to keep
+// tailMargin on the speaker. An item appended in time plays gaplessly; one
+// later follows the silence. Without one, it flushes tailGrace after the
+// last sample played, the speaker still holding silence: a speaker left to
+// run dry ignores FLUSH (shairport-sync does), plays the next item early,
+// then drops out to resync.
+// next is the appended item; stop reports the tail ended with end.
+func (sr *streamer) tail(r *audioRun) (next *audioItem, end runEnd, stop bool) {
+	a, it := sr.a, sr.it
+	it.start(nil)
+	lastPlays := r.began.Add(framesDuration(r.sent*audioSPF + a.delay))
+	pos := sr.base + r.sent*audioSPF
+	a.mu.Lock()
+	a.tailUntil = lastPlays
+	a.mu.Unlock()
+	a.update(func(st *audioState) {
+		st.state, st.reason, st.running, st.pos, st.started = "stopped", "ended", false, pos, true
+	})
+	it.tailing.Store(true)
+	defer func() {
+		it.tailing.Store(false)
+		a.mu.Lock()
+		a.tailUntil = time.Time{}
+		a.mu.Unlock()
+	}()
+	margin := min(a.tailMargin, framesDuration(a.delay))
+	giveUp := lastPlays.Add(a.tailGrace)
 	silence := make([]byte, audioPacketBytes)
-	for n := r.sent; ; n++ {
-		due := r.began.Add(framesDuration(n * audioSPF))
-		if due.After(played) {
-			due = played
+	for {
+		// The next packet plays delay after it was due to be sent.
+		plays := r.began.Add(framesDuration(r.sent*audioSPF + a.delay))
+		wake := plays.Add(-margin)
+		if wake.After(giveUp) {
+			wake = giveUp
 		}
-		for {
-			cmd := sr.sleep(due)
-			if cmd == nil {
-				break
+		timer := time.NewTimer(time.Until(wake))
+		select {
+		case next := <-it.handoff:
+			timer.Stop()
+			return next, 0, false
+		case cmd := <-it.cmds:
+			timer.Stop()
+			if cmd.op == audioStop {
+				a.flush()
+				close(cmd.done)
+				return nil, runDone, true
 			}
-			if end, stop := sr.handle(*cmd, r, nil); stop {
-				return end, true
-			}
+			// Pause and Resume change nothing on an ended item.
+			close(cmd.done)
+			continue
+		case <-a.s.done:
+			timer.Stop()
+			return nil, runDone, true
+		case <-timer.C:
 		}
-		if due.Equal(played) {
-			break
+		if !time.Now().Before(giveUp) {
+			a.flush()
+			return nil, runDone, true
 		}
 		rtp := a.rtp
 		a.sendAudio(silence, false)
-		if (n+1)%audioSyncEvery == 0 {
-			a.sendSync(false, rtp, due)
+		r.sent++
+		if r.sent%audioSyncEvery == 0 {
+			a.sendSync(false, rtp, r.began.Add(framesDuration((r.sent-1)*audioSPF)))
 		}
 	}
-	a.flush()
-	return 0, false
 }
 
-// drain lets what was sent play out after the source ended, then reports
-// the item ended, or failed when the source broke.
+// appendItem carries run r on with next after the tail of the item before:
+// its first packet is due where the tail stopped, so it plays right after
+// what the speaker holds.
+func (sr *streamer) appendItem(r *audioRun, next *audioItem) {
+	old := sr.it
+	close(old.done)
+	_ = old.src.Close()
+	sr.it, sr.base, sr.replay = next, next.base, nil
+	r.began = r.began.Add(framesDuration(r.sent * audioSPF))
+	r.sent, r.recent, r.first = 0, nil, 0
+	r.appended, r.catchingUp = true, true
+}
+
+// drain reports an item ended that sent nothing, or failed when its source
+// broke.
 func (sr *streamer) drain(r *audioRun) runEnd {
 	a, it := sr.a, sr.it
 	if !errors.Is(it.err, io.EOF) {
 		err := fmt.Errorf("%w: %w", ErrAudioSource, it.err)
 		a.s.log.Debug("airplay audio source failed", "err", err)
 		it.start(fmt.Errorf("%w: %w", ErrCouldNotPlay, err))
-		if r.sent > 0 {
+		if r.sent > 0 || r.appended {
 			a.flush()
 		}
 		pos := sr.base + playedFrames(time.Since(r.began), r.sent*audioSPF, a.delay)
@@ -944,12 +1077,8 @@ func (sr *streamer) drain(r *audioRun) runEnd {
 		})
 		return runDone
 	}
-	if r.sent > 0 {
-		if end, stop := sr.padOut(r); stop {
-			return end
-		}
-	}
-	// A source with nothing left (a seek to the end) ends at once.
+	// A source with nothing left (a seek to the end) ends at once; one that
+	// sent audio ends in streamer.tail.
 	it.start(nil)
 	pos := sr.base + r.sent*audioSPF
 	a.update(func(st *audioState) {

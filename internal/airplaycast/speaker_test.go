@@ -127,7 +127,8 @@ func TestSpeakerPlaysEveryItemOnOneSession(t *testing.T) {
 	if len(*sessions) != 1 || (*sessions)[0].closed() {
 		t.Fatalf("%d audio sessions, want one kept open", len(*sessions))
 	}
-	if got := (*sessions)[0].lastPlay(); got.Start != 30*time.Second || got.Duration != time.Minute {
+	// Appended: it plays right after the last sample of an item that ended.
+	if got := (*sessions)[0].lastPlay(); got.Start != 30*time.Second || got.Duration != time.Minute || !got.Append {
 		t.Fatalf("second item played with %+v", got)
 	}
 	st, err := c.GetStatus(ctx)
@@ -185,6 +186,10 @@ func TestSpeakerSeekReopensAudio(t *testing.T) {
 			}
 			if got := o.last(); got != tc.wantOpen {
 				t.Fatalf("reopened at %s, want %s", got, tc.wantOpen)
+			}
+			// A seek replaces what plays; appending would play the rest first.
+			if (*sessions)[0].lastPlay().Append {
+				t.Fatal("seek appended its audio")
 			}
 			if got := (*sessions)[0].Status().State; got != tc.wantState {
 				t.Fatalf("state after seek %q, want %q", got, tc.wantState)

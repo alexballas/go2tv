@@ -155,7 +155,8 @@ func (s *speaker) Seek(ctx context.Context, d time.Duration) error {
 	}
 	paused := s.audio.Status().State == "paused"
 	opts := s.opts
-	opts.Start = d
+	// A seek replaces what plays, even the last samples of an ended item.
+	opts.Start, opts.Append = d, false
 	if err := s.load(ctx, s.open, opts); err != nil {
 		return err
 	}
@@ -216,7 +217,8 @@ func (c *Client) loadSpeakerLocked(ctx context.Context, req LoadRequest) error {
 	if open == nil {
 		open = c.urlPCM(req.URL, req.AudioTrack)
 	}
-	opts := airplay.AudioOptions{Start: req.Start, Duration: req.Duration, Live: req.Live}
+	// A new item follows one that ended right after its last sample.
+	opts := airplay.AudioOptions{Start: req.Start, Duration: req.Duration, Live: req.Live, Append: true}
 	if req.Live {
 		opts.Start = 0
 	}

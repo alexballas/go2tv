@@ -195,6 +195,7 @@ func testAudioSession(t *testing.T, ntp bool) (*AudioSession, *fakeSpeaker) {
 	}
 	a := newAudioSession(newSession(nc, Options{StartTimeout: 2 * time.Second}))
 	a.ahead, a.delay = 2205, 2205
+	a.tailGrace = 50 * time.Millisecond
 	if a.s.timing, err = listenTiming(a.s.ctl.localAddr()); err != nil {
 		t.Fatal(err)
 	}
@@ -233,6 +234,18 @@ func pcmSource(packets int) ([]byte, []int16) {
 		binary.LittleEndian.PutUint16(raw[2*i:], uint16(samples[i]))
 	}
 	return raw, samples
+}
+
+// waitRequests waits for n RTSP requests of method.
+func (f *fakeSpeaker) waitRequests(method string, n int) []*message {
+	f.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if reqs := f.requests(method); len(reqs) >= n || time.Now().After(deadline) {
+			return reqs
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 func waitAudioState(t *testing.T, a *AudioSession, state string) Status {
@@ -402,9 +415,11 @@ func TestAudioSeekRestartsAtNewSource(t *testing.T) {
 	waitClosed(t, src)
 }
 
-// An item that plays to its end is padded with silence until it played
-// out, and the silence is flushed: a speaker left to run dry ignores the
-// FLUSH and plays the next item early, then drops out to resync.
+// An item that plays to its end reports it at once, the speaker still
+// playing its last samples. With nothing appended, silence keeps the speaker
+// fed until tailGrace past the last sample, and is flushed while the speaker
+// still holds some: a speaker left to run dry ignores the FLUSH and plays
+// the next item early, then drops out to resync.
 func TestAudioEndPadsThenFlushes(t *testing.T) {
 	a, f := testAudioSession(t, true)
 	ctx := context.Background()
@@ -416,14 +431,15 @@ func TestAudioEndPadsThenFlushes(t *testing.T) {
 	if st.Reason != "ended" || st.Position != framesDuration(10*audioSPF) {
 		t.Fatalf("end status %+v, want ended at the last sample", st)
 	}
-	flushes := f.requests("FLUSH")
+	flushes := f.waitRequests("FLUSH", 1)
 	pkts := f.packets()
 	if len(flushes) != 1 {
 		t.Fatalf("%d FLUSH requests at the end, want 1", len(flushes))
 	}
 	pad := pkts[10:]
-	// Silence spans the playout delay, so the speaker still holds some.
-	if min := int(a.delay/audioSPF) - 1; len(pad) < min {
+	// Silence spans the playout delay and the grace, so the speaker still
+	// holds some.
+	if min := int((a.delay+durationFrames(a.tailGrace))/audioSPF) - 1; len(pad) < min {
 		t.Fatalf("%d silence packets after the item, want at least %d", len(pad), min)
 	}
 	for _, p := range pad {
@@ -436,12 +452,92 @@ func TestAudioEndPadsThenFlushes(t *testing.T) {
 		t.Fatalf("FLUSH RTP-Info %q, want %q", flushes[0].headers.Get("RTP-Info"), want)
 	}
 
-	if err := a.Play(ctx, io.NopCloser(bytes.NewReader(raw)), AudioOptions{}); err != nil {
+	// Appending after the flush is too late: the item starts a new stream.
+	if err := a.Play(ctx, io.NopCloser(bytes.NewReader(raw)), AudioOptions{Append: true}); err != nil {
 		t.Fatalf("Play (next): %v", err)
 	}
 	next := f.waitPackets(len(pkts) + 1)[len(pkts)]
 	if !next.marker || next.seq != last.seq+1 {
 		t.Fatalf("next item starts with marker=%t seq=%d, want a marked seq %d", next.marker, next.seq, last.seq+1)
+	}
+}
+
+// An item appended while the one before still plays its last samples
+// continues that stream: no FLUSH, no restart, no silence between, so the
+// speaker plays one after the other without a gap. Without Append the next
+// item replaces the ended one's last samples.
+func TestAudioAppendPlaysGaplessly(t *testing.T) {
+	tt := []struct {
+		name       string
+		append     bool
+		wantFlush  int
+		wantMarker bool
+	}{
+		{name: "appended", append: true},
+		{name: "not appended", wantFlush: 1, wantMarker: true},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a, f := testAudioSession(t, true)
+			// 0.5 s buffered: the tail holds silence back until 50 ms remain.
+			a.delay, a.tailMargin = 22050, 50*time.Millisecond
+			ctx := context.Background()
+			rawA, _ := pcmSource(10)
+			if err := a.Play(ctx, io.NopCloser(bytes.NewReader(rawA)), AudioOptions{}); err != nil {
+				t.Fatalf("Play: %v", err)
+			}
+			ended := waitAudioState(t, a, "stopped")
+			rawB, samplesB := pcmSource(20)
+			if err := a.Play(ctx, io.NopCloser(bytes.NewReader(rawB)), AudioOptions{Append: tc.append}); err != nil {
+				t.Fatalf("Play (next): %v", err)
+			}
+			if err := a.WaitStarted(ctx); err != nil {
+				t.Fatalf("WaitStarted: %v", err)
+			}
+			pkts := f.waitPackets(30)
+			b := pkts[10]
+			switch {
+			case b.marker != tc.wantMarker:
+				t.Fatalf("next item marker = %t, want %t", b.marker, tc.wantMarker)
+			case b.seq != pkts[9].seq+1 || b.rtp != pkts[9].rtp+audioSPF:
+				t.Fatalf("next item at seq/rtp %d/%d, want right after %d/%d", b.seq, b.rtp, pkts[9].seq, pkts[9].rtp)
+			}
+			var got []int16
+			for _, p := range pkts[10:30] {
+				got = append(got, p.pcm...)
+			}
+			if !reflect.DeepEqual(got, samplesB) {
+				t.Fatal("next item's samples differ from its source: silence or loss in between")
+			}
+			if n := len(f.requests("FLUSH")); n != tc.wantFlush {
+				t.Fatalf("%d FLUSH requests, want %d", n, tc.wantFlush)
+			}
+			if st := a.Status(); st.ItemID == ended.ItemID {
+				t.Fatalf("status still reports the ended item %s", st.ItemID)
+			}
+		})
+	}
+}
+
+// Close after an item ended lets its last samples play: the item reported
+// its end while the speaker still held them.
+func TestAudioCloseLetsTailPlay(t *testing.T) {
+	a, f := testAudioSession(t, true)
+	a.delay = 22050 // 0.5 s
+	ctx := context.Background()
+	raw, _ := pcmSource(10)
+	if err := a.Play(ctx, io.NopCloser(bytes.NewReader(raw)), AudioOptions{}); err != nil {
+		t.Fatalf("Play: %v", err)
+	}
+	waitAudioState(t, a, "stopped")
+	pkts := f.packets()
+	lastPlays := pkts[0].at.Add(framesDuration(10*audioSPF + a.delay))
+	a.Close()
+	if early := time.Until(lastPlays); early > 30*time.Millisecond {
+		t.Fatalf("Close returned %s before the last sample played", early)
+	}
+	if teardowns := f.requests("TEARDOWN"); len(teardowns) != 1 {
+		t.Fatalf("%d TEARDOWN requests, want 1", len(teardowns))
 	}
 }
 
@@ -697,7 +793,7 @@ func TestAudioUnderrunReplaysUnplayedAudio(t *testing.T) {
 		t.Fatalf("Play: %v", err)
 	}
 	waitAudioState(t, a, "stopped")
-	if n := len(f.requests("FLUSH")); n != 2 {
+	if n := len(f.waitRequests("FLUSH", 2)); n != 2 {
 		t.Fatalf("%d FLUSH requests, want 2: the underrun and the end", n)
 	}
 	pkts := f.packets()
