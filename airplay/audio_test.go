@@ -562,40 +562,72 @@ func waitClosed(t *testing.T, c *closeRecorder) {
 	}
 }
 
+// The speaker asks for packets it missed. Only those it has yet to play are
+// resent: after a stall it asks for everything it missed, and packets past
+// their time, or flushed, would play as stale audio.
 func TestAudioRetransmitResendsStoredPackets(t *testing.T) {
-	a, f := testAudioSession(t, true)
-	ctx := context.Background()
-	raw, _ := pcmSource(20)
-	if err := a.Play(ctx, io.NopCloser(bytes.NewReader(raw)), AudioOptions{}); err != nil {
-		t.Fatalf("Play: %v", err)
-	}
-	pkts := f.waitPackets(5)
-	req := make([]byte, 8)
-	req[0], req[1] = 0x80, 0xd5
-	binary.BigEndian.PutUint16(req[4:], pkts[2].seq)
-	binary.BigEndian.PutUint16(req[6:], 2)
-	if _, err := f.ctrl.WriteToUDP(req, a.ctrl.LocalAddr().(*net.UDPAddr)); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	var resent [][]byte
-	for len(resent) < 2 && time.Now().Before(deadline) {
-		resent = resent[:0]
-		for _, p := range f.controlPackets() {
-			if len(p) > 4 && p[0] == 0x80 && p[1] == 0xd6 {
-				resent = append(resent, p)
+	tt := []struct {
+		name string
+		// delay is the playout delay in frames; prepare runs before the
+		// request.
+		delay   int64
+		prepare func(t *testing.T, a *AudioSession)
+		want    int
+	}{
+		{name: "not played yet", delay: 22050, want: 2},
+		{name: "already played", delay: 2205, prepare: func(*testing.T, *AudioSession) { time.Sleep(150 * time.Millisecond) }},
+		{name: "flushed", delay: 22050, prepare: func(t *testing.T, a *AudioSession) {
+			if err := a.Pause(context.Background()); err != nil {
+				t.Fatalf("Pause: %v", err)
 			}
-		}
-		time.Sleep(5 * time.Millisecond)
+		}},
 	}
-	if len(resent) != 2 {
-		t.Fatalf("%d packets resent, want 2", len(resent))
-	}
-	for i, p := range resent {
-		want := a.stored(pkts[2].seq + uint16(i))
-		if want == nil || !bytes.Equal(p[4:], want) {
-			t.Fatalf("resent packet %d is not the stored packet seq %d", i, pkts[2].seq+uint16(i))
-		}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a, f := testAudioSession(t, true)
+			a.delay = tc.delay
+			ctx := context.Background()
+			raw, _ := pcmSource(200)
+			if err := a.Play(ctx, io.NopCloser(bytes.NewReader(raw)), AudioOptions{}); err != nil {
+				t.Fatalf("Play: %v", err)
+			}
+			pkts := f.waitPackets(5)
+			want := [][]byte{a.stored(pkts[2].seq), a.stored(pkts[3].seq)}
+			if tc.prepare != nil {
+				tc.prepare(t, a)
+			}
+			req := make([]byte, 8)
+			req[0], req[1] = 0x80, 0xd5
+			binary.BigEndian.PutUint16(req[4:], pkts[2].seq)
+			binary.BigEndian.PutUint16(req[6:], 2)
+			if _, err := f.ctrl.WriteToUDP(req, a.ctrl.LocalAddr().(*net.UDPAddr)); err != nil {
+				t.Fatal(err)
+			}
+			resent := func() [][]byte {
+				var out [][]byte
+				for _, p := range f.controlPackets() {
+					if len(p) > 4 && p[0] == 0x80 && p[1] == 0xd6 {
+						out = append(out, p)
+					}
+				}
+				return out
+			}
+			deadline := time.Now().Add(300 * time.Millisecond)
+			for len(resent()) < tc.want && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			// Give an unwanted resend time to arrive.
+			time.Sleep(50 * time.Millisecond)
+			got := resent()
+			if len(got) != tc.want {
+				t.Fatalf("%d packets resent, want %d", len(got), tc.want)
+			}
+			for i, p := range got {
+				if !bytes.Equal(p[4:], want[i]) {
+					t.Fatalf("resent packet %d is not the stored packet seq %d", i, pkts[2].seq+uint16(i))
+				}
+			}
+		})
 	}
 }
 
@@ -781,36 +813,61 @@ func (r *stallingReader) Read(p []byte) (int, error) {
 
 func (r *stallingReader) Close() error { return nil }
 
+// A source that stalls past the underrun limit restarts the stream from
+// what the speaker played. Still holding audio, the speaker gets the
+// unplayed part again. Run dry, as when the sender stalled, it gets
+// silence first: a dry shairport-sync ignores the FLUSH and plays the
+// first packets early, which must not be stale or skipped audio.
 func TestAudioUnderrunReplaysUnplayedAudio(t *testing.T) {
-	a, f := testAudioSession(t, true)
-	// 0.5 s buffered on the speaker; the source stalls past the underrun
-	// limit while the speaker still holds everything sent.
-	a.delay, a.underrun = 22050, 40*time.Millisecond
-	raw, _ := pcmSource(60)
-	src := &stallingReader{raw: raw, at: 30 * audioPacketBytes, stall: framesDuration(30*audioSPF) + 150*time.Millisecond}
-	ctx := context.Background()
-	if err := a.Play(ctx, src, AudioOptions{}); err != nil {
-		t.Fatalf("Play: %v", err)
+	tt := []struct {
+		name  string
+		delay int64
+		stall time.Duration
+		// wantSilence packets open the restart; wantSample is its first
+		// audio sample.
+		wantSilence int
+		wantSample  int16
+	}{
+		// 0.5 s buffered outlasts the stall: nothing had played yet.
+		{name: "speaker still holds audio", delay: 22050, stall: framesDuration(30*audioSPF) + 150*time.Millisecond},
+		{name: "speaker ran dry", delay: 2205, stall: 300 * time.Millisecond,
+			wantSilence: int(durationFrames(audioDryPrime) / audioSPF), wantSample: 30 * audioSPF * AudioChannels},
 	}
-	waitAudioState(t, a, "stopped")
-	if n := len(f.waitRequests("FLUSH", 2)); n != 2 {
-		t.Fatalf("%d FLUSH requests, want 2: the underrun and the end", n)
-	}
-	pkts := f.packets()
-	restart := -1
-	for i := 1; i < len(pkts); i++ {
-		if pkts[i].marker {
-			restart = i
-			break
-		}
-	}
-	if restart < 0 {
-		t.Fatal("no restarted run after the stall")
-	}
-	// Nothing had played yet: the restart must replay from the start, not
-	// skip what the flush dropped.
-	if got := pkts[restart].pcm[0]; got != 0 {
-		t.Fatalf("restart resumed at sample %d, want 0: unplayed audio skipped", got)
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a, f := testAudioSession(t, true)
+			a.delay, a.underrun = tc.delay, 40*time.Millisecond
+			raw, _ := pcmSource(60)
+			src := &stallingReader{raw: raw, at: 30 * audioPacketBytes, stall: tc.stall}
+			ctx := context.Background()
+			if err := a.Play(ctx, src, AudioOptions{}); err != nil {
+				t.Fatalf("Play: %v", err)
+			}
+			waitAudioState(t, a, "stopped")
+			if n := len(f.waitRequests("FLUSH", 2)); n != 2 {
+				t.Fatalf("%d FLUSH requests, want 2: the underrun and the end", n)
+			}
+			pkts := f.packets()
+			restart := slices.IndexFunc(pkts[1:], func(p rxPacket) bool { return p.marker }) + 1
+			if restart == 0 {
+				t.Fatal("no restarted run after the stall")
+			}
+			silent := func(p rxPacket) bool { return !slices.ContainsFunc(p.pcm, func(v int16) bool { return v != 0 }) }
+			for i := range tc.wantSilence {
+				if p := pkts[restart+i]; !silent(p) {
+					t.Fatalf("restart packet %d carries audio, want %d silent packets first", i, tc.wantSilence)
+				}
+			}
+			first := pkts[restart+tc.wantSilence]
+			switch {
+			case first.seq != pkts[restart].seq+uint16(tc.wantSilence) || first.rtp != pkts[restart].rtp+uint32(tc.wantSilence*audioSPF):
+				t.Fatalf("audio after the silence at seq/rtp %d/%d, want it right after", first.seq, first.rtp)
+			case tc.wantSilence > 0 && first.marker:
+				t.Fatal("audio after the silence starts a new stream")
+			case first.pcm[0] != tc.wantSample:
+				t.Fatalf("restart resumed at sample %d, want %d: audio repeated or skipped", first.pcm[0], tc.wantSample)
+			}
+		})
 	}
 }
 

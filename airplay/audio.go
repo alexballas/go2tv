@@ -47,6 +47,11 @@ const (
 	// speaker before it adds silence: an appended next item that comes
 	// sooner plays right after the last sample (see AudioOptions.Append).
 	audioTailMargin = 400 * time.Millisecond
+	// audioDryPrime is the silence a restart sends first when the speaker
+	// ran dry (the sender stalled): a dry shairport-sync ignores the FLUSH,
+	// plays the first packets as they arrive, then drops out to resync.
+	// Those early packets are silence; the audio follows on time.
+	audioDryPrime = 750 * time.Millisecond
 	// audioTailGrace is how long after the last sample played a tail waits
 	// for an appended item, the speaker playing silence, before it flushes.
 	audioTailGrace = 1500 * time.Millisecond
@@ -139,6 +144,9 @@ type AudioSession struct {
 type sentPacket struct {
 	seq uint16
 	pkt []byte
+	// plays is when the speaker plays it: a resend after that comes too
+	// late to help, and plays as a stale blip.
+	plays time.Time
 }
 
 // audioState is what Status reports, in frames.
@@ -374,12 +382,25 @@ func (a *AudioSession) serveControl(pc *net.UDPConn) {
 			continue
 		}
 		a.s.log.Debug("airplay audio resend request", "seq", seq, "count", count)
+		now := time.Now()
 		for i := range min(int(count), audioHistory) {
-			if pkt := a.stored(seq + uint16(i)); pkt != nil {
+			if pkt := a.resendable(seq+uint16(i), now); pkt != nil {
 				_, _ = pc.WriteToUDP(resendPacket(pkt), from)
 			}
 		}
 	}
+}
+
+// resendable is the stored packet seq when it has not played by now. A
+// speaker that ran dry, as when the sender stalled, asks for everything it
+// missed; packets past their time would play as stale audio.
+func (a *AudioSession) resendable(seq uint16, now time.Time) []byte {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if p := a.hist[seq%audioHistory]; p.pkt != nil && p.seq == seq && now.Before(p.plays) {
+		return p.pkt
+	}
+	return nil
 }
 
 func (a *AudioSession) stored(seq uint16) []byte {
@@ -615,16 +636,21 @@ func (a *AudioSession) flush() {
 	ctx, cancel := context.WithTimeout(context.Background(), a.s.opts.RequestTimeout)
 	defer cancel()
 	info := fmt.Sprintf("seq=%d;rtptime=%d", a.seq, a.rtp)
+	// What the speaker drops must not come back as a resend.
+	a.mu.Lock()
+	clear(a.hist[:])
+	a.mu.Unlock()
 	if _, err := a.s.checked(ctx, "FLUSH", a.s.rtspURI(), protoRTSP, []header{{"RTP-Info", info}}, nil); err != nil {
 		a.s.log.Debug("airplay audio flush", "err", err)
 	}
 }
 
-// sendAudio seals and sends one packet of PCM and keeps it for retransmits.
-func (a *AudioSession) sendAudio(pcm []byte, marker bool) {
+// sendAudio seals and sends one packet of PCM, which plays at plays, and
+// keeps it for retransmits.
+func (a *AudioSession) sendAudio(pcm []byte, marker bool, plays time.Time) {
 	pkt := sealAudio(a.aead, a.seq, a.rtp, a.ssrc, marker, a.nonce, alacFrame(pcm))
 	a.mu.Lock()
-	a.hist[a.seq%audioHistory] = sentPacket{seq: a.seq, pkt: pkt}
+	a.hist[a.seq%audioHistory] = sentPacket{seq: a.seq, pkt: pkt, plays: plays}
 	a.mu.Unlock()
 	if _, err := a.data.Write(pkt); err != nil {
 		a.s.log.Debug("airplay audio send", "err", err)
@@ -752,6 +778,8 @@ type streamer struct {
 	replay [][]byte
 	// base is the media frame the next run starts at.
 	base int64
+	// dry: the speaker ran dry before this restart (audioDryPrime).
+	dry bool
 }
 
 func (a *AudioSession) stream(it *audioItem, base int64) {
@@ -802,6 +830,10 @@ func (sr *streamer) run() runEnd {
 			if !r.appended {
 				r.began = now
 				a.sendSync(true, a.rtp, now)
+				if sr.dry {
+					sr.dry = false
+					sr.prime(r)
+				}
 			}
 			began, base := r.began, sr.base
 			a.update(func(st *audioState) {
@@ -820,6 +852,7 @@ func (sr *streamer) run() runEnd {
 			if late > a.underrun {
 				// The speaker is about to run dry: restart from what it played.
 				a.s.log.Debug("airplay audio underrun", "late", late)
+				sr.dry = !now.Before(r.plays(a.delay))
 				sr.rewind(r, pcm)
 				return runUnderrun
 			}
@@ -831,7 +864,7 @@ func (sr *streamer) run() runEnd {
 			}
 		}
 		rtp := a.rtp
-		a.sendAudio(pcm, r.sent == 0 && !r.appended)
+		a.sendAudio(pcm, r.sent == 0 && !r.appended, r.plays(a.delay))
 		sr.it.start(nil)
 		r.keep(pcm)
 		a.mu.Lock()
@@ -856,6 +889,12 @@ type audioRun struct {
 	// recent holds the last packets sent; recent[0] is packet first.
 	recent [][]byte
 	first  int64
+}
+
+// plays is when the next packet of the run plays: delay frames after it
+// is due to be sent.
+func (r *audioRun) plays(delay int64) time.Time {
+	return r.began.Add(framesDuration(r.sent*audioSPF + delay))
 }
 
 // keep records a sent packet. It holds enough for a pause to replay what
@@ -903,6 +942,20 @@ func (sr *streamer) sleep(t time.Time) *audioCmd {
 	case <-sr.a.s.done:
 		return &audioCmd{op: audioStop}
 	}
+}
+
+// prime sends audioDryPrime of silence ahead of run r's audio, which
+// carries on after it as appended (see audioDryPrime).
+func (sr *streamer) prime(r *audioRun) {
+	a := sr.a
+	silence := make([]byte, audioPacketBytes)
+	n := durationFrames(audioDryPrime) / audioSPF
+	for i := range n {
+		a.sendAudio(silence, i == 0, r.plays(a.delay))
+		r.sent++
+	}
+	r.began = r.began.Add(framesDuration(r.sent * audioSPF))
+	r.sent, r.appended = 0, true
 }
 
 // rewind ends run r where the speaker is: it flushes what the speaker has
@@ -1009,7 +1062,7 @@ func (sr *streamer) tail(r *audioRun) (next *audioItem, end runEnd, stop bool) {
 	silence := make([]byte, audioPacketBytes)
 	for {
 		// The next packet plays delay after it was due to be sent.
-		plays := r.began.Add(framesDuration(r.sent*audioSPF + a.delay))
+		plays := r.plays(a.delay)
 		wake := plays.Add(-margin)
 		if wake.After(giveUp) {
 			wake = giveUp
@@ -1039,7 +1092,7 @@ func (sr *streamer) tail(r *audioRun) (next *audioItem, end runEnd, stop bool) {
 			return nil, runDone, true
 		}
 		rtp := a.rtp
-		a.sendAudio(silence, false)
+		a.sendAudio(silence, false, plays)
 		r.sent++
 		if r.sent%audioSyncEvery == 0 {
 			a.sendSync(false, rtp, r.began.Add(framesDuration((r.sent-1)*audioSPF)))
