@@ -44,7 +44,8 @@ func (s *FyneScreen) airplayCompatibilityPending() bool {
 func checkAirPlayCompatibility(screen *FyneScreen, path string) {
 	fyne.Do(func() {
 		ffmpeg, deviceType := screen.ffmpegPath, screen.selectedDeviceType
-		if deviceType != devices.DeviceTypeAirPlay || path == "" || strings.Contains(path, "://") {
+		if deviceType != devices.DeviceTypeAirPlay || path == "" || strings.Contains(path, "://") || screen.selectedDevice.isAudioOnly {
+			// Speakers play what go2tv decodes: no remux or transcode.
 			return
 		}
 		kind := mediamodel.KindForPath(path)
@@ -124,7 +125,7 @@ func checkAirPlayCompatibility(screen *FyneScreen, path string) {
 // for the readiness label; "" when it plays as-is or is unknown. Called on
 // the UI thread.
 func airplayCompatibilityNote(screen *FyneScreen) string {
-	if screen.selectedDeviceType != devices.DeviceTypeAirPlay {
+	if screen.selectedDeviceType != devices.DeviceTypeAirPlay || screen.selectedDevice.isAudioOnly {
 		return ""
 	}
 	if screen.airplayCompatibilityPending() {

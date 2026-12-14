@@ -27,6 +27,7 @@ func TestAirPlayCompatibility(t *testing.T) {
 	tt := []struct {
 		name          string
 		streams       *utils.MediaStreams
+		speaker       bool
 		checks        int
 		wantProbes    int32
 		wantTranscode bool
@@ -38,6 +39,9 @@ func TestAirPlayCompatibility(t *testing.T) {
 			wantProbes: 1, wantNote: "Will remux for AirPlay"},
 		{name: "the result is cached per file", streams: remux, checks: 2,
 			wantProbes: 1, wantNote: "Will remux for AirPlay"},
+		// go2tv decodes speaker audio itself: a remux or transcode note, or a
+		// ticked Transcode, would be wrong.
+		{name: "speaker needs no decision", streams: transcode, speaker: true, checks: 1},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -54,6 +58,7 @@ func TestAirPlayCompatibility(t *testing.T) {
 			// Chromecast already checked this file; AirPlay decides on its own.
 			s.chromecastCheckedFile = path
 			s.selectedDeviceType = devices.DeviceTypeAirPlay
+			s.selectedDevice.isAudioOnly = tc.speaker
 			s.TranscodeCheckBox = widget.NewCheck("", func(on bool) { s.Transcode = on })
 
 			for range tc.checks {
