@@ -63,12 +63,21 @@ See [AirPlay](#airplay) for setup, supported receivers and limits.
 
 **GUI Mode**
 
-![](https://i.imgur.com/z2Lg3Pv.png)
-![](https://i.imgur.com/fwOGRZL.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/gui-airplay-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/gui-airplay-light.png">
+  <img alt="Go2TV GUI casting to an AirPlay device" src="assets/screenshots/gui-airplay-dark.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/gui-settings-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/gui-settings-light.png">
+  <img alt="Go2TV GUI settings" src="assets/screenshots/gui-settings-dark.png">
+</picture>
 
 **CLI Mode**
 
-![](https://i.imgur.com/BsMevHi.gif)
+![Go2TV CLI](assets/screenshots/cli.gif)
 
 **Web UI (Server Mode)**
 
