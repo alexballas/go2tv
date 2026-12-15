@@ -57,7 +57,7 @@ type FyneScreen struct {
 	tvdata                 *soapcalls.TVPayload
 	torrent                torrentUIState
 	chromecastClient       *castprotocol.CastClient
-	chromecastActionID     uint64
+	chromecastActionID     uint64 // cast-action generation, Chromecast and AirPlay
 	playbackStarting       bool
 	playbackStartCtx       context.Context
 	playbackStartCancel    context.CancelFunc
@@ -121,6 +121,8 @@ type FyneScreen struct {
 	PendingCrashPath       string
 
 	refreshDiscoverySetting func()
+
+	airplaySession
 }
 
 // Start .

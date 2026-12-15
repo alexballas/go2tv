@@ -235,7 +235,8 @@ func (b *subtitleBurn) videoFilter(copyTS bool) string {
 
 // videoArgs overlays local bitmap tracks or adds a progressive torrent PNG input.
 // Preserve input PTS, including nonzero media origins and transcoded seeks.
-func (b *subtitleBurn) videoArgs(base, tail string, audioTrack int) []string {
+// pre filters the source video before the subtitle is composed (deinterlace).
+func (b *subtitleBurn) videoArgs(pre, base, tail string, audioTrack int) []string {
 	if b.bitmap != nil {
 		// Match the subtitle canvas before scaling the composed video. Both
 		// streams use the same input timestamps, including after a seek.
@@ -248,11 +249,16 @@ func (b *subtitleBurn) videoArgs(base, tail string, audioTrack int) []string {
 			input = 1
 			args = append(args, "-i", b.bitmap.Path)
 		}
-		graph := fmt.Sprintf("[%d:s:%d][0:v:0]scale2ref[sub][video];[video][sub]overlay=eof_action=pass", input, b.bitmap.Track)
+		video := "[0:v:0]"
+		var graph string
+		if pre != "" {
+			graph, video = "[0:v:0]"+pre+"[pre];", "[pre]"
+		}
+		graph += fmt.Sprintf("[%d:s:%d]%sscale2ref[sub][video];[video][sub]overlay=eof_action=pass", input, b.bitmap.Track, video)
 		graph = joinVideoFilters(graph, base, tail) + "[out]"
 		return append(args, "-filter_complex", graph, "-map", "[out]", "-map", audioStreamMap(audioTrack))
 	}
-	graph := fmt.Sprintf("[0:v]%s[base];[1:v]setpts=PTS+%s/TB[sub];[sub][base]scale2ref[scaled][video];[video][scaled]overlay=eof_action=pass", base, strconv.FormatFloat(b.origin, 'f', -1, 64))
+	graph := fmt.Sprintf("[0:v]%s[base];[1:v]setpts=PTS+%s/TB[sub];[sub][base]scale2ref[scaled][video];[video][scaled]overlay=eof_action=pass", joinVideoFilters(pre, base), strconv.FormatFloat(b.origin, 'f', -1, 64))
 	graph = joinVideoFilters(graph, tail) + "[out]"
 	return []string{
 		"-f", "image2pipe", "-framerate", strconv.Itoa(torrentCaptionFPS),

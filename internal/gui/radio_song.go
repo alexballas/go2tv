@@ -186,6 +186,7 @@ func (s *FyneScreen) applyRadioSongTitle(generation uint64, mediaURL, title stri
 	s.mu.Unlock()
 	s.refreshRadioSongView()
 	// DLNA renderers read titles from the relayed stream's ICY metadata.
+	// AirPlay has no title channel: the title stays in go2tv's display.
 	if client := s.chromecastSessionClient(); client != nil {
 		go func() { s.logRadioError("track title", client.SetTrackTitle(title)) }()
 	}

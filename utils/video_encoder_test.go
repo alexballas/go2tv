@@ -129,6 +129,8 @@ func TestTranscodeHardwareCodecArgs(t *testing.T) {
 			{videoEncoderProfileDLNA, tc.dlna},
 			{videoEncoderProfileChromecastRaw, tc.raw},
 			{videoEncoderProfileChromecastFile, tc.file},
+			// AirPlay HLS: file bitrates plus 2s IDRs for exact segments.
+			{videoEncoderProfileAirPlay, tc.file + " -force_key_frames expr:gte(t,n_forced*2)"},
 		} {
 			t.Run(tc.codec+"/"+string(profile.name), func(t *testing.T) {
 				want := append([]string{"-c:v", tc.codec}, strings.Fields(profile.want)...)
@@ -185,6 +187,31 @@ func TestSelectTranscodeEncoderFallsBackOnProbeFailure(t *testing.T) {
 	}
 }
 
+// A failed probe (no GPU behind hevc_nvenc, busy GPU, timeout) stands for a
+// while, so items and seeks do not each wait for it, but must not disable
+// HDR output for the rest of the process.
+func TestSelectAirPlayHDREncoderRetriesFailedProbe(t *testing.T) {
+	if len(airPlayHDREncoderCandidates(runtime.GOOS)) == 0 {
+		t.Skip("no HDR encoder candidates for this platform")
+	}
+	ffmpegPath := writeFakeTranscodeFFmpeg(t)
+	t.Setenv("FAKE_SUPPORTED_CODEC", "")
+	if _, err := selectAirPlayHDREncoder(ffmpegPath); !errors.Is(err, ErrNoHDREncoder) {
+		t.Fatalf("failed probe: err %v, want ErrNoHDREncoder", err)
+	}
+	t.Setenv("FAKE_SUPPORTED_CODEC", "hevc_nvenc")
+	if _, err := selectAirPlayHDREncoder(ffmpegPath); !errors.Is(err, ErrNoHDREncoder) {
+		t.Fatalf("within the retry interval: err %v, want the failure kept", err)
+	}
+	retry := hdrEncoderRetryAfter
+	hdrEncoderRetryAfter = 0
+	t.Cleanup(func() { hdrEncoderRetryAfter = retry })
+	plan, err := selectAirPlayHDREncoder(ffmpegPath)
+	if err != nil || plan.codec != "hevc_nvenc" {
+		t.Fatalf("probe after the retry interval: plan %q err %v, want hevc_nvenc", plan.codec, err)
+	}
+}
+
 func writeFakeTranscodeFFmpeg(t *testing.T) string {
 	t.Helper()
 
@@ -201,6 +228,7 @@ if [ "$1" = "-hide_banner" ] && [ "$2" = "-encoders" ]; then
   echo " V..... h264_qsv             fake"
   echo " V..... h264_vaapi           fake"
   echo " V..... h264_videotoolbox    fake"
+  echo " V..... hevc_nvenc           fake"
   exit 0
 fi
 supported="$FAKE_SUPPORTED_CODEC"
@@ -232,6 +260,7 @@ if "%1"=="-hide_banner" if "%2"=="-encoders" (
   echo  V..... h264_qsv             fake
   echo  V..... h264_vaapi           fake
   echo  V..... h264_videotoolbox    fake
+  echo  V..... hevc_nvenc           fake
   exit /b 0
 )
 set "supported=%FAKE_SUPPORTED_CODEC%"
@@ -250,4 +279,43 @@ exit /b 1
 		t.Fatalf("write fake ffmpeg: %v", err)
 	}
 	return path
+}
+
+// Errors carry whole FFmpeg lines on one line: the tail used to cut the
+// first word ("Invalid") and keep raw newlines.
+func TestTailFFmpegStderr(t *testing.T) {
+	invalid := "[in#0 @ 0x61334c532ec0] Error opening input: Invalid data found when processing input\n" +
+		"Error opening input file fd:.\n" +
+		"Error opening input files: Invalid data found when processing input\n"
+	tt := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "empty", input: " \n", want: "no ffmpeg stderr output"},
+		{
+			name:  "drops lines that do not fit whole",
+			input: strings.Repeat("x", 200) + "\n" + invalid,
+			want: "[in#0 @ 0x61334c532ec0] Error opening input: Invalid data found when processing input; " +
+				"Error opening input file fd:.; Error opening input files: Invalid data found when processing input",
+		},
+		{
+			name:  "long last line keeps its end from a word",
+			input: "frame=1 " + strings.Repeat("word ", 60) + "fatal end\n",
+			want:  "…" + strings.Repeat("word ", 46) + "fatal end",
+		},
+		{
+			// 241 bytes: the last 240 start inside the euro sign.
+			name:  "long last line without spaces stays valid UTF-8",
+			input: "€" + strings.Repeat("é", 119) + "\n",
+			want:  "…" + strings.Repeat("é", 119),
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tailFFmpegStderr(tc.input); got != tc.want {
+				t.Fatalf("tailFFmpegStderr() = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

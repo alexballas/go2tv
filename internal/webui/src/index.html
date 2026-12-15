@@ -492,8 +492,8 @@
                   </label>
                   <p>
                     Embedded text subtitles. Burned on DLNA when transcoding;
-                    separate Chromecast captions unless burning is enabled.
-                    Applies on next load.
+                    separate Chromecast and AirPlay captions unless burning is
+                    enabled. Applies on next load.
                   </p>
                   <div id="torrent-choices" class="torrent-controls" hidden>
                     <select
@@ -668,6 +668,9 @@
                   hidden
                 ></div>
               </div>
+              <button id="pair-device" type="button" class="pair-device" hidden>
+                Pair with AirPlay device
+              </button>
               <p id="relaxed-discovery" hidden></p>
             </div>
           </section>
@@ -729,11 +732,11 @@
               <label>
                 <input id="burn-subtitles" type="checkbox" />
                 <span
-                  ><strong
-                    >Burn Chromecast Subtitles (Compatibility Fallback)</strong
+                  ><strong>Burn Subtitles (Chromecast/AirPlay)</strong
                   ><small
-                    >Requires transcoding. Preserves ASS/SSA styling and
-                    embedded fonts, including torrent subtitles.</small
+                    >Re-encodes the video (transcoding on Chromecast). Preserves
+                    ASS/SSA styling and embedded fonts, including torrent
+                    subtitles.</small
                   ></span
                 >
               </label>
@@ -780,6 +783,30 @@
         <img id="artwork-modal-image" alt="" hidden />
         <p id="artwork-modal-title"></p>
       </div>
+    </dialog>
+    <dialog id="pair-modal" aria-labelledby="pair-title">
+      <form id="pair-form" class="pair-card" method="dialog">
+        <h2 id="pair-title">Pair with AirPlay device</h2>
+        <p id="pair-message" role="status"></p>
+        <label id="pair-pin-field" class="pair-pin-field" hidden
+          ><span id="pair-pin-label">PIN</span
+          ><input
+            id="pair-pin"
+            type="text"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            pattern="[0-9]{4}"
+            maxlength="4"
+            aria-describedby="pair-message"
+        /></label>
+        <p id="pair-error" class="pair-error" role="alert" hidden></p>
+        <div class="pair-actions">
+          <button id="pair-cancel" type="button">Cancel</button>
+          <button id="pair-submit" type="submit" class="pair-submit" hidden>
+            Pair
+          </button>
+        </div>
+      </form>
     </dialog>
     <script type="module" src="/assets/__JS__"></script>
   </body>

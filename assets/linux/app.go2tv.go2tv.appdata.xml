@@ -4,7 +4,7 @@
 
   <name>Go2TV</name>
   <developer_name>Alexandros Ballas</developer_name>
-  <summary>Cast media files to Smart TVs and Chromecast devices</summary>
+  <summary>Cast media files to Smart TVs, Chromecast and AirPlay devices</summary>
 
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
@@ -20,7 +20,7 @@
   </supports>
 
   <description>
-   <p>Go2TV lets you play video, audio, and image files on your Smart TV or Chromecast device directly from your computer. It works with Smart TVs (Samsung, LG, Sony via DLNA/UPnP), Chromecast devices, BubbleUPnP, and GMediaRender. No need to copy files to a USB drive or set up a media server. Just select your file, pick your device, and play. Supports auto-discovery, transcoding for incompatible formats, external and embedded subtitles, seek support, and both GUI and CLI modes.</p>
+   <p>Go2TV lets you play video, audio, and image files on your Smart TV, Chromecast or AirPlay device directly from your computer. It works with Smart TVs (Samsung, LG, Sony via DLNA/UPnP), Chromecast devices, Apple TV, AirPlay 2 smart TVs and Macs, BubbleUPnP, and GMediaRender. No need to copy files to a USB drive or set up a media server. Just select your file, pick your device, and play. Supports auto-discovery, transcoding for incompatible formats, external and embedded subtitles, seek support, and both GUI and CLI modes.</p>
   </description>
 
   <launchable type="desktop-id">app.go2tv.go2tv.desktop</launchable>
@@ -56,6 +56,17 @@
   </branding>
 
   <releases>
+      <release version="3.0.0" date="2026-12-10" type="stable">
+        <description>
+          <ul>
+            <li>Added AirPlay casting to Apple TV, AirPlay 2 smart TVs and Macs in the desktop and Android app, the CLI, go2tv-lite and the Web UI.</li>
+            <li>AirPlay receivers are found automatically. Pairing asks for the PIN or AirPlay password once and is shared between the app, the CLI and the Web UI.</li>
+            <li>Compatible files play directly. Other files are remuxed without re-encoding where possible and transcoded only when needed. Subtitles are shown as a selectable track.</li>
+            <li>AirPlay supports pause, seek, volume, mute, playlists, loop, autoplay, internet radio, torrents and images.</li>
+          </ul>
+        </description>
+        <url type="details">https://github.com/alexballas/go2tv/releases/tag/v3.0.0</url>
+      </release>
       <release version="2.10.1" date="2026-12-08" type="stable">
         <description>
           <ul>

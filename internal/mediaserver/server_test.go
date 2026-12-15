@@ -3,12 +3,16 @@ package mediaserver
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -285,6 +289,116 @@ func TestGETHEADMethodRangeAndCallbackCoexist(t *testing.T) {
 	response.Body.Close()
 	if response.StatusCode != http.StatusNoContent || callbacks.Load() != 1 {
 		t.Fatalf("callback status=%d calls=%d", response.StatusCode, callbacks.Load())
+	}
+}
+
+func TestAirPlayMediaRouteServesTrueTypeWithoutDLNAHeaders(t *testing.T) {
+	tt := []struct {
+		name, ext, mediaType string
+		transcode            bool
+	}{
+		{"direct mp4", ".mp4", "video/mp4", false},
+		// DLNA would rewrite this type and pipe it through FFmpeg.
+		{"produced output is never re-encoded", ".mov", "video/quicktime", true},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			server := New(Config{ListenAddr: "127.0.0.1:0", Transcode: func(context.Context, http.ResponseWriter, io.ReadCloser, playback.ServerRequest) error {
+				t.Error("AirPlay media routed through the DLNA/Chromecast transcoder")
+				return nil
+			}})
+			request := mediaRequest([]byte("0123456789"), tc.ext, tc.mediaType)
+			request.Target, request.Transcode = playback.Device{Protocol: "AirPlay"}, tc.transcode
+			route := startTestServer(t, server, request)
+
+			// AVPlayer opens every item with a two-byte probe.
+			get, _ := http.NewRequest(http.MethodGet, route.URL, nil)
+			get.Header.Set("Range", "bytes=0-1")
+			get.Header.Set("getcontentFeatures.dlna.org", "1")
+			response, err := http.DefaultClient.Do(get)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(response.Body)
+			response.Body.Close()
+			if response.StatusCode != http.StatusPartialContent || string(body) != "01" || response.Header.Get("Content-Range") != "bytes 0-1/10" {
+				t.Fatalf("range status=%d body=%q range=%q", response.StatusCode, body, response.Header.Get("Content-Range"))
+			}
+			if got := response.Header.Get("Content-Type"); got != tc.mediaType {
+				t.Fatalf("content type = %q, want %q", got, tc.mediaType)
+			}
+			for _, header := range []string{"transferMode.dlna.org", "realTimeInfo.dlna.org", "contentFeatures.dlna.org"} {
+				if got := response.Header.Get(header); got != "" {
+					t.Fatalf("%s = %q on AirPlay route", header, got)
+				}
+			}
+		})
+	}
+}
+
+func TestAddDirectoryServesAirPlayHLS(t *testing.T) {
+	server := New(Config{ListenAddr: "127.0.0.1:0"})
+	// A distinctive name: TempDir's "001" can occur in the route's hashes.
+	dir := filepath.Join(t.TempDir(), "private-media-dir")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.AddDirectory(context.Background(), dir); !errors.Is(err, ErrNotStarted) {
+		t.Fatalf("AddDirectory before Listen = %v, want ErrNotStarted", err)
+	}
+	playlist := "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:6.0,\nseg_00000.m4s\n"
+	for name, data := range map[string]string{"stream.m3u8": playlist, "seg_00000.m4s": "segment-bytes"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := server.Listen(context.Background(), playback.Device{Protocol: "AirPlay"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Stop(context.Background()) })
+	route, err := server.AddDirectory(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(route.URL, "/") || route.ID == "" || strings.Contains(route.URL, filepath.Base(dir)) {
+		t.Fatalf("route = %+v", route)
+	}
+	get := func(name, byteRange string) (*http.Response, string) {
+		t.Helper()
+		request, _ := http.NewRequest(http.MethodGet, route.URL+name, nil)
+		if byteRange != "" {
+			request.Header.Set("Range", byteRange)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		return response, string(body)
+	}
+
+	response, body := get("stream.m3u8", "")
+	if response.StatusCode != http.StatusOK || response.Header.Get("Cache-Control") != "no-store" ||
+		response.Header.Get("Content-Type") != "application/vnd.apple.mpegurl" || !strings.Contains(body, "#EXT-X-START:TIME-OFFSET=0") {
+		t.Fatalf("playlist status=%d headers=%v body=%q", response.StatusCode, response.Header, body)
+	}
+	if response.Header.Get("transferMode.dlna.org") != "" {
+		t.Fatalf("DLNA header on AirPlay playlist: %v", response.Header)
+	}
+	response, body = get("seg_00000.m4s", "bytes=0-6")
+	if response.StatusCode != http.StatusPartialContent || body != "segment" {
+		t.Fatalf("segment status=%d body=%q", response.StatusCode, body)
+	}
+	if response, _ = get("missing.m4s", ""); response.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing segment status=%d", response.StatusCode)
+	}
+
+	if err := server.Remove(context.Background(), route.ID); err != nil {
+		t.Fatal(err)
+	}
+	if response, _ = get("stream.m3u8", ""); response.StatusCode != http.StatusNotFound {
+		t.Fatalf("removed playlist status=%d", response.StatusCode)
 	}
 }
 
@@ -668,5 +782,76 @@ func TestLiveRouteTranscodesStationWithTitles(t *testing.T) {
 	}
 	if got.Live == nil || got.Live.URL != "http://station.test/live" || len(titles) != 1 || titles[0] != "Song C" {
 		t.Fatalf("transcoder request = %+v, titles %q", got, titles)
+	}
+}
+
+// stalledWriter models a receiver that stopped reading: writes block until
+// a write deadline is set, as on a half-open socket.
+type stalledWriter struct {
+	header   http.Header
+	entered  chan struct{}
+	once     sync.Once
+	mu       sync.Mutex
+	deadline chan struct{}
+}
+
+func (w *stalledWriter) Header() http.Header { return w.header }
+func (w *stalledWriter) WriteHeader(int)     {}
+func (w *stalledWriter) Write([]byte) (int, error) {
+	w.once.Do(func() { close(w.entered) })
+	<-w.deadline
+	return 0, errors.New("write deadline exceeded")
+}
+
+func (w *stalledWriter) SetWriteDeadline(time.Time) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	select {
+	case <-w.deadline:
+	default:
+		close(w.deadline)
+	}
+	return nil
+}
+
+// Remove must end a segment GET blocked on a stalled receiver, or the open
+// segment keeps the remux dir from being deleted (Windows).
+func TestRemoveEndsStalledAirPlaySegmentGet(t *testing.T) {
+	server := New(Config{ListenAddr: "127.0.0.1:0"})
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "seg_00000.m4s"), make([]byte, 64<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Listen(context.Background(), playback.Device{Protocol: "AirPlay"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Stop(context.Background()) })
+	route, err := server.AddDirectory(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(route.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := &stalledWriter{header: http.Header{}, entered: make(chan struct{}), deadline: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		server.serveHTTP(w, httptest.NewRequest(http.MethodGet, u.Path+"seg_00000.m4s", nil))
+	}()
+	select {
+	case <-w.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("segment GET did not start writing")
+	}
+	if err := server.Remove(context.Background(), route.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("stalled segment GET survived Remove")
 	}
 }

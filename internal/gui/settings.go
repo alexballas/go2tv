@@ -21,6 +21,7 @@ import (
 	"github.com/alexballas/refyne/v2/widget"
 	xfilepicker "github.com/alexballas/xfilepicker/dialog"
 	"go2tv.app/go2tv/v2/devices"
+	"go2tv.app/go2tv/v2/internal/airplaycreds"
 	"go2tv.app/go2tv/v2/rtmp"
 	"go2tv.app/go2tv/v2/utils"
 )
@@ -373,8 +374,12 @@ func settingsWindow(s *FyneScreen) fyne.CanvasObject {
 	remoteSessionButton := widget.NewButton(lang.L("Open Session")+"…", func() {
 		s.openRemoteWebSessionDialog()
 	})
+	airplayPairingsButton := widget.NewButton(lang.L("Manage…"), func() {
+		showAirPlayPairingsDialog(s)
+	})
 	connectionSettings := container.NewVBox(
 		newSettingsField(lang.L("Remote Web Session"), container.NewHBox(remoteSessionButton)),
+		newSettingsField(lang.L("AirPlay Pairings"), container.NewHBox(airplayPairingsButton)),
 		widget.NewAccordion(widget.NewAccordionItem(lang.L("RTMP Server"), rtmpSettings)),
 	)
 
@@ -390,6 +395,55 @@ func settingsWindow(s *FyneScreen) fyne.CanvasObject {
 
 	return container.New(layout.NewCustomPaddedLayout(8, 8, 16, 16),
 		container.New(settingsPanelLayout{}, settingsCategories))
+}
+
+// showAirPlayPairingsDialog lists the paired AirPlay receivers. Forget, after
+// confirmation, drops a pairing: that receiver's next cast asks for a PIN
+// (or its password).
+func showAirPlayPairingsDialog(s *FyneScreen) {
+	w := s.Current
+	rows := container.NewVBox()
+	var reload func()
+	render := func(store airplaycreds.Store, recs []airplaycreds.Record, err error) {
+		rows.RemoveAll()
+		switch {
+		case err != nil:
+			rows.Add(widget.NewLabel(err.Error()))
+		case len(recs) == 0:
+			rows.Add(widget.NewLabel(lang.L("No paired AirPlay receivers")))
+		}
+		sortAirPlayPairings(recs)
+		for _, rec := range recs {
+			rows.Add(airplayPairingRow(w, rec, func() {
+				go func() {
+					err := store.Forget(rec.ReceiverID)
+					fyne.Do(func() {
+						if err != nil {
+							fynedialog.ShowError(err, w)
+						}
+						reload()
+					})
+				}()
+			}))
+		}
+		rows.Refresh()
+	}
+	reload = func() {
+		go func() {
+			// The store may read a file; keep it off the UI thread.
+			store := airplayCredentialStore(s)
+			var recs []airplaycreds.Record
+			var err error
+			if store != nil {
+				recs, err = store.List()
+			}
+			fyne.Do(func() { render(store, recs, err) })
+		}()
+	}
+	scroll := container.NewVScroll(rows)
+	scroll.SetMinSize(fyne.NewSize(360, 180))
+	fynedialog.NewCustom(lang.L("AirPlay Pairings"), lang.L("Done"), scroll, w).Show()
+	reload()
 }
 
 func showDiagnosticsSaveDialog(s *FyneScreen) {

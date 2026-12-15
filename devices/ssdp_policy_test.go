@@ -276,6 +276,9 @@ func TestChromecastDiscoveryPolicy(t *testing.T) {
 	}{
 		{"real device", net.IPv4(192, 0, 2, 40), "Living Room TV", "Living Room TV"},
 		{"forged name", net.IPv4(192, 0, 2, 41), "Cast\n• Evil [http://10.0.0.1/]", "Cast • Evil [http://10.0.0.1/]"},
+		// The mDNS client escapes TXT bytes outside printable ASCII as \DDD.
+		{"UTF-8 name", net.IPv4(192, 0, 2, 42), `Salon \"Caf\195\169\"`, `Salon "Café"`},
+		{"escaped control byte", net.IPv4(192, 0, 2, 43), `TV\010Evil`, "TV Evil"},
 		{"loopback", net.IPv4(127, 0, 0, 1), "Loop", ""},
 		{"metadata", net.IPv4(169, 254, 169, 254), "Meta", ""},
 	}

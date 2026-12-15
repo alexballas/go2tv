@@ -128,7 +128,7 @@ type FyneScreen struct {
 	activeDevice             devType
 	selectedDeviceType       string
 	chromecastClient         *castprotocol.CastClient // Active Chromecast connection
-	chromecastActionID       uint64
+	chromecastActionID       uint64                   // cast-action generation, Chromecast and AirPlay
 	imageAutoSkipID          uint64
 	State                    string
 	mediafile                string
@@ -241,6 +241,8 @@ type FyneScreen struct {
 	shutdownDone             chan struct{}
 	shutdownWaitOnce         sync.Once
 	shutdownWaitCh           chan struct{}
+
+	airplaySession
 }
 
 type droppedMediaMode uint8
@@ -512,9 +514,14 @@ func (p *FyneScreen) Fini() {
 
 		// For Chromecast, ignore gapless setting (it's DLNA-specific)
 		isChromecast := target.device.deviceType == devices.DeviceTypeChromecast
+		isAirPlay := target.device.deviceType == devices.DeviceTypeAirPlay
 		endSession := func() {
-			if isChromecast {
+			switch {
+			case isChromecast:
 				p.releaseChromecastServer()
+			case isAirPlay:
+				// Before the reset clears the device that names the client.
+				airplayEndSession(p)
 			}
 			startAfreshPlayButton(p)
 		}
@@ -542,7 +549,10 @@ func (p *FyneScreen) Fini() {
 				return
 			}
 
-			if isChromecast && p.reusableChromecastClientForDevice(target.device) != nil {
+			// Receiver sessions load the next item on the same client.
+			switch {
+			case isChromecast && p.reusableChromecastClientForDevice(target.device) != nil,
+				isAirPlay && p.reusableAirPlayClientForDevice(target.device) != nil:
 				go skipToMediaPathOnTargetAction(p, nextMediaPath, target)
 				return
 			}
@@ -554,7 +564,7 @@ func (p *FyneScreen) Fini() {
 			}
 
 			go func() {
-				if !isChromecast {
+				if !isChromecast && !isAirPlay {
 					stopActionSync(p)
 				}
 				playActionOnTarget(p, target)

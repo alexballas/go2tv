@@ -15,7 +15,9 @@ import (
 )
 
 const (
-	ProtocolVersion = 1
+	// ProtocolVersion must match exactly: parent and child are the same binary.
+	// 2 added AirPlay devices with pairing_id and pairing_mode.
+	ProtocolVersion = 2
 
 	// ParentMarker prefixes frames written by the GUI parent to child stdin.
 	ParentMarker = "GO2TV_PARENT"
@@ -26,6 +28,18 @@ const (
 	MaxFrameBytes = 256 * 1024
 	// MaxDevices bounds the device count in one discovery frame.
 	MaxDevices = 128
+	// MaxPairingIDBytes bounds an AirPlay receiver identity (pairing id or
+	// deviceid).
+	MaxPairingIDBytes = 128
+	// MaxModelBytes bounds an AirPlay receiver model.
+	MaxModelBytes = 64
+)
+
+// Device protocols allowed on the wire.
+const (
+	ProtocolDLNA       = "DLNA"
+	ProtocolChromecast = "Chromecast"
+	ProtocolAirPlay    = "AirPlay"
 )
 
 // Parent frame types.
@@ -71,6 +85,36 @@ type Device struct {
 	Protocol  string `json:"protocol"`
 	Endpoint  string `json:"endpoint"`
 	AudioOnly bool   `json:"audio_only"`
+	// PairingID is the AirPlay receiver identity keying stored pairings
+	// (never credentials). The child ignores it for other protocols.
+	PairingID string `json:"pairing_id,omitempty"`
+	// PairingMode is the announced AirPlay pairing mode (a PairingMode*
+	// value), empty when unknown. AirPlay only.
+	PairingMode string `json:"pairing_mode,omitempty"`
+	// DeviceID and Model are the announced AirPlay TXT deviceid and model,
+	// empty when unknown. DeviceID finds pairings of receivers that pair as
+	// their deviceid; Model tells a speaker that needs PTP. AirPlay only.
+	DeviceID string `json:"device_id,omitempty"`
+	Model    string `json:"model,omitempty"`
+}
+
+// AirPlay pairing modes allowed in Device.PairingMode.
+const (
+	PairingModePIN         = "pin"
+	PairingModeTransient   = "transient"
+	PairingModePassword    = "password"
+	PairingModeUnsupported = "unsupported"
+)
+
+func validPairingMode(protocol, mode string) bool {
+	switch mode {
+	case "":
+		return true
+	case PairingModePIN, PairingModeTransient, PairingModePassword, PairingModeUnsupported:
+		return protocol == ProtocolAirPlay
+	default:
+		return false
+	}
 }
 
 // ParentFrame is one control/discovery frame from the GUI parent.
@@ -99,8 +143,25 @@ func ValidateDevices(devices []Device) error {
 	}
 	seen := make(map[string]struct{}, len(devices))
 	for _, device := range devices {
-		if device.Protocol != "DLNA" && device.Protocol != "Chromecast" {
+		switch device.Protocol {
+		case ProtocolDLNA, ProtocolChromecast, ProtocolAirPlay:
+		default:
 			return fmt.Errorf("%w: protocol %q", ErrInvalidDevice, device.Protocol)
+		}
+		if !validPairingID(device.PairingID) {
+			return fmt.Errorf("%w: bad pairing id", ErrInvalidDevice)
+		}
+		if !validPairingMode(device.Protocol, device.PairingMode) {
+			return fmt.Errorf("%w: bad pairing mode", ErrInvalidDevice)
+		}
+		if (device.DeviceID != "" || device.Model != "") && device.Protocol != ProtocolAirPlay {
+			return fmt.Errorf("%w: AirPlay fields on %s", ErrInvalidDevice, device.Protocol)
+		}
+		if !validPairingID(device.DeviceID) {
+			return fmt.Errorf("%w: bad device id", ErrInvalidDevice)
+		}
+		if !validModel(device.Model) {
+			return fmt.Errorf("%w: bad model", ErrInvalidDevice)
 		}
 		if device.Name == "" {
 			return fmt.Errorf("%w: empty name", ErrInvalidDevice)
@@ -116,6 +177,30 @@ func ValidateDevices(devices []Device) error {
 		seen[key] = struct{}{}
 	}
 	return nil
+}
+
+// validPairingID accepts empty or short printable ASCII ids (TXT psi/deviceid).
+func validPairingID(id string) bool {
+	return asciiRange(id, MaxPairingIDBytes, 0x21)
+}
+
+// validModel accepts empty or short printable ASCII models; models may hold
+// spaces ("Era 300").
+func validModel(model string) bool {
+	return asciiRange(model, MaxModelBytes, 0x20)
+}
+
+// asciiRange reports whether s has at most maxLen bytes, each in [low, 0x7e].
+func asciiRange(s string, maxLen int, low byte) bool {
+	if len(s) > maxLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < low || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 func (f ParentFrame) validate() error {

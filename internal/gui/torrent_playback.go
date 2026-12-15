@@ -146,5 +146,18 @@ func (s *FyneScreen) torrentOwnsPlayback(session *torrentstream.Session, path st
 	}
 	// An established DLNA payload identifies the media independently of the
 	// current selection, which may already point at a replacement file.
-	return s.tvdata != nil && s.tvdata.MediaPath == path
+	if s.tvdata != nil && s.tvdata.MediaPath == path {
+		return true
+	}
+	if path == "" {
+		return false
+	}
+	// So does the AirPlay item (skips load without a playback startup).
+	if media, _ := s.currentAirPlayMedia(); media != nil && media.Path == path {
+		return true
+	}
+	rt := airplayRT(s)
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.hasItem && !rt.item.External && rt.item.MediaPath == path
 }

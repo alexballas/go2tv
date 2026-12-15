@@ -13,9 +13,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"go2tv.app/go2tv/v2/devices"
 	"go2tv.app/go2tv/v2/internal/controller"
 )
 
@@ -31,6 +33,14 @@ const (
 	pongWait        = 60 * time.Second
 	pingEvery       = 25 * time.Second
 	snapshotEvery   = 250 * time.Millisecond
+	// deviceRecheckEvery bounds how stale pairing capabilities can get.
+	deviceRecheckEvery = time.Second
+	// commandWait bounds one browser command.
+	commandWait = 15 * time.Second
+	// airplayCommandWait covers an AirPlay start: the macOS accept prompt, the
+	// receiver's start verdict and FFmpeg start-up. The controller gives up
+	// at 90s, so its verdict arrives first.
+	airplayCommandWait = 95 * time.Second
 )
 
 type commandFunc func(context.Context, envelope) (controller.Result, map[string]any)
@@ -43,10 +53,17 @@ type hubConfig struct {
 	pingEvery     time.Duration
 	snapshotEvery time.Duration
 	writerGate    <-chan struct{}
+	// project turns a controller snapshot into its DTO; safeSnapshot if nil.
+	project func(controller.Snapshot) snapshotDTO
+	// greet returns handler-owned state for a newly connected client.
+	greet func() []outbound
+	// acceptWait bounds how long the reader holds the next command behind an
+	// AirPlay start that has not reached the controller yet.
+	acceptWait time.Duration
 }
 
 func defaultHubConfig() hubConfig {
-	return hubConfig{writeWait: writeWait, pongWait: pongWait, pingEvery: pingEvery, snapshotEvery: snapshotEvery}
+	return hubConfig{writeWait: writeWait, pongWait: pongWait, pingEvery: pingEvery, snapshotEvery: snapshotEvery, acceptWait: acceptWait}
 }
 
 type hub struct {
@@ -61,6 +78,8 @@ type hub struct {
 	stop       chan struct{}
 	done       chan struct{}
 	wg         sync.WaitGroup
+	// forceDevices re-projects devices without a revision change.
+	forceDevices atomic.Bool
 }
 type outbound struct {
 	kind        string
@@ -78,18 +97,26 @@ type client struct {
 	once   sync.Once
 	ids    map[string]struct{}
 	order  []string
+	// running counts commands running off the reader.
+	running atomic.Int32
 }
 
-func newHub(c *controller.Controller, command commandFunc) *hub {
-	return newHubWithConfig(c, command, defaultHubConfig())
-}
 func newHubWithConfig(c snapshotController, command commandFunc, cfg hubConfig) *hub {
 	if cfg.snapshotEvery <= 0 {
 		cfg.snapshotEvery = snapshotEvery
 	}
+	if cfg.project == nil {
+		cfg.project = safeSnapshot
+	}
 	h := &hub{controller: c, command: command, cfg: cfg, clients: make(map[*client]struct{}), byIP: make(map[string]int), stop: make(chan struct{}), done: make(chan struct{})}
 	go h.snapshots()
 	return h
+}
+
+// refreshDevices republishes device capabilities on the next tick, for state
+// that lives outside the controller such as AirPlay pairings.
+func (h *hub) refreshDevices() {
+	h.forceDevices.Store(true)
 }
 
 // broadcast sends handler-owned state that has no controller revision.
@@ -174,7 +201,12 @@ func (h *hub) serve(w http.ResponseWriter, r *http.Request) {
 	h.wg.Add(2)
 	h.mu.Unlock()
 	if snapshot, err := h.controller.Snapshot(r.Context()); err == nil {
-		c.enqueue("state.snapshot", mustEnvelope("state.snapshot", "", safeSnapshot(snapshot)))
+		c.enqueue("state.snapshot", mustEnvelope("state.snapshot", "", h.cfg.project(snapshot)))
+	}
+	if h.cfg.greet != nil {
+		for _, message := range h.cfg.greet() {
+			c.enqueue(message.kind, message.data)
+		}
 	}
 	go func() { defer h.wg.Done(); c.writer() }()
 	go func() { defer h.wg.Done(); c.reader() }()
@@ -345,12 +377,112 @@ func (c *client) reader() {
 			continue
 		}
 		c.enqueue("pending", mustEnvelope("pending", message.ID, map[string]any{}))
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		result, extra := c.hub.command(ctx, message)
-		cancel()
-		c.enqueueResult(result, extra)
+		c.dispatch(message, c.hub.commandWait(message.Type))
 	}
 }
+
+func (c *client) run(ctx context.Context, message envelope, wait time.Duration) {
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	result, extra := c.hub.command(ctx, message)
+	if !result.OK() && result.Revision == 0 {
+		// Requests refused before reaching the controller (invalid payloads)
+		// carry no revision; the browser adopts it and its next command
+		// would conflict.
+		if snapshot, err := c.hub.controller.Snapshot(context.Background()); err == nil {
+			result.Revision = snapshot.Revision
+		}
+	}
+	c.enqueueResult(result, extra)
+}
+
+// maxRunning bounds the commands one client has running at once.
+const maxRunning = 16
+
+// acceptWait is hubConfig.acceptWait's default.
+const acceptWait = 2 * time.Second
+
+// dispatch runs a command off the reader, so a command waiting for a load
+// (or an AirPlay start waiting for the receiver) never holds up a Stop sent
+// after it. The reader moves on once the controller takes the command in
+// turn, keeping this client's commands in order.
+func (c *client) dispatch(message envelope, wait time.Duration) {
+	if c.running.Add(1) > maxRunning {
+		c.running.Add(-1)
+		c.enqueueResult(c.hub.fail(message.ID, controller.ErrBusy), nil)
+		return
+	}
+	if !c.hub.track() {
+		c.running.Add(-1)
+		c.enqueueResult(c.hub.fail(message.ID, controller.ErrClosed), nil)
+		return
+	}
+	accepted, done := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	ctx := controller.WithAccepted(context.Background(), func() { once.Do(func() { close(accepted) }) })
+	go func() {
+		defer c.hub.wg.Done()
+		defer c.running.Add(-1)
+		defer close(done)
+		c.run(ctx, message, wait)
+	}()
+	var bound <-chan time.Time
+	if wait > commandWait {
+		t := time.NewTimer(c.hub.cfg.acceptWait)
+		defer t.Stop()
+		bound = t.C
+	}
+	select {
+	case <-accepted:
+	case <-done:
+	case <-bound:
+	}
+}
+
+// track registers a command goroutine unless the hub is closing, so close
+// never races wg.Add with wg.Wait.
+func (h *hub) track() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	h.wg.Add(1)
+	return true
+}
+
+// fail builds a failed result at the current revision; a zero revision would
+// make the browser's next command conflict.
+func (h *hub) fail(id string, err error) controller.Result {
+	result := controller.Result{RequestID: id, Code: controller.ErrorCodeOf(err), Message: err.Error()}
+	if snapshot, snapErr := h.controller.Snapshot(context.Background()); snapErr == nil {
+		result.Revision = snapshot.Revision
+	}
+	return result
+}
+
+// commandWait gives commands that may start or restart AirPlay playback
+// time for the receiver's accept prompt and start verdict.
+func (h *hub) commandWait(kind string) time.Duration {
+	switch kind {
+	case "player.play", "player.seek", "library.play", "library.select_media", "queue.select", "radio.play":
+	default:
+		return commandWait
+	}
+	snapshot, err := h.controller.Snapshot(context.Background())
+	if err != nil {
+		return commandWait
+	}
+	for _, id := range []string{snapshot.ActiveDeviceID, snapshot.SelectedDeviceID} {
+		for _, device := range snapshot.Devices {
+			if id != "" && device.ID == id && device.Protocol == devices.DeviceTypeAirPlay {
+				return airplayCommandWait
+			}
+		}
+	}
+	return commandWait
+}
+
 func (c *client) enqueueResult(result controller.Result, extra map[string]any) {
 	if result.OK() {
 		payload := map[string]any{"revision": result.Revision}
@@ -427,11 +559,8 @@ func mustEnvelope(kind, id string, payload any) []byte {
 	return data
 }
 
-func stateUpdates(previous, current snapshotDTO) []outbound {
-	// Active playback identity has no granular protocol message.
-	if previous.ActiveDeviceID != current.ActiveDeviceID || previous.ActiveMediaName != current.ActiveMediaName || previous.ActiveStation != current.ActiveStation || previous.ActiveLive != current.ActiveLive {
-		return []outbound{{kind: "state.snapshot", data: mustEnvelope("state.snapshot", "", current)}}
-	}
+// deviceUpdates returns a state.devices message when the device list changed.
+func deviceUpdates(previous, current snapshotDTO) []outbound {
 	updates := make([]outbound, 0, 5)
 	devicesEqual := slices.EqualFunc(previous.Devices, current.Devices, func(a, b deviceDTO) bool {
 		return a.ID == b.ID && a.Label == b.Label && a.Protocol == b.Protocol && slices.Equal(a.Capabilities, b.Capabilities)
@@ -439,6 +568,15 @@ func stateUpdates(previous, current snapshotDTO) []outbound {
 	if !devicesEqual {
 		updates = append(updates, outbound{kind: "state.devices", data: mustEnvelope("state.devices", "", map[string]any{"revision": current.Revision, "devices": current.Devices})})
 	}
+	return updates
+}
+
+func stateUpdates(previous, current snapshotDTO) []outbound {
+	// Active playback identity has no granular protocol message.
+	if previous.ActiveDeviceID != current.ActiveDeviceID || previous.ActiveMediaName != current.ActiveMediaName || previous.ActiveStation != current.ActiveStation || previous.ActiveLive != current.ActiveLive {
+		return []outbound{{kind: "state.snapshot", data: mustEnvelope("state.snapshot", "", current)}}
+	}
+	updates := deviceUpdates(previous, current)
 	if !slices.Equal(previous.Queue, current.Queue) {
 		updates = append(updates, outbound{kind: "state.queue", data: mustEnvelope("state.queue", "", map[string]any{"revision": current.Revision, "queue": current.Queue})})
 	}
@@ -463,6 +601,7 @@ func (h *hub) snapshots() {
 	ticker := time.NewTicker(h.cfg.snapshotEvery)
 	defer ticker.Stop()
 	var previous snapshotDTO
+	var lastDeviceCheck time.Time
 	havePrevious := false
 	for {
 		select {
@@ -476,13 +615,23 @@ func (h *hub) snapshots() {
 				havePrevious = false
 				continue
 			}
+			// Pairings saved by the GUI, CLI or a managed child's parent and
+			// receiver info from mDNS change without a revision: re-check.
+			force := h.forceDevices.Swap(false) || time.Since(lastDeviceCheck) >= deviceRecheckEvery
 			s, err := h.controller.Snapshot(context.Background())
-			if err != nil || havePrevious && s.Revision == previous.Revision {
+			if err != nil || havePrevious && s.Revision == previous.Revision && !force {
 				continue
 			}
-			current := safeSnapshot(s)
-			updates := []outbound{{kind: "state.snapshot", data: mustEnvelope("state.snapshot", "", current)}}
-			if havePrevious {
+			lastDeviceCheck = time.Now()
+			current := h.cfg.project(s)
+			var updates []outbound
+			switch {
+			case !havePrevious:
+				updates = []outbound{{kind: "state.snapshot", data: mustEnvelope("state.snapshot", "", current)}}
+			case s.Revision == previous.Revision:
+				// Forced: only store- or mDNS-backed capabilities can differ.
+				updates = deviceUpdates(previous, current)
+			default:
 				updates = stateUpdates(previous, current)
 			}
 			previous, havePrevious = current, true

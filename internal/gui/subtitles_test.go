@@ -120,7 +120,7 @@ func TestChromecastEmbeddedSubtitleSelection(t *testing.T) {
 				if err == nil || screen.subsfile != "" || len(screen.tempFiles) != 0 {
 					t.Fatalf("failed extraction: error=%v path=%q temp=%v", err, screen.subsfile, screen.tempFiles)
 				}
-				if tc.bitmap && (!errors.Is(err, utils.ErrBitmapSubtitles) || !strings.Contains(err.Error(), "Burn Chromecast Subtitles")) {
+				if tc.bitmap && (!errors.Is(err, utils.ErrBitmapSubtitles) || !strings.Contains(err.Error(), "Burn Subtitles (Chromecast/AirPlay)")) {
 					t.Fatalf("bitmap error lacks recovery instructions: %v", err)
 				}
 				return

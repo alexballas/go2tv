@@ -8,6 +8,7 @@ import (
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/canvas"
 	"github.com/alexballas/refyne/v2/container"
+	"github.com/alexballas/refyne/v2/data/binding"
 	"github.com/alexballas/refyne/v2/layout"
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
@@ -92,6 +93,80 @@ func (l *playerButtonsLayout) Layout(objects []fyne.CanvasObject, size fyne.Size
 	}
 }
 
+// newSeekTimeline flanks the seek slider with the skip buttons and puts the
+// elapsed/total times under the track ends, so the slider gets the row's
+// width instead of sharing it with both times on narrow phones.
+func newSeekTimeline(slider fyne.CanvasObject, elapsed, total binding.String, back, forward *widget.Button) fyne.CanvasObject {
+	timeLabel := func(text binding.String, align fyne.TextAlign) fyne.CanvasObject {
+		l := widget.NewLabelWithData(text)
+		l.Alignment = align
+		return l
+	}
+	// Zero label insets let the times tuck under the slider's bottom padding.
+	times := container.NewThemeOverride(
+		container.NewGridWithColumns(2, timeLabel(elapsed, fyne.TextAlignLeading), timeLabel(total, fyne.TextAlignTrailing)),
+		liveTheme{sizes: map[fyne.ThemeSizeName]float32{theme.SizeNameInnerPadding: 0}},
+	)
+	return container.NewBorder(nil, nil,
+		container.NewThemeOverride(back, seekTheme), container.NewThemeOverride(forward, seekTheme),
+		container.New(&sliderTimesLayout{}, container.NewThemeOverride(slider, seekSliderTheme), times))
+}
+
+// sliderTimesLayout stacks the slider over its times row, inset to line the
+// times up with the thumb's end positions.
+type sliderTimesLayout struct{}
+
+func (*sliderTimesLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	slider, times := objects[0].MinSize(), objects[1].MinSize()
+	pad := theme.InnerPadding()
+	return fyne.NewSize(max(slider.Width, times.Width+2*pad), slider.Height-pad+times.Height)
+}
+
+func (*sliderTimesLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	slider, times := objects[0], objects[1]
+	pad := theme.InnerPadding()
+	sliderHeight := slider.MinSize().Height
+	timesHeight := times.MinSize().Height
+	top := max(0, (size.Height-(sliderHeight-pad+timesHeight))/2)
+	slider.Move(fyne.NewPos(0, top))
+	slider.Resize(fyne.NewSize(size.Width, sliderHeight))
+	times.Move(fyne.NewPos(pad, top+sliderHeight-pad))
+	times.Resize(fyne.NewSize(max(0, size.Width-2*pad), timesHeight))
+}
+
+// newRadioRow shows the live station's song over its detail line. Tight label
+// insets keep the two lines close to one row's height.
+func newRadioRow(song, detail fyne.CanvasObject) fyne.CanvasObject {
+	return container.NewThemeOverride(container.New(layout.NewCustomPaddedVBoxLayout(0), song, detail),
+		liveTheme{sizes: map[fyne.ThemeSizeName]float32{theme.SizeNameInnerPadding: 2}})
+}
+
+// newPlayerRows overlays the player bar's alternative top rows (timeline,
+// status, radio song); the caller shows one at a time.
+func newPlayerRows(rows ...fyne.CanvasObject) fyne.CanvasObject {
+	return container.New(&playerRowsLayout{}, rows...)
+}
+
+// playerRowsLayout reserves the tallest row's size, hidden rows included, so
+// swapping rows never resizes the bar. Each row is centered at its own height.
+type playerRowsLayout struct{}
+
+func (*playerRowsLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	var size fyne.Size
+	for _, o := range objects {
+		size = size.Max(o.MinSize())
+	}
+	return size
+}
+
+func (*playerRowsLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	for _, o := range objects {
+		h := min(o.MinSize().Height, size.Height)
+		o.Move(fyne.NewPos(0, (size.Height-h)/2))
+		o.Resize(fyne.NewSize(size.Width, h))
+	}
+}
+
 // playerBar is the rounded card holding the timeline and player buttons.
 type playerBar struct {
 	widget.BaseWidget
@@ -163,13 +238,19 @@ var pillTheme = playerTheme{liveTheme{
 }}
 
 // seekTheme is pillTheme with larger icons for the seek buttons flanking the
-// timeline; their height stays within the reserved two-line radio row.
+// timeline.
 var seekTheme = playerTheme{liveTheme{
 	colors: pillTheme.colors,
 	sizes: map[fyne.ThemeSizeName]float32{
 		theme.SizeNameInputRadius: pillRadius,
 		theme.SizeNameInlineIcon:  28,
 	},
+}}
+
+// seekSliderTheme draws the unplayed track like the bar's buttons; the default
+// input color matches the card and hides how far the track reaches.
+var seekSliderTheme = playerTheme{liveTheme{
+	colors: map[fyne.ThemeColorName]fyne.ThemeColorName{theme.ColorNameInputBackground: theme.ColorNameButton},
 }}
 
 type playerTheme struct{ liveTheme }

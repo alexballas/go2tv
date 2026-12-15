@@ -34,6 +34,46 @@ func TestErrorContract(t *testing.T) {
 		})
 	}
 
+	// Clients act on these codes (e.g. open pairing) and show the message;
+	// session failures also surface it as the snapshot LastError.
+	userFacing := []struct {
+		name      string
+		err       error
+		code      ErrorCode
+		message   string
+		lastError bool
+	}{
+		{"pairing required", playback.ErrPairingRequired, CodePairingRequired, "pair with this AirPlay device first", true},
+		{"unsupported", playback.ErrUnsupported, CodeUnsupported, "not supported by this device", false},
+		{"receiver never started", playback.ErrAirPlayNotStarted, CodeUnplayable, "device could not play this media", true},
+		// Missing FFmpeg stays "unsupported" but must not blame the device.
+		{"missing FFmpeg", fmt.Errorf("%w: %w", playback.ErrUnsupported, playback.ErrFFmpegRequired), CodeUnsupported, "FFmpeg is needed to play this media on this device", false},
+		// A file FFmpeg cannot read names the file, not the device.
+		{"not media", fmt.Errorf("%w: %w", playback.ErrUnsupported, playback.ErrNotMedia), CodeUnsupported, "not a playable media file", true},
+		// Video found in a file named as audio (speaker probe).
+		{"speaker refused video", ErrAudioOnly, CodeAudioOnly, "device supports audio only", true},
+		{"accept prompt unanswered", playback.ErrNotAccepted, CodeInternal, "accept the AirPlay request on the device, then try again", true},
+		// An unreachable media server must point at the network, not the codec.
+		{"media server unreachable", playback.ErrAirPlayCannotFetch, CodeInternal, "device could not load the media; check that a firewall is not blocking go2tv", true},
+		// PTP speaker failures fixable on this computer: never "unsupported".
+		{"PTP ports taken", playback.ErrAirPlayPTPPorts, CodeInternal, "speaker needs UDP ports 319 and 320, which go2tv could not open; quit apps that use them (shairport-sync, OwnTone) or see the README", true},
+		{"PTP speaker silent", playback.ErrAirPlayNoPTPReply, CodeInternal, "speaker did not answer PTP timing; check that a firewall allows UDP ports 319 and 320", true},
+		// A non-Apple receiver's refusal has no accept prompt to point at.
+		{"setup refused", playback.ErrAirPlaySetupRefused, CodeInternal, "device refused the AirPlay session; it may not support this kind of stream, such as video on a speaker", true},
+	}
+	for _, tt := range userFacing {
+		t.Run(tt.name, func(t *testing.T) {
+			err := fmt.Errorf("adapter: %w", tt.err)
+			result := fail("request", 1, err)
+			if result.Code != tt.code || result.Message != tt.message || ErrorCodeOf(result.Err()) != tt.code {
+				t.Fatalf("result = %#v, err = %v", result, result.Err())
+			}
+			if tt.lastError && playbackFailure(err) != tt.message {
+				t.Fatalf("LastError = %q", playbackFailure(err))
+			}
+		})
+	}
+
 	result := fail("request", 7, ErrConflict)
 	if result.RequestID != "request" || result.Revision != 7 || result.Code != CodeConflict {
 		t.Fatalf("result = %#v", result)
@@ -145,7 +185,7 @@ func TestCanceledPlayDoesNotStart(t *testing.T) {
 	before, _ := c.Snapshot(context.Background())
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
-	result := c.Play(ctx, PlayRequest{Mutation: Mutation{RequestID: "expired"}})
+	result := c.Play(ctx, PlayRequest{RequestID: "expired"})
 	if result.Code != CodeDeadline || result.RequestID != "expired" {
 		t.Fatalf("result = %#v", result)
 	}

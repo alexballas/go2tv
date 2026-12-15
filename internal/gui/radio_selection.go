@@ -178,8 +178,9 @@ func (r *radioView) useRadioStation() {
 				})
 				return
 			}
-			// Chromecast swaps stations with one LOAD on the running receiver.
-			replace = resume && sameRadio && r.screen.chromecastRadioReplaceable()
+			// Chromecast swaps stations with one LOAD on the running receiver;
+			// AirPlay loads the new station on its client.
+			replace = resume && sameRadio && (r.screen.chromecastRadioReplaceable() || r.screen.airplayRadioReplaceable())
 			if !replace {
 				stopActionSync(r.screen)
 			}
@@ -214,6 +215,19 @@ func (r *radioView) useRadioStation() {
 			}
 		})
 	}()
+}
+
+// airplayRadioReplaceable reports a playing AirPlay cast on the selected
+// receiver whose client the next station can reuse (no redial, no macOS
+// accept prompt).
+func (s *FyneScreen) airplayRadioReplaceable() bool {
+	if done := s.cancelPlaybackStartup(); done != nil {
+		<-done
+	}
+	if s.getScreenState() != "Playing" {
+		return false
+	}
+	return airplayClientOwnsDevice(s.activeAirPlayClient(), s.selectedDevice)
 }
 
 func (s *FyneScreen) resetRadioSelection(station radiobrowser.Station) {

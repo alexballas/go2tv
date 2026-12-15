@@ -95,7 +95,7 @@ func smokeManagedChildPipes(t *testing.T, binary string) {
 	}()
 
 	// CRLF framing must be accepted.
-	initial := "GO2TV_PARENT {\"protocol_version\":1,\"type\":\"discovery.snapshot\",\"revision\":1,\"devices\":[]}\r\n"
+	initial := "GO2TV_PARENT {\"protocol_version\":2,\"type\":\"discovery.snapshot\",\"revision\":1,\"devices\":[]}\r\n"
 	if _, err := io.WriteString(stdin, initial); err != nil {
 		t.Fatal(err)
 	}

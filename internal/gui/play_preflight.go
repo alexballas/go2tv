@@ -26,7 +26,8 @@ func playbackPreflight(
 	if !hasMedia {
 		return playbackPreflightMissingMedia
 	}
-	if deviceType == devices.DeviceTypeChromecast {
+	// Only DLNA needs its AVTransport control URL; casts need an address.
+	if deviceType != devices.DeviceTypeDLNA {
 		if deviceAddress == "" {
 			return playbackPreflightMissingDevice
 		}

@@ -14,6 +14,10 @@ import (
 // restarts once instead of once per press.
 const skipSettle = 450 * time.Millisecond
 
+// airplaySeekTo seeks the AirPlay cast for the slider, skip buttons and
+// MPRIS; a test seam.
+var airplaySeekTo = airplaySeek
+
 // skipState is owned by the UI thread.
 type skipState struct {
 	target  int
@@ -83,6 +87,11 @@ func seekToPosition(s *FyneScreen, seconds int) {
 		return
 	}
 	defer release()
+	if s.activeAirPlayClient() != nil {
+		// Native seek, or an HLS restart beyond what is produced.
+		_ = airplaySeekTo(s, seconds)
+		return
+	}
 	if client := s.activeChromecastPlaybackClient(); client != nil {
 		if s.mediaDuration > 0 {
 			chromecastTranscodedSeek(s, seconds)

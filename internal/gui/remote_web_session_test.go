@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"go2tv.app/go2tv/v2/airplay"
 	"go2tv.app/go2tv/v2/devices"
 	"go2tv.app/go2tv/v2/internal/managedsession"
 )
@@ -441,7 +442,7 @@ func TestRemoteSessionMalformedReadinessFails(t *testing.T) {
 	go func() { started <- h.manager.Start(context.Background(), validRemoteConfig(t), h.lease()) }()
 	process := <-h.processes
 	process.awaitFrame(t, 5*time.Second)
-	if _, err := process.stdoutChild.Write([]byte("GO2TV_MANAGED {\"protocol_version\":1,\"type\":\"ready\"}\n")); err != nil {
+	if _, err := process.stdoutChild.Write([]byte("GO2TV_MANAGED {\"protocol_version\":2,\"type\":\"ready\"}\n")); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -604,5 +605,63 @@ func TestWireDevicesFiltersAndBounds(t *testing.T) {
 	}
 	if got := len(wireDevices(oversized)); got != managedsession.MaxDevices {
 		t.Fatalf("bounded wire devices = %d, want %d", got, managedsession.MaxDevices)
+	}
+}
+
+// The managed child finds GUI pairings by the receiver id sent on the wire.
+func TestWireDevicesCarriesAirPlayIdentity(t *testing.T) {
+	t.Parallel()
+	tt := []struct {
+		name string
+		in   devices.Device
+		// info is the mDNS announcement; nil = not announced.
+		info     *airplay.ReceiverInfo
+		want     bool
+		wantID   string
+		wantMode string
+		// wantDeviceID and wantModel reach the child for pairing lookups
+		// and the PTP decision.
+		wantDeviceID, wantModel string
+	}{
+		{name: "airplay keeps pairing id", in: devices.Device{ID: "AA:BB:CC:DD:EE:FF", Name: "Mac", Addr: "http://192.168.1.40:7000", Type: devices.DeviceTypeAirPlay}, want: true, wantID: "AA:BB:CC:DD:EE:FF"},
+		// The child has no mDNS: without the mode it badges every unpaired
+		// receiver as needing a PIN.
+		{name: "airplay carries announced pairing mode", in: devices.Device{ID: "AA:BB:CC:DD:EE:FF", Name: "TV", Addr: "http://192.168.1.41:7000", Type: devices.DeviceTypeAirPlay}, info: &airplay.ReceiverInfo{Features: airplay.Features{1 << airplay.FeatureSystemPairing}}, want: true, wantID: "AA:BB:CC:DD:EE:FF", wantMode: managedsession.PairingModeTransient},
+		{name: "airplay carries announced deviceid and model", in: devices.Device{ID: "PSI-1", Name: "Pi", Addr: "http://192.168.1.42:7000", Type: devices.DeviceTypeAirPlay}, info: &airplay.ReceiverInfo{DeviceID: "B8:27:EB:52:99:F0", Model: "ShairportSync"}, want: true, wantID: "PSI-1", wantMode: managedsession.PairingModePIN, wantDeviceID: "B8:27:EB:52:99:F0", wantModel: "ShairportSync"},
+		// One bad TXT value must not drop the valid ones: the pairing id
+		// finds the stored pairing, the mode spares a PIN prompt.
+		{name: "airplay bad model keeps device and valid fields", in: devices.Device{ID: "PSI-1", Name: "Pi", Addr: "http://192.168.1.42:7000", Type: devices.DeviceTypeAirPlay}, info: &airplay.ReceiverInfo{DeviceID: "B8:27:EB:52:99:F0", Model: "bad\x00model", Features: airplay.Features{1 << airplay.FeatureSystemPairing}}, want: true, wantID: "PSI-1", wantMode: managedsession.PairingModeTransient, wantDeviceID: "B8:27:EB:52:99:F0"},
+		{name: "airplay bad id keeps device and valid fields", in: devices.Device{ID: "bad id", Name: "Mac", Addr: "http://192.168.1.40:7000", Type: devices.DeviceTypeAirPlay}, info: &airplay.ReceiverInfo{Model: "Mac14,3", Features: airplay.Features{1 << airplay.FeatureSystemPairing}}, want: true, wantMode: managedsession.PairingModeTransient, wantModel: "Mac14,3"},
+		{name: "airplay bad endpoint dropped", in: devices.Device{ID: "AA:BB", Name: "Mac", Addr: "192.168.1.40:7000", Type: devices.DeviceTypeAirPlay}},
+		{name: "chromecast id not sent", in: devices.Device{ID: "cc-uuid", Name: "Cast", Addr: "http://192.168.1.30:8009", Type: devices.DeviceTypeChromecast}, want: true},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wire := wireDevicesWith([]devices.Device{tc.in}, func(devices.Device) (airplay.ReceiverInfo, bool) {
+				if tc.info == nil {
+					return airplay.ReceiverInfo{}, false
+				}
+				return *tc.info, true
+			})
+			if !tc.want {
+				if len(wire) != 0 {
+					t.Fatalf("wire = %+v, want dropped", wire)
+				}
+				return
+			}
+			if len(wire) != 1 {
+				t.Fatalf("wire = %+v, want 1 device", wire)
+			}
+			got := wire[0]
+			if got.Protocol != tc.in.Type || got.Endpoint != tc.in.Addr || got.PairingID != tc.wantID || got.PairingMode != tc.wantMode ||
+				got.DeviceID != tc.wantDeviceID || got.Model != tc.wantModel {
+				t.Fatalf("wire = %+v, want protocol %q endpoint %q pairing id %q mode %q deviceid %q model %q",
+					got, tc.in.Type, tc.in.Addr, tc.wantID, tc.wantMode, tc.wantDeviceID, tc.wantModel)
+			}
+			if err := managedsession.ValidateDevices(wire); err != nil {
+				t.Fatalf("ValidateDevices: %v", err)
+			}
+		})
 	}
 }

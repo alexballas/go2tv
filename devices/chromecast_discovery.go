@@ -3,8 +3,6 @@ package devices
 import (
 	"context"
 	"fmt"
-	"io"
-	"log"
 	"net"
 	"net/netip"
 	"strconv"
@@ -18,14 +16,6 @@ import (
 const (
 	// CapabilityVideoOut is the bitmask for video output capability (bit 0)
 	CapabilityVideoOut = 1
-	// mDNS query timeout per request
-	chromecastQueryTimeout = 750 * time.Millisecond
-	// Faster polling while cache is empty for quick first discovery
-	chromecastPollIntervalFast = time.Second
-	// Slower polling once at least one device is known to reduce network load
-	chromecastPollIntervalSlow = 4 * time.Second
-	// Interface refresh cadence for add/remove changes
-	chromecastIfaceRefreshInterval = 20 * time.Second
 	// mDNS answers are unsolicited, so the cache is bounded: a host advertising
 	// many entries cannot crowd out real devices, which share one IP per device
 	// plus its cast groups on other ports.
@@ -43,8 +33,7 @@ var (
 	chromeCastDevices = make(map[string]castDevice)
 	ccMu              sync.Mutex
 	// ccRound counts completed mDNS query rounds; guarded by ccMu.
-	ccRound      uint64
-	ccWarmupOnce sync.Once
+	ccRound uint64
 )
 
 type castDevice struct {
@@ -81,7 +70,8 @@ func upsertChromecastFromMDNSEntry(entry *mdns.ServiceEntry) {
 	if idx := strings.Index(friendlyName, "._googlecast"); idx > 0 {
 		friendlyName = friendlyName[:idx]
 	}
-	friendlyName = sanitizeDeviceName(friendlyName)
+	// fn= values and instance labels arrive DNS-escaped (UTF-8 as \DDD).
+	friendlyName = sanitizeDeviceName(unescapeDNS(friendlyName))
 
 	isAudioOnly := false
 	for _, txt := range entry.InfoFields {
@@ -124,11 +114,17 @@ func chromecastCacheFull(host string) bool {
 	}
 	perIP := 0
 	for address := range chromeCastDevices {
-		if h, _, err := net.SplitHostPort(address); err == nil && h == host {
+		if onHost(address, host) {
 			perIP++
 		}
 	}
 	return perIP >= maxChromecastsPerIP
+}
+
+// onHost reports whether the "host:port" addr is on host.
+func onHost(addr, host string) bool {
+	h, _, err := net.SplitHostPort(addr)
+	return err == nil && h == host
 }
 
 // finishChromecastRound records a completed mDNS query round and expires
@@ -151,70 +147,24 @@ func finishChromecastRound() {
 	}
 }
 
-func warmupChromecastCache(timeout time.Duration) {
-	warmupChromecastCacheContext(context.Background(), timeout)
+// chromecastBrowser browses _googlecast._tcp.
+var chromecastBrowser = &mdnsBrowser{
+	label:       "Chromecast",
+	service:     "_googlecast._tcp",
+	upsert:      upsertChromecastFromMDNSEntry,
+	finishRound: finishChromecastRound,
+	notify:      func() { feed.notifyChromecastScan() },
+	count:       chromecastCount,
+}
+
+func chromecastCount() int {
+	ccMu.Lock()
+	defer ccMu.Unlock()
+	return len(chromeCastDevices)
 }
 
 func warmupChromecastCacheContext(ctx context.Context, timeout time.Duration) {
-	interfaces := getActiveNetworkInterfaces()
-
-	entriesCh := make(chan *mdns.ServiceEntry, 256)
-	doneCh := make(chan struct{})
-	go func() {
-		defer close(doneCh)
-		for entry := range entriesCh {
-			upsertChromecastFromMDNSEntry(entry)
-		}
-	}()
-
-	queryIface := func(iface *net.Interface) {
-		params := mdns.DefaultParams("_googlecast._tcp")
-		params.Entries = entriesCh
-		params.Timeout = timeout
-		params.DisableIPv6 = true
-		params.WantUnicastResponse = true
-		params.Logger = log.New(io.Discard, "", 0)
-		params.Interface = iface
-		if ctx.Err() == nil {
-			withMulticastGuard(func() {
-				_ = mdns.Query(params)
-			})
-		}
-	}
-
-	if len(interfaces) > 0 {
-		var wg sync.WaitGroup
-		for _, iface := range interfaces {
-			wg.Add(1)
-			go func(iface net.Interface) {
-				defer wg.Done()
-				queryIface(&iface)
-			}(iface)
-		}
-		wg.Wait()
-	} else {
-		queryIface(nil)
-	}
-
-	close(entriesCh)
-	<-doneCh
-	finishChromecastRound()
-	feed.notifyChromecastScan()
-
-	ccMu.Lock()
-	deviceCount := len(chromeCastDevices)
-	ccMu.Unlock()
-	discoveryDebugf("Chromecast warmup interfaces=%d timeout=%s devices=%d", len(interfaces), timeout, deviceCount)
-}
-
-func currentChromecastPollInterval() time.Duration {
-	ccMu.Lock()
-	hasDevices := len(chromeCastDevices) > 0
-	ccMu.Unlock()
-	if hasDevices {
-		return chromecastPollIntervalSlow
-	}
-	return chromecastPollIntervalFast
+	chromecastBrowser.warmup(ctx, timeout)
 }
 
 // StartChromecastDiscoveryLoop continuously discovers Chromecast devices on the local network using mDNS.
@@ -222,173 +172,8 @@ func currentChromecastPollInterval() time.Duration {
 // Discovered devices are stored in a global map with their network addresses as keys.
 // The function runs background goroutines to handle device discovery and health checking.
 func StartChromecastDiscoveryLoop(ctx context.Context) {
-	go discoverChromecastDevices(ctx)
+	go chromecastBrowser.run(ctx)
 	go healthCheckChromecastDevices(ctx)
-}
-
-// discoverChromecastDevices continuously browses for Chromecast devices using mDNS.
-// It queries on all active network interfaces to handle Windows systems with multiple
-// adapters (VPN, Hyper-V, Docker, etc.) where the OS default interface may not be
-// the one connected to the Chromecast network.
-func discoverChromecastDevices(ctx context.Context) {
-	const googlecastService = "_googlecast._tcp"
-
-	startPollingWorker := func(parent context.Context, iface *net.Interface) context.CancelFunc {
-		entriesCh := make(chan *mdns.ServiceEntry, 256)
-		workerCtx, cancel := context.WithCancel(parent)
-
-		go func() {
-			for {
-				select {
-				case <-workerCtx.Done():
-					return
-				case entry := <-entriesCh:
-					upsertChromecastFromMDNSEntry(entry)
-				}
-			}
-		}()
-
-		go func() {
-			pollTimer := time.NewTimer(0)
-			defer pollTimer.Stop()
-
-			for {
-				select {
-				case <-workerCtx.Done():
-					return
-				case <-pollTimer.C:
-				}
-
-				params := mdns.DefaultParams(googlecastService)
-				params.Entries = entriesCh
-				params.Timeout = chromecastQueryTimeout
-				params.DisableIPv6 = true
-				params.WantUnicastResponse = true
-				params.Logger = log.New(io.Discard, "", 0)
-				if iface != nil {
-					params.Interface = iface
-				}
-				var queryErr error
-				withMulticastGuard(func() {
-					queryErr = mdns.Query(params)
-				})
-				// A failing interface must not age the cache: only completed
-				// queries count towards expiry.
-				if queryErr == nil {
-					finishChromecastRound()
-				}
-				feed.notifyChromecastScan()
-
-				pollTimer.Reset(currentChromecastPollInterval())
-			}
-		}()
-
-		return cancel
-	}
-
-	pollWorkers := make(map[int]context.CancelFunc)
-	refresh := func() {
-		interfaces := getActiveNetworkInterfaces()
-
-		active := make(map[int]net.Interface, len(interfaces))
-		for _, iface := range interfaces {
-			active[iface.Index] = iface
-
-			if _, ok := pollWorkers[iface.Index]; ok {
-				continue
-			}
-
-			pollIface := iface
-			pollWorkers[iface.Index] = startPollingWorker(ctx, &pollIface)
-			discoveryDebugf("Chromecast discovery interface added name=%q index=%d", iface.Name, iface.Index)
-		}
-
-		for idx, cancel := range pollWorkers {
-			if idx == -1 {
-				continue
-			}
-			if _, ok := active[idx]; !ok {
-				discoveryDebugf("Chromecast discovery interface removed index=%d", idx)
-				cancel()
-				delete(pollWorkers, idx)
-			}
-		}
-
-		if len(interfaces) == 0 {
-			if _, ok := pollWorkers[-1]; ok {
-				return
-			}
-			pollWorkers[-1] = startPollingWorker(ctx, nil)
-			discoveryDebugf("Chromecast discovery fallback worker enabled")
-		} else if cancel, ok := pollWorkers[-1]; ok {
-			discoveryDebugf("Chromecast discovery fallback worker disabled")
-			cancel()
-			delete(pollWorkers, -1)
-		}
-	}
-
-	ccWarmupOnce.Do(func() {
-		warmupChromecastCache(chromecastQueryTimeout)
-	})
-
-	refresh()
-
-	refreshTicker := time.NewTicker(chromecastIfaceRefreshInterval)
-	defer refreshTicker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			for _, cancel := range pollWorkers {
-				cancel()
-			}
-			return
-		case <-refreshTicker.C:
-			refresh()
-		}
-	}
-}
-
-// getActiveNetworkInterfaces returns all network interfaces that are up,
-// multicast-capable, not loopback, and have an IPv4 address. This is used to query mDNS on
-// all possible interfaces where Chromecast devices might be reachable.
-func getActiveNetworkInterfaces() []net.Interface {
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		return nil
-	}
-
-	var active []net.Interface
-	for _, iface := range interfaces {
-		// Skip down, loopback, or non-multicast interfaces.
-		if iface.Flags&net.FlagUp == 0 ||
-			iface.Flags&net.FlagLoopback != 0 ||
-			iface.Flags&net.FlagMulticast == 0 {
-			continue
-		}
-
-		// Check if interface has an IPv4 address
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-
-		hasIPv4 := false
-		for _, addr := range addrs {
-			if ipnet, ok := addr.(*net.IPNet); ok {
-				if ipnet.IP.To4() != nil && !ipnet.IP.IsLoopback() {
-					hasIPv4 = true
-					break
-				}
-			}
-		}
-
-		if hasIPv4 {
-			active = append(active, iface)
-		}
-	}
-
-	return active
 }
 
 // healthCheckChromecastDevices periodically checks if cached Chromecast devices are still alive

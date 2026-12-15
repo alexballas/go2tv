@@ -2,7 +2,7 @@
 
 **In all interactions and commit messages, be extremely concise and sacrifice grammar for the sake of concision.**
 
-Go2TV casts local/remote media, torrents, internet radio and live streams to DLNA and Chromecast devices. Fyne GUI (desktop + Android), BubbleTea/TCell CLI, and headless server mode with a browser Web UI. Optional runtime dep: ffmpeg.
+Go2TV casts local/remote media, torrents, internet radio and live streams to DLNA, Chromecast and AirPlay 2 devices. Fyne GUI (desktop + Android), BubbleTea/TCell CLI, and headless server mode with a browser Web UI. Optional runtime dep: ffmpeg.
 
 ## Commands
 
