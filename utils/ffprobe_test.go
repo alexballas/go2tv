@@ -2,6 +2,7 @@ package utils
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -204,24 +205,38 @@ func TestGetMediaStreamsWithFFprobe(t *testing.T) {
 }
 
 // A VBR MP3 without a Xing header has a bitrate-guessed duration, which
-// AirPlay receivers seek wrongly; one with the header does not.
+// AirPlay receivers seek wrongly; one with the header does not. A CBR MP3
+// without an Info header is exact, so it needs no copy.
 func TestGetMediaStreamsDurationEstimated(t *testing.T) {
 	ffmpeg := requireFFmpegTools(t)
+	const (
+		vbr = "-q:a 2"
+		cbr = "-b:a 128k"
+		// Silent then loud: the opening frames share one bitrate.
+		quietIntro = "aevalsrc=exprs='if(lt(t,20),0,0.5*random(0))':d=24"
+	)
 	tt := []struct {
 		name   string
+		src    string
+		enc    string
 		xing   string
 		reader bool
 		want   bool
 	}{
-		{name: "xing header", xing: "1"},
-		{name: "no xing header", xing: "0", want: true},
-		{name: "no xing header from a reader", xing: "0", reader: true, want: true},
+		{name: "xing header", enc: vbr, xing: "1"},
+		{name: "vbr without xing header", enc: vbr, xing: "0", want: true},
+		{name: "vbr without xing header from a reader", enc: vbr, xing: "0", reader: true, want: true},
+		{name: "vbr with a constant-rate intro", src: quietIntro, enc: vbr, xing: "0", want: true},
+		{name: "cbr without info header", enc: cbr, xing: "0"},
+		{name: "cbr without info header from a reader", enc: cbr, xing: "0", reader: true},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			media := filepath.Join(t.TempDir(), "song.mp3")
-			cmd := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=d=3",
-				"-c:a", "libmp3lame", "-q:a", "2", "-write_xing", tc.xing, media)
+			src := cmp.Or(tc.src, "sine=d=3")
+			args := []string{"-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", src, "-c:a", "libmp3lame"}
+			args = append(args, strings.Fields(tc.enc)...)
+			cmd := exec.Command(ffmpeg, append(args, "-write_xing", tc.xing, media)...)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Skipf("ffmpeg cannot build fixture: %v: %s", err, out)
 			}

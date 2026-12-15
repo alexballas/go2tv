@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -417,9 +418,10 @@ type MediaStreams struct {
 	FormatNames []string
 	// Duration in seconds; 0 when unknown.
 	Duration float64
-	// DurationEstimated: FFmpeg guessed Duration from the bitrate, as for an
-	// MP3 without a Xing/VBRI header. Players then map seek times to byte
-	// offsets with that guess and land in the wrong place.
+	// DurationEstimated: FFmpeg guessed Duration from the bitrate, as for a
+	// VBR MP3 without a Xing/VBRI header. Players then map seek times to byte
+	// offsets with that guess and land in the wrong place. A local CBR MP3
+	// is exempt: its guess is exact.
 	DurationEstimated bool
 	Video             *VideoStream
 	Audio             []AudioStream
@@ -635,7 +637,8 @@ func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Read
 		if err != nil {
 			return nil, err
 		}
-		streams.DurationEstimated = bytes.Contains(stderr.Bytes(), []byte(ffmpegBitrateDuration))
+		streams.DurationEstimated = bytes.Contains(stderr.Bytes(), []byte(ffmpegBitrateDuration)) &&
+			!localConstantBitrateMP3(streams, in, stdin, localFile)
 		if streams.Video.mayHideTransfer() {
 			// A failed frame probe keeps the stream-level result.
 			if trc, err := probeFrameTransfer(ctx, ffprobePath, in, stdin, streams.Video.Index); err == nil {
@@ -648,6 +651,21 @@ func probeMediaStreams(ctx context.Context, ffmpegPath, in string, stdin io.Read
 	default:
 		return nil, fmt.Errorf("probeMediaStreams: %w", err)
 	}
+}
+
+// localConstantBitrateMP3 reports a local CBR MP3, whose bitrate-guessed
+// duration is exact. Other sources are not read again.
+func localConstantBitrateMP3(s *MediaStreams, in string, stdin io.Reader, localFile bool) bool {
+	if !localFile || !slices.Contains(s.FormatNames, "mp3") {
+		return false
+	}
+	switch f := stdin.(type) {
+	case *os.File:
+		return mp3FileConstantBitrate("", f)
+	case nil:
+		return mp3FileConstantBitrate(in, nil)
+	}
+	return false
 }
 
 // parseMediaStreams decodes ffprobe -show_streams -show_format JSON.
