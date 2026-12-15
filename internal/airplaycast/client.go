@@ -490,16 +490,25 @@ func (c *Client) liveSession() Session {
 }
 
 // closeSessionLocked ends the current session; the receiver stops playback.
-func (c *Client) closeSessionLocked() {
+func (c *Client) closeSessionLocked() { c.endSessionLocked(false) }
+
+// endSessionLocked ends the session; finish lets a speaker play out what it
+// buffered first (see Finish).
+func (c *Client) endSessionLocked(finish bool) {
 	c.stateMu.Lock()
 	sess := c.sess
 	c.sess, c.inflight = nil, nil
 	c.volumeRead, c.readSess = nil, nil
 	c.stateMu.Unlock()
 	c.played = false
-	if sess != nil {
-		_ = sess.Close()
+	if sess == nil {
+		return
 	}
+	if f, ok := sess.(interface{ Finish() error }); ok && finish {
+		_ = f.Finish()
+		return
+	}
+	_ = sess.Close()
 }
 
 // Load plays req, connecting first when needed. An item already queued is
@@ -805,6 +814,16 @@ func (c *Client) Stop() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closeSessionLocked()
+	return nil
+}
+
+// Finish ends the session as Stop does once the queue ran out: a speaker
+// first plays the last seconds of the item that ended (they were still
+// buffered when it reported its end). Stop cuts them.
+func (c *Client) Finish() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.endSessionLocked(true)
 	return nil
 }
 

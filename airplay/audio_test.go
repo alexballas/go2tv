@@ -569,25 +569,41 @@ func TestAudioAppendWaitsForSlowSource(t *testing.T) {
 	}
 }
 
-// Close after an item ended lets its last samples play: the item reported
-// its end while the speaker still held them.
-func TestAudioCloseLetsTailPlay(t *testing.T) {
-	a, f := testAudioSession(t, true)
-	a.delay = 22050 // 0.5 s
-	ctx := context.Background()
-	raw, _ := pcmSource(10)
-	if err := a.Play(ctx, io.NopCloser(bytes.NewReader(raw)), AudioOptions{}); err != nil {
-		t.Fatalf("Play: %v", err)
+// After an item ended the speaker still holds its last samples: Finish (the
+// queue ran out) lets them play; Close (the user stopped) cuts them.
+func TestAudioEndAfterItemEnded(t *testing.T) {
+	tt := []struct {
+		name     string
+		end      func(*AudioSession) error
+		playsOut bool
+	}{
+		{"finish", (*AudioSession).Finish, true},
+		{"close", (*AudioSession).Close, false},
 	}
-	waitAudioState(t, a, "stopped")
-	pkts := f.packets()
-	lastPlays := pkts[0].at.Add(framesDuration(10*audioSPF + a.delay))
-	a.Close()
-	if early := time.Until(lastPlays); early > 30*time.Millisecond {
-		t.Fatalf("Close returned %s before the last sample played", early)
-	}
-	if teardowns := f.requests("TEARDOWN"); len(teardowns) != 1 {
-		t.Fatalf("%d TEARDOWN requests, want 1", len(teardowns))
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			a, f := testAudioSession(t, true)
+			a.delay = 22050 // 0.5 s
+			ctx := context.Background()
+			raw, _ := pcmSource(10)
+			if err := a.Play(ctx, io.NopCloser(bytes.NewReader(raw)), AudioOptions{}); err != nil {
+				t.Fatalf("Play: %v", err)
+			}
+			waitAudioState(t, a, "stopped")
+			pkts := f.packets()
+			lastPlays := pkts[0].at.Add(framesDuration(10*audioSPF + a.delay))
+			_ = tc.end(a)
+			early := time.Until(lastPlays)
+			if tc.playsOut && early > 30*time.Millisecond {
+				t.Fatalf("returned %s before the last sample played", early)
+			}
+			if !tc.playsOut && early < 200*time.Millisecond {
+				t.Fatalf("waited for the last sample (%s left), want an immediate stop", early)
+			}
+			if teardowns := f.requests("TEARDOWN"); len(teardowns) != 1 {
+				t.Fatalf("%d TEARDOWN requests, want 1", len(teardowns))
+			}
+		})
 	}
 }
 

@@ -592,11 +592,27 @@ func (a *AudioSession) Done() <-chan struct{} { return a.s.Done() }
 // Err returns why the session ended, as Session.Err.
 func (a *AudioSession) Err() error { return a.s.Err() }
 
-// Close tears the stream down and ends the session; the speaker stops. It
-// does not wait for a running Play, Pause or Resume.
+// Close tears the stream down and ends the session; the speaker stops at
+// once, dropping what it buffered. It does not wait for a running Play,
+// Pause or Resume. Finish lets an ended item's last seconds play first.
 func (a *AudioSession) Close() error {
+	a.closeOnce.Do(a.teardown)
+	return nil
+}
+
+// Finish is Close once the last samples of an item that ended played, as
+// when a queue ends: the item reported its end while the speaker still held
+// them. It waits at most the speaker latency.
+func (a *AudioSession) Finish() error {
 	a.closeOnce.Do(func() {
 		a.awaitTail()
+		a.teardown()
+	})
+	return nil
+}
+
+func (a *AudioSession) teardown() {
+	{
 		select {
 		case <-a.s.done:
 		default:
@@ -608,8 +624,7 @@ func (a *AudioSession) Close() error {
 			cancel()
 		}
 		a.s.Close()
-	})
-	return nil
+	}
 }
 
 // awaitTail lets the last sample of an ended item play: the item reported

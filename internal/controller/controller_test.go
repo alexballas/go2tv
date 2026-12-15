@@ -76,6 +76,8 @@ func (l *eventLog) snapshot() []string {
 }
 
 type fakeFactory struct {
+	// finishing makes transports finishers (as AirPlay speakers).
+	finishing  bool
 	log        *eventLog
 	mu         sync.Mutex
 	opened     []*fakeTransport
@@ -91,7 +93,18 @@ func (f *fakeFactory) Open(_ context.Context, device playback.Device) (Transport
 	f.mu.Lock()
 	f.opened = append(f.opened, t)
 	f.mu.Unlock()
+	if f.finishing {
+		return finishingTransport{t}, nil
+	}
 	return t, nil
+}
+
+// finishingTransport plays out its buffer on Finish, as an AirPlay speaker.
+type finishingTransport struct{ *fakeTransport }
+
+func (t finishingTransport) Finish(context.Context) error {
+	t.log.add("finish:" + t.id)
+	return nil
 }
 
 type fakeTransport struct {
@@ -2548,5 +2561,47 @@ func TestSupersededRetryClosesSession(t *testing.T) {
 	}
 	if events := a.log.snapshot(); a.factory.openedCount() != 2 || count(events, "close:ap") != 1 {
 		t.Fatalf("opened=%d events=%v, want the refused session closed", a.factory.openedCount(), events)
+	}
+}
+
+// A queue that ran out lets a finishing renderer (AirPlay speaker) play out
+// what it buffered; a user's Stop cuts it.
+func TestQueueEndPlaysOutUserStopCuts(t *testing.T) {
+	tt := []struct {
+		name      string
+		end       func(c *Controller, generation uint64)
+		want, not string
+	}{
+		{"queue ran out", func(c *Controller, generation uint64) {
+			c.HandleMonitorEvent(context.Background(), playback.MonitorEvent{Generation: generation, Terminal: playback.TerminalFinished})
+		}, "finish:one", "stop:one"},
+		{"user stop", func(c *Controller, _ uint64) {
+			if result := c.Stop(context.Background(), Mutation{}); !result.OK() {
+				t.Fatalf("stop: %#v", result)
+			}
+		}, "stop:one", "finish:one"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			c, log, factory := newTestController(playback.Device{ID: "one", Protocol: "DLNA"})
+			defer c.Close()
+			factory.finishing = true
+			awaitDevices(t, c, 1)
+			c.SelectDevice(context.Background(), Mutation{}, "one")
+			c.SelectMedia(context.Background(), Mutation{}, testMedia("a.mp3", mediamodel.MediaKindAudio))
+			if result := c.Play(context.Background(), PlayRequest{}); !result.OK() {
+				t.Fatal(result)
+			}
+			playing, _ := c.Snapshot(context.Background())
+			tc.end(c, playing.Generation)
+			deadline := time.Now().Add(2 * time.Second)
+			for !slices.Contains(log.snapshot(), "close:one") && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			events := log.snapshot()
+			if !slices.Contains(events, tc.want) || slices.Contains(events, tc.not) {
+				t.Fatalf("events = %v, want %s without %s", events, tc.want, tc.not)
+			}
+		})
 	}
 }

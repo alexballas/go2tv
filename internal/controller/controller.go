@@ -2237,6 +2237,16 @@ func teardownSession(ctx context.Context, session *activeSession, server playbac
 // Natural completion can leave a renderer already stopped. Desktop playback
 // treats renderer Stop/Close errors as cleanup noise and still loads the next
 // queue item; only failure to release the media server blocks the transition.
+// finisher is a transport that ends a session the queue ran out on after
+// the renderer plays what it buffered (an AirPlay speaker).
+type finisher interface {
+	Finish(context.Context) error
+}
+
+// rendererFinishTimeout bounds finisher.Finish: a speaker's buffer (~2.25 s)
+// plus its teardown.
+const rendererFinishTimeout = 5 * time.Second
+
 func transitionSession(ctx context.Context, session *activeSession, server playback.MediaServer, closeTimeout time.Duration) error {
 	if session == nil {
 		return nil
@@ -2252,9 +2262,16 @@ func transitionSession(ctx context.Context, session *activeSession, server playb
 		})
 	}
 	if !session.rendererStopped && (!hasReceiverSession(session.target) || session.reusable) {
-		_ = rendererCleanup(session.transport, closeTimeout, func(ctx context.Context, transport Transport) error {
-			return transport.Stop(ctx)
-		})
+		if f, ok := session.transport.(finisher); ok {
+			// The renderer still plays the item's last seconds.
+			fctx, cancel := context.WithTimeout(ctx, min(closeTimeout, rendererFinishTimeout))
+			_ = f.Finish(fctx)
+			cancel()
+		} else {
+			_ = rendererCleanup(session.transport, closeTimeout, func(ctx context.Context, transport Transport) error {
+				return transport.Stop(ctx)
+			})
+		}
 	}
 	err := server.Stop(ctx)
 	_ = rendererCleanup(session.transport, closeTimeout, func(ctx context.Context, transport Transport) error {

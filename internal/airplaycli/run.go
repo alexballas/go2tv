@@ -371,6 +371,9 @@ func (r *runner) restart(ctx context.Context, sec int) (*airplaymedia.Prepared, 
 // close stops the receiver, then the media producer, then the server.
 func (r *runner) close() {
 	if r.client != nil {
+		// After the last item a speaker plays out its buffered seconds;
+		// a session the user stopped (Esc) is gone already.
+		_ = r.client.Finish()
 		_ = r.client.Close()
 	}
 	if p := r.sess.Media(); p != nil {

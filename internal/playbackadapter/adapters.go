@@ -939,6 +939,12 @@ func (a *AirPlay) Stop(ctx context.Context) error {
 	return airplayErr("AirPlay.Stop", a.call(ctx, func(context.Context) error { return a.client.Stop() }))
 }
 
+// Finish ends the session after the queue ran out: a speaker plays out the
+// last seconds it buffered first (Stop cuts them).
+func (a *AirPlay) Finish(ctx context.Context) error {
+	return airplayErr("AirPlay.Finish", a.call(ctx, func(context.Context) error { return a.client.Finish() }))
+}
+
 func (a *AirPlay) Seek(ctx context.Context, seconds int) error {
 	return airplayErr("AirPlay.Seek", a.call(ctx, func(ctx context.Context) error { return a.client.Seek(ctx, seconds) }))
 }

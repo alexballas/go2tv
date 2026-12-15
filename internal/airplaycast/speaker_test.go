@@ -22,6 +22,7 @@ type fakeAudio struct {
 	waitErr   error
 	done      chan struct{}
 	closeOnce sync.Once
+	finished  bool // ended by Finish, not Close
 }
 
 func (f *fakeAudio) Play(_ context.Context, src io.ReadCloser, opts airplay.AudioOptions) error {
@@ -71,6 +72,13 @@ func (f *fakeAudio) Err() error                 { return nil }
 func (f *fakeAudio) Close() error {
 	f.closeOnce.Do(func() { close(f.done) })
 	return nil
+}
+
+func (f *fakeAudio) Finish() error {
+	f.mu.Lock()
+	f.finished = true
+	f.mu.Unlock()
+	return f.Close()
 }
 
 // opener records where the item's audio was (re)opened.
@@ -329,6 +337,42 @@ func TestSpeakerFallsBackToPTP(t *testing.T) {
 			_ = later.Connect(t.Context())
 			if len(dials) == 0 || dials[0] != tc.wantLater {
 				t.Fatalf("next session dials with PTP %v, want first %v", dials, tc.wantLater)
+			}
+		})
+	}
+}
+
+// A user's Stop cuts the speaker at once; Finish, after the queue ran out,
+// lets it play the last seconds it buffered.
+func TestSpeakerStopCutsFinishPlaysOut(t *testing.T) {
+	tt := []struct {
+		name         string
+		end          func(c *Client) error
+		wantFinished bool
+	}{
+		{"stop", (*Client).Stop, false},
+		{"finish", (*Client).Finish, true},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			c, sessions := speakerClient(t, nil)
+			var o opener
+			if err := c.Load(t.Context(), LoadRequest{PCM: o.open, Duration: time.Minute}); err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if err := tc.end(c); err != nil {
+				t.Fatalf("end: %v", err)
+			}
+			s := (*sessions)[0]
+			select {
+			case <-s.done:
+			default:
+				t.Fatal("session still open")
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.finished != tc.wantFinished {
+				t.Fatalf("played out = %v, want %v", s.finished, tc.wantFinished)
 			}
 		})
 	}

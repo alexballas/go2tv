@@ -26,6 +26,7 @@ type AudioSession interface {
 	Done() <-chan struct{}
 	Err() error
 	Close() error
+	Finish() error
 }
 
 var _ AudioSession = (*airplay.AudioSession)(nil)
@@ -213,6 +214,9 @@ func (s *speaker) Info() airplay.ReceiverInfo { return s.audio.Info() }
 func (s *speaker) Done() <-chan struct{}      { return s.audio.Done() }
 func (s *speaker) Err() error                 { return s.audio.Err() }
 func (s *speaker) Close() error               { return s.audio.Close() }
+
+// Finish lets the speaker play out what it buffered, then ends the session.
+func (s *speaker) Finish() error { return s.audio.Finish() }
 
 // urlPCM decodes rawURL with FFmpeg.
 func (c *Client) urlPCM(rawURL string, track int) PCMOpener {

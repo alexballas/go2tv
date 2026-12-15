@@ -398,7 +398,7 @@ func playAudio(cfg playConfig) error {
 	if err != nil {
 		return err
 	}
-	defer sp.s.Close()
+	defer sp.s.Finish()
 	info := sp.s.Info()
 	fmt.Printf("connected in %s (accept prompt: %t) model=%s family=%s duration=%s\n",
 		time.Since(began).Round(time.Millisecond), prompted.Load(), info.Model, info.Family(), sp.duration.Round(time.Millisecond))

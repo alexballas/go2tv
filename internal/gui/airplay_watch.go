@@ -268,9 +268,10 @@ func airplayEndItem(screen *FyneScreen, actionID uint64, client *airplaycast.Cli
 		screen.Fini()
 		if !airplayContinuesAfterFinish(screen) {
 			// Without a next item the receiver would sit on the last frame
-			// and stay busy for other senders.
+			// and stay busy for other senders. A speaker plays out its
+			// last buffered seconds first.
 			if client != nil {
-				_ = client.Stop()
+				_ = client.Finish()
 			}
 			airplayShowMuted(screen, false)
 			startAfreshPlayButton(screen)
