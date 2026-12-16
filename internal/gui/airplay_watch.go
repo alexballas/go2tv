@@ -124,7 +124,7 @@ func airplayStatusWatcher(screen *FyneScreen, actionID uint64, client *airplayca
 		return
 	}
 	st := airplayWatchState{itemID: client.ItemID(), image: image}
-	if _, duration, seekable := airplayTimeline(media, airplaycast.Status{}); !image && duration > 0 {
+	if _, duration, seekable := airplayTimeline(media, airplaycast.Status{}); duration > 0 {
 		// The receiver reports a duration once it plays, seconds later
 		// (speakers after their buffer): the slider seeks meanwhile.
 		fyne.Do(func() {
@@ -241,9 +241,10 @@ func airplayShowProgress(screen *FyneScreen, actionID uint64, client *airplaycas
 // airplayTimeline is the source position and duration of a poll. HLS
 // restarts begin at media.Offset; the receiver reports no duration while
 // an EVENT playlist grows (ffprobe's wins) and a bogus one for live streams.
+// Images have none: the still clip's length means nothing to the user.
 func airplayTimeline(media *airplaymedia.Prepared, s airplaycast.Status) (current, duration float64, seekable bool) {
 	current = media.Offset + s.Current
-	if media.Live || s.Live {
+	if media.Live || s.Live || media.Image {
 		return current, 0, false
 	}
 	duration = s.Duration

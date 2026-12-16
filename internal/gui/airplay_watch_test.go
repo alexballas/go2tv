@@ -110,6 +110,10 @@ func TestAirPlayTimeline(t *testing.T) {
 			media:       &airplaymedia.Prepared{Form: airplaymedia.FormDirectURL, Live: true},
 			status:      airplaycast.Status{Current: 42, Duration: 65000},
 			wantCurrent: 42},
+		{name: "image hides the still clip timeline",
+			media:       &airplaymedia.Prepared{Form: airplaymedia.FormFile, Image: true, Duration: 30},
+			status:      airplaycast.Status{Current: 12, Duration: 30},
+			wantCurrent: 12},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
