@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/airplaycast"
-	"go2tv.app/go2tv/v2/airplaymedia"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/internal/playback"
+	"go2tv.app/go2tv/v3/airplay"
+	"go2tv.app/go2tv/v3/airplaycast"
+	"go2tv.app/go2tv/v3/airplaymedia"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/internal/playback"
 )
 
 func TestAirPlayWatchStep(t *testing.T) {

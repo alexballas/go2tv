@@ -14,7 +14,7 @@ import (
 	"golang.org/x/text/language"
 	"golang.org/x/text/language/display"
 
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
 )
 
 type radioCountryPicker struct {

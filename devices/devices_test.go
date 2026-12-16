@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"github.com/alexballas/go-ssdp"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 func TestLoadSSDPServicesDetectsNonAVTransportST(t *testing.T) {

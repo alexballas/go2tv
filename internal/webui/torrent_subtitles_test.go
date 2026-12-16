@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/internal/controller"
-	"go2tv.app/go2tv/v2/internal/library"
-	"go2tv.app/go2tv/v2/internal/mediaserver"
-	"go2tv.app/go2tv/v2/internal/playback"
+	"go2tv.app/go2tv/v3/internal/controller"
+	"go2tv.app/go2tv/v3/internal/library"
+	"go2tv.app/go2tv/v3/internal/mediaserver"
+	"go2tv.app/go2tv/v3/internal/playback"
 )
 
 type captionTorrentTransport struct{ torrentTransport }

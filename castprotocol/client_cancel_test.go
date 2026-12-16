@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/castprotocol/v2/application"
-	"go2tv.app/go2tv/v2/castprotocol/v2/cast"
-	pb "go2tv.app/go2tv/v2/castprotocol/v2/cast/proto"
+	"go2tv.app/go2tv/v3/castprotocol/v2/application"
+	"go2tv.app/go2tv/v3/castprotocol/v2/cast"
+	pb "go2tv.app/go2tv/v3/castprotocol/v2/cast/proto"
 )
 
 type blockedStopConn struct {

@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	buildinfo "go2tv.app/go2tv/v2"
+	buildinfo "go2tv.app/go2tv/v3"
 )
 
 func TestDesktopBinariesServeEmbeddedWebUIFromEmptyWorkingDirectory(t *testing.T) {

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/airplay"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 func mp3Streams() *utils.MediaStreams {

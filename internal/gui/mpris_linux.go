@@ -14,11 +14,11 @@ import (
 
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/tunetag"
-	"go2tv.app/go2tv/v2/internal/mediaartwork"
-	"go2tv.app/go2tv/v2/internal/mediamodel"
-	"go2tv.app/go2tv/v2/internal/mpris"
-	"go2tv.app/go2tv/v2/metadata"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/internal/mediaartwork"
+	"go2tv.app/go2tv/v3/internal/mediamodel"
+	"go2tv.app/go2tv/v3/internal/mpris"
+	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 type guiMPRIS struct {

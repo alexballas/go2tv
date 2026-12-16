@@ -19,10 +19,10 @@ import (
 
 	"github.com/alexballas/refyne/v2"
 
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/internal/playback"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/internal/playback"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 func newDLNARecoveryScreen(t *testing.T) *FyneScreen {

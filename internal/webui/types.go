@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 
-	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/airplaycast"
-	"go2tv.app/go2tv/v2/airplaycreds"
-	"go2tv.app/go2tv/v2/internal/controller"
-	"go2tv.app/go2tv/v2/internal/library"
+	"go2tv.app/go2tv/v3/airplay"
+	"go2tv.app/go2tv/v3/airplaycast"
+	"go2tv.app/go2tv/v3/airplaycreds"
+	"go2tv.app/go2tv/v3/internal/controller"
+	"go2tv.app/go2tv/v3/internal/library"
 )
 
 const ProtocolVersion = 1

@@ -3,7 +3,7 @@ package gui
 import (
 	"time"
 
-	"go2tv.app/go2tv/v2/httphandlers"
+	"go2tv.app/go2tv/v3/httphandlers"
 )
 
 const (

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/internal/managedsession"
+	"go2tv.app/go2tv/v3/internal/managedsession"
 )
 
 func wireDevice(name, endpoint string) managedsession.Device {

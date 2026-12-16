@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 
-	_ "go2tv.app/go2tv/v2/utils"
+	_ "go2tv.app/go2tv/v3/utils"
 )
 
 //export Run

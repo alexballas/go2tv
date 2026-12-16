@@ -13,9 +13,9 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/mattn/go-runewidth"
-	"go2tv.app/go2tv/v2/internal/playback"
-	"go2tv.app/go2tv/v2/soapcalls"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/internal/playback"
+	"go2tv.app/go2tv/v3/soapcalls"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // NewScreen .

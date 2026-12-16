@@ -15,7 +15,7 @@ import (
 
 	"github.com/alexballas/go-ssdp"
 	"github.com/hashicorp/mdns"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 func udpFrom(ip string) net.Addr {

@@ -3,7 +3,7 @@ package airplaymedia
 import (
 	"testing"
 
-	"go2tv.app/go2tv/v2/airplay"
+	"go2tv.app/go2tv/v3/airplay"
 )
 
 // Mime-only and no-FFmpeg cases; the rest run end to end in TestPrepare.

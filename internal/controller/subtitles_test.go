@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"go2tv.app/go2tv/v2/internal/mediamodel"
-	"go2tv.app/go2tv/v2/internal/mediasource"
-	"go2tv.app/go2tv/v2/internal/playback"
+	"go2tv.app/go2tv/v3/internal/mediamodel"
+	"go2tv.app/go2tv/v3/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/playback"
 )
 
 func TestChromecastBurnFallbackPolicyOnLoad(t *testing.T) {

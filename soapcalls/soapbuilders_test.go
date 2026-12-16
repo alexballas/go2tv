@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"go2tv.app/go2tv/v2/metadata"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 func TestSetAVTransportSoapBuild(t *testing.T) {

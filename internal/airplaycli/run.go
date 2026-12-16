@@ -13,15 +13,15 @@ import (
 	"sync"
 	"time"
 
-	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/airplaycast"
-	"go2tv.app/go2tv/v2/airplaycreds"
-	"go2tv.app/go2tv/v2/airplaymedia"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/internal/playback"
-	"go2tv.app/go2tv/v2/mediasource"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/airplay"
+	"go2tv.app/go2tv/v3/airplaycast"
+	"go2tv.app/go2tv/v3/airplaycreds"
+	"go2tv.app/go2tv/v3/airplaymedia"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/internal/playback"
+	"go2tv.app/go2tv/v3/mediasource"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 const (

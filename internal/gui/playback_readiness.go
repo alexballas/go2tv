@@ -13,7 +13,7 @@ import (
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/devices"
+	"go2tv.app/go2tv/v3/devices"
 )
 
 // Keep the status on one line; reveal the filename only when truncated.

@@ -9,7 +9,7 @@ import (
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // audioTrackState holds the selected media's audio streams and the user's

@@ -8,7 +8,7 @@ import (
 
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/devices"
+	"go2tv.app/go2tv/v3/devices"
 )
 
 // Mobile hides the status row while playback is active; startup must still

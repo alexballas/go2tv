@@ -4,7 +4,7 @@ package gui
 
 import (
 	"github.com/alexballas/refyne/v2"
-	"go2tv.app/go2tv/v2/airplaycreds"
+	"go2tv.app/go2tv/v3/airplaycreds"
 )
 
 // newAirPlayCredentialStore keeps pairings in the app-private preferences.

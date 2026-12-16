@@ -34,9 +34,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/utils"
 
-	"go2tv.app/go2tv/v2/airplay"
+	"go2tv.app/go2tv/v3/airplay"
 )
 
 type playConfig struct {

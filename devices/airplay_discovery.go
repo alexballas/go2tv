@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/mdns"
-	"go2tv.app/go2tv/v2/airplay"
+	"go2tv.app/go2tv/v3/airplay"
 )
 
 const (

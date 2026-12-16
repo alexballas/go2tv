@@ -18,7 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go2tv.app/go2tv/v2/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/mediasource"
 )
 
 var (

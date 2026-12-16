@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"go2tv.app/go2tv/v2/internal/controller"
-	"go2tv.app/go2tv/v2/internal/playback"
+	"go2tv.app/go2tv/v3/internal/controller"
+	"go2tv.app/go2tv/v3/internal/playback"
 )
 
 type countingSnapshotController struct {

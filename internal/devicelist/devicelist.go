@@ -13,10 +13,10 @@ import (
 	"slices"
 	"time"
 
-	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/airplaycast"
-	"go2tv.app/go2tv/v2/airplaycreds"
-	"go2tv.app/go2tv/v2/devices"
+	"go2tv.app/go2tv/v3/airplay"
+	"go2tv.app/go2tv/v3/airplaycast"
+	"go2tv.app/go2tv/v3/airplaycreds"
+	"go2tv.app/go2tv/v3/devices"
 )
 
 // Entry is one device in the JSON list; url is what -t accepts. AirPlay

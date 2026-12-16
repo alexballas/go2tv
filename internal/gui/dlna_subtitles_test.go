@@ -17,8 +17,8 @@ import (
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 func createEmbeddedSubtitleTestMedia(t *testing.T, ffmpeg, dir, codec string) string {

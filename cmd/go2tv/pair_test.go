@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"go2tv.app/go2tv/v2/devices"
+	"go2tv.app/go2tv/v3/devices"
 )
 
 // -pair must fail before contacting anything when the target cannot be an

@@ -8,7 +8,7 @@ import (
 
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 func TestMediaCardAudioPickerChoosesTrackForNextCast(t *testing.T) {

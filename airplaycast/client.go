@@ -17,8 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/airplaycreds"
+	"go2tv.app/go2tv/v3/airplay"
+	"go2tv.app/go2tv/v3/airplaycreds"
 )
 
 // TranscodeStartTimeout bounds the start of a LoadRequest.Transcoded item:

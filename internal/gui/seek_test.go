@@ -10,12 +10,12 @@ import (
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/data/binding"
 
-	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/airplaycast"
-	"go2tv.app/go2tv/v2/airplaycreds"
-	"go2tv.app/go2tv/v2/airplaymedia"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/airplay"
+	"go2tv.app/go2tv/v3/airplaycast"
+	"go2tv.app/go2tv/v3/airplaycreds"
+	"go2tv.app/go2tv/v3/airplaymedia"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 var testAirPlayDevice = devType{id: "5E1F-psi", name: "Den Mac", addr: "http://192.0.2.40:7000", deviceType: devices.DeviceTypeAirPlay}

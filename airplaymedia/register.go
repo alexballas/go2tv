@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"go2tv.app/go2tv/v2/httphandlers"
+	"go2tv.app/go2tv/v3/httphandlers"
 )
 
 // routePrefix namespaces AirPlay routes; a random segment per item keeps a

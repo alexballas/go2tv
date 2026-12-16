@@ -6,8 +6,8 @@ import (
 
 	"github.com/alexballas/refyne/v2"
 
-	"go2tv.app/go2tv/v2/internal/playback"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/internal/playback"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // skipSettle groups rapid presses into one seek, so a transcoded stream

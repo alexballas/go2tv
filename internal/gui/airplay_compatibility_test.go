@@ -9,8 +9,8 @@ import (
 
 	"github.com/alexballas/refyne/v2/test"
 	"github.com/alexballas/refyne/v2/widget"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 func TestAirPlayCompatibility(t *testing.T) {

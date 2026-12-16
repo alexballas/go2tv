@@ -11,8 +11,8 @@ import (
 	"github.com/alexballas/refyne/v2/dialog"
 	"github.com/alexballas/refyne/v2/storage"
 
-	"go2tv.app/go2tv/v2/internal/mediasource"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/internal/mediasource"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 func torrentCacheDir() (string, error) { return mobileCacheDir() }

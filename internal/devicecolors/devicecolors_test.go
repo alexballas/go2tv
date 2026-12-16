@@ -3,7 +3,7 @@ package devicecolors
 import (
 	"testing"
 
-	"go2tv.app/go2tv/v2/devices"
+	"go2tv.app/go2tv/v3/devices"
 )
 
 // Each protocol badge must be tellable apart at a glance, in both themes.

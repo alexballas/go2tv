@@ -16,7 +16,7 @@ import (
 	"github.com/alexballas/refyne/v2/widget"
 	xfilepicker "github.com/alexballas/xfilepicker/dialog"
 
-	"go2tv.app/go2tv/v2/internal/torrentstream"
+	"go2tv.app/go2tv/v3/internal/torrentstream"
 )
 
 type torrentUIState struct {

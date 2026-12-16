@@ -14,7 +14,7 @@ import (
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
 )
 
 const (

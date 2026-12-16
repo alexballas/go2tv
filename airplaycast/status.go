@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"go2tv.app/go2tv/v2/airplay"
+	"go2tv.app/go2tv/v3/airplay"
 )
 
 // Player states, in the Chromecast vocabulary consumers already handle.

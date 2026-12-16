@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/airplaycreds"
-	"go2tv.app/go2tv/v2/devices"
+	"go2tv.app/go2tv/v3/airplay"
+	"go2tv.app/go2tv/v3/airplaycreds"
+	"go2tv.app/go2tv/v3/devices"
 )
 
 // pairedStore is a credential file holding a pairing for receiverID.

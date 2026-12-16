@@ -1,4 +1,4 @@
-module go2tv.app/go2tv/v2
+module go2tv.app/go2tv/v3
 
 go 1.27.0
 

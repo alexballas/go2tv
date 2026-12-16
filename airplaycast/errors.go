@@ -3,7 +3,7 @@ package airplaycast
 import (
 	"errors"
 
-	"go2tv.app/go2tv/v2/airplay"
+	"go2tv.app/go2tv/v3/airplay"
 )
 
 var (

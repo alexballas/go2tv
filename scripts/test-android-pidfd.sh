@@ -23,7 +23,7 @@ trap 'adb shell rm -rf "$remote" >/dev/null 2>&1 || :; rm -rf "$workdir"' EXIT H
 fixture="$root/scripts/testdata/android-pidfd"
 
 # Baseline proves this device reproduces the missing c-shared SIGSYS handler.
-sed '\|"go2tv.app/go2tv/v2/utils"|d' "$fixture/main.go" > "$workdir/baseline.go"
+sed '\|"go2tv.app/go2tv/v3/utils"|d' "$fixture/main.go" > "$workdir/baseline.go"
 for variant in baseline fixed; do
 	if [ "$variant" = baseline ]; then source="$workdir/baseline.go"; else source="$fixture/main.go"; fi
 	GOOS=android GOARCH="$goarch" CGO_ENABLED=1 CC="$cc" \

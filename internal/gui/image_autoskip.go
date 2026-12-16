@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/alexballas/refyne/v2"
-	"go2tv.app/go2tv/v2/devices"
+	"go2tv.app/go2tv/v3/devices"
 )
 
 const (

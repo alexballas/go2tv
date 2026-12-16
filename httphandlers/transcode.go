@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"os/exec"
 
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // TranscodeStatus distinguishes slow preparation from an encoder failure.

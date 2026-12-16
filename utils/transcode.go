@@ -9,7 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 
-	"go2tv.app/go2tv/v2/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/mediasource"
 )
 
 var ErrInvalidInput = errors.New("invalid ffmpeg input")

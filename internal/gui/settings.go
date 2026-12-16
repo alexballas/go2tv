@@ -20,10 +20,10 @@ import (
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
 	xfilepicker "github.com/alexballas/xfilepicker/dialog"
-	"go2tv.app/go2tv/v2/airplaycreds"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/rtmp"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/airplaycreds"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/rtmp"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 type numericalEntry struct {

@@ -8,7 +8,7 @@ import (
 
 	"github.com/alexballas/refyne/v2/lang"
 
-	"go2tv.app/go2tv/v2/devices"
+	"go2tv.app/go2tv/v3/devices"
 )
 
 func (s *FyneScreen) mobilePlaybackBusy() bool {

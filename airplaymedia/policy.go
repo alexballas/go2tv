@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/airplay"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // URLPolicy is how a remote http(s) URL reaches the receiver.

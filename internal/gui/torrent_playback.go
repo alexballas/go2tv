@@ -5,7 +5,7 @@ import (
 
 	"github.com/alexballas/refyne/v2"
 
-	"go2tv.app/go2tv/v2/internal/torrentstream"
+	"go2tv.app/go2tv/v3/internal/torrentstream"
 )
 
 type playbackStartup struct {

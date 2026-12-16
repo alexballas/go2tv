@@ -2,7 +2,7 @@
 
 package gui
 
-import "go2tv.app/go2tv/v2/httphandlers"
+import "go2tv.app/go2tv/v3/httphandlers"
 
 // Teardown runs off the UI goroutine while the event loop still processes
 // the UI work queued by playback teardown.

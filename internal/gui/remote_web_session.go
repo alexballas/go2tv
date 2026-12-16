@@ -14,10 +14,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/internal/managedsession"
-	"go2tv.app/go2tv/v2/internal/servermode"
+	"go2tv.app/go2tv/v3/airplay"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/internal/managedsession"
+	"go2tv.app/go2tv/v3/internal/servermode"
 )
 
 type remoteSessionState string

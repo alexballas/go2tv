@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"time"
 
-	"go2tv.app/go2tv/v2/internal/managedsession"
+	"go2tv.app/go2tv/v3/internal/managedsession"
 )
 
 // managedHandshakeTimeout bounds the wait for the parent's initial discovery

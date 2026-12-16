@@ -6,9 +6,9 @@ import (
 	"slices"
 	"testing"
 
-	"go2tv.app/go2tv/v2/airplaycreds"
-	"go2tv.app/go2tv/v2/internal/playback"
-	"go2tv.app/go2tv/v2/internal/playbackadapter"
+	"go2tv.app/go2tv/v3/airplaycreds"
+	"go2tv.app/go2tv/v3/internal/playback"
+	"go2tv.app/go2tv/v3/internal/playbackadapter"
 )
 
 type stubDiscovery struct{}

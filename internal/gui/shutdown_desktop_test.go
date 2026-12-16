@@ -13,8 +13,8 @@ import (
 
 	"github.com/alexballas/refyne/v2/data/binding"
 	"github.com/alexballas/refyne/v2/widget"
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/rtmp"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/rtmp"
 )
 
 func shutdownTestScreen(t *testing.T) *FyneScreen {

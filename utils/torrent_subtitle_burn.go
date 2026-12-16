@@ -19,9 +19,9 @@ import (
 	"strings"
 	"sync"
 
-	"go2tv.app/go2tv/v2/internal/mediasource"
-	"go2tv.app/go2tv/v2/internal/mkvsubs"
-	"go2tv.app/go2tv/v2/internal/processutil"
+	"go2tv.app/go2tv/v3/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/mkvsubs"
+	"go2tv.app/go2tv/v3/internal/processutil"
 )
 
 const (

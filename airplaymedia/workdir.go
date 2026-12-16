@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"go2tv.app/go2tv/v2/internal/filelock"
+	"go2tv.app/go2tv/v3/internal/filelock"
 )
 
 const (

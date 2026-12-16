@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/airplay"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // AudioSession is the part of *airplay.AudioSession the client uses.

@@ -23,11 +23,11 @@ import (
 	"github.com/alexballas/refyne/v2/data/binding"
 	"github.com/alexballas/tunetag/id3v1"
 	"github.com/godbus/dbus/v5"
-	"go2tv.app/go2tv/v2/internal/mediaartwork"
-	"go2tv.app/go2tv/v2/internal/mediamodel"
-	"go2tv.app/go2tv/v2/internal/mpris"
-	"go2tv.app/go2tv/v2/metadata"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/internal/mediaartwork"
+	"go2tv.app/go2tv/v3/internal/mediamodel"
+	"go2tv.app/go2tv/v3/internal/mpris"
+	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 func TestMPRISVolumeHonorsRemoteLease(t *testing.T) {

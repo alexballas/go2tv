@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"testing"
 
-	"go2tv.app/go2tv/v2/castprotocol/v2/cast"
-	castproto "go2tv.app/go2tv/v2/castprotocol/v2/cast/proto"
-	"go2tv.app/go2tv/v2/metadata"
+	"go2tv.app/go2tv/v3/castprotocol/v2/cast"
+	castproto "go2tv.app/go2tv/v3/castprotocol/v2/cast/proto"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 type payloadCaptureConn struct {

@@ -20,10 +20,10 @@ import (
 	"github.com/h2non/filetype"
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
-	"go2tv.app/go2tv/v2/castprotocol/v2/cast"
-	pb "go2tv.app/go2tv/v2/castprotocol/v2/cast/proto"
-	"go2tv.app/go2tv/v2/castprotocol/v2/playlists"
-	"go2tv.app/go2tv/v2/castprotocol/v2/storage"
+	"go2tv.app/go2tv/v3/castprotocol/v2/cast"
+	pb "go2tv.app/go2tv/v3/castprotocol/v2/cast/proto"
+	"go2tv.app/go2tv/v3/castprotocol/v2/playlists"
+	"go2tv.app/go2tv/v3/castprotocol/v2/storage"
 )
 
 var _ App = &Application{}

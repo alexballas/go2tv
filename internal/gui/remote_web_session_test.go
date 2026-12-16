@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/internal/managedsession"
+	"go2tv.app/go2tv/v3/airplay"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/internal/managedsession"
 )
 
 // fakeManagedProcess simulates a spawned child over in-memory pipes. Tests
