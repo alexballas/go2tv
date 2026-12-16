@@ -158,6 +158,17 @@ func TestAirPlayScreencast(t *testing.T) {
 			}
 			screen := newQueueMediaSelectionTestScreen()
 			t.Cleanup(func() { screen.workers.stop(); screen.workers.wait() })
+			// Stop cancels startup in a goroutine that still updates the UI; it
+			// must finish before the next subtest installs a new UI driver.
+			t.Cleanup(func() {
+				if done := screen.torrentCancellationDone(); done != nil {
+					select {
+					case <-done:
+					case <-time.After(5 * time.Second):
+						t.Error("startup cancellation did not finish")
+					}
+				}
+			})
 			screen.airplayStore = store
 			screen.Current = app.NewWindow("go2tv")
 			screen.SlideBar = newTappableSlider(screen)
