@@ -28,12 +28,14 @@ make check-no-replace   # go.mod must not keep replace directives
 
 - **refyne**: go2tv uses the fork `github.com/alexballas/refyne/v2`, so Android packaging needs refyne's own `cmd/fyne`. `make android` provisions it at the go.mod version; don't pass `FYNE=` (if you do, it must be an executable path, not `go run`). Stock `fyne` fails with `does not import "fyne.io/fyne/v2/internal/driver/mobile/app"`.
 - **fyne.Do**: network work (casting, discovery) runs in goroutines; every UI update from a goroutine goes through `fyne.Do`.
-- **Two stacks**: GUI and CLI drive `soapcalls` (DLNA) and `castprotocol` (Chromecast) directly, branching on `devices.DeviceTypeDLNA`/`DeviceTypeChromecast`. `internal/controller` + `playback`/`playbackadapter`/`mediaserver` serve only server mode and Web UI.
+- **Two stacks**: GUI and CLI drive `soapcalls` (DLNA), `castprotocol` (Chromecast) and `airplaycast` (AirPlay) directly, branching on `devices.DeviceTypeDLNA`/`DeviceTypeChromecast`/`DeviceTypeAirPlay`. `internal/controller` + `playback`/`playbackadapter`/`mediaserver` serve only server mode and Web UI.
 - **GUI state**: `screen.getScreenState()` gives "Playing"/"Paused"/"Stopped"; reset state explicitly when switching device type.
-- **Audio-only devices** (e.g. Chromecast Audio): block video/image casts when `screen.selectedDevice.isAudioOnly`.
-- **Transcode config** lives in two structs: `soapcalls.TVPayload` (DLNA, `httphandlers`) and `utils.TranscodeOptions` (Chromecast).
-- **Subtitles**: DLNA uses SRT, Chromecast WebVTT (`utils/srt_to_webvtt.go`).
+- **Audio-only devices** (e.g. Chromecast Audio, AirPlay 2 speakers): block video/image casts when `screen.selectedDevice.isAudioOnly`.
+- **Transcode config** lives in three structs: `soapcalls.TVPayload` (DLNA, `httphandlers`), `utils.TranscodeOptions` (Chromecast) and `airplaymedia.Request` (AirPlay).
+- **Subtitles**: DLNA uses SRT, Chromecast WebVTT (`utils/srt_to_webvtt.go`), AirPlay a WebVTT track inside HLS.
 - **SOAP**: XML entity escaping must stay Samsung-compatible (`soapcalls/soapbuilders.go`).
+- **AirPlay layers**: `airplay/` = protocol (RTSP, HAP pairing, NTP/PTP timing, speaker audio); `airplaycast` = facade shared by GUI/CLI/server mode; `airplaymedia` = direct/remux/transcode decision, shared so it can't drift; `airplaycreds` = pairings shared by app, CLI and Web UI; `internal/airplaycli` = CLI pairing and cast.
+- **AirPlay speakers**: audio only, need FFmpeg; PTP speakers (Sonos Era etc.) not on Android (`ptp_mobile.go`).
 - Top-level `torrentstream/`, `mediasource/`, `castsubtitles/` are public facades over their `internal/` packages.
 - Mobile variants: `*_mobile.go` and `//go:build android || ios` tags.
 
