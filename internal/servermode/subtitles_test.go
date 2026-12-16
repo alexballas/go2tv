@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/internal/airplaymedia"
+	"go2tv.app/go2tv/v2/airplaymedia"
 	"go2tv.app/go2tv/v2/internal/controller"
 	"go2tv.app/go2tv/v2/internal/mediaserver"
 	"go2tv.app/go2tv/v2/internal/mediasource"

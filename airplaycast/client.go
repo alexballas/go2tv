@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/internal/airplaycreds"
+	"go2tv.app/go2tv/v2/airplaycreds"
 )
 
 // TranscodeStartTimeout bounds the start of a LoadRequest.Transcoded item:

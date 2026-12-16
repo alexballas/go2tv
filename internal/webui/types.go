@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 
 	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/internal/airplaycast"
-	"go2tv.app/go2tv/v2/internal/airplaycreds"
+	"go2tv.app/go2tv/v2/airplaycast"
+	"go2tv.app/go2tv/v2/airplaycreds"
 	"go2tv.app/go2tv/v2/internal/controller"
 	"go2tv.app/go2tv/v2/internal/library"
 )

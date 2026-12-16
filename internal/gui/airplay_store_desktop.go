@@ -4,7 +4,7 @@ package gui
 
 import (
 	"github.com/alexballas/refyne/v2"
-	"go2tv.app/go2tv/v2/internal/airplaycreds"
+	"go2tv.app/go2tv/v2/airplaycreds"
 )
 
 // newAirPlayCredentialStore shares pairings with the CLI, server mode and the

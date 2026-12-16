@@ -10,8 +10,8 @@ import (
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/test"
 	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/internal/airplaycast"
-	"go2tv.app/go2tv/v2/internal/airplaycreds"
+	"go2tv.app/go2tv/v2/airplaycast"
+	"go2tv.app/go2tv/v2/airplaycreds"
 )
 
 // fakeReceiverPair follows airplaycast.Pair's stage order against a receiver

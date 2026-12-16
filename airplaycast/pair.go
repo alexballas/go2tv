@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 
 	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/internal/airplaycreds"
+	"go2tv.app/go2tv/v2/airplaycreds"
 )
 
 const (

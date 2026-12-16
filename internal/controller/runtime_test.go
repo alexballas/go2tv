@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"go2tv.app/go2tv/v2/internal/airplaycreds"
+	"go2tv.app/go2tv/v2/airplaycreds"
 	"go2tv.app/go2tv/v2/internal/playback"
 	"go2tv.app/go2tv/v2/internal/playbackadapter"
 )

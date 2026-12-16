@@ -25,11 +25,11 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	buildinfo "go2tv.app/go2tv/v2"
+	"go2tv.app/go2tv/v2/airplaycreds"
 	"go2tv.app/go2tv/v2/castprotocol"
 	"go2tv.app/go2tv/v2/devices"
 	"go2tv.app/go2tv/v2/httphandlers"
 	"go2tv.app/go2tv/v2/internal/airplaycli"
-	"go2tv.app/go2tv/v2/internal/airplaycreds"
 	"go2tv.app/go2tv/v2/internal/castsubtitles"
 	"go2tv.app/go2tv/v2/internal/cliartwork"
 	"go2tv.app/go2tv/v2/internal/crashlog"

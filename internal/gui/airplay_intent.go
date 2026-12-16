@@ -2,7 +2,7 @@ package gui
 
 import (
 	fyne "github.com/alexballas/refyne/v2"
-	"go2tv.app/go2tv/v2/internal/airplaycast"
+	"go2tv.app/go2tv/v2/airplaycast"
 )
 
 // airplayIntent holds volume presses made while an AirPlay cast connects or

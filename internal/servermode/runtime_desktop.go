@@ -18,9 +18,9 @@ import (
 	"sync"
 	"time"
 
+	"go2tv.app/go2tv/v2/airplaycreds"
+	"go2tv.app/go2tv/v2/airplaymedia"
 	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/internal/airplaycreds"
-	"go2tv.app/go2tv/v2/internal/airplaymedia"
 	"go2tv.app/go2tv/v2/internal/controller"
 	"go2tv.app/go2tv/v2/internal/library"
 	"go2tv.app/go2tv/v2/internal/mediaserver"

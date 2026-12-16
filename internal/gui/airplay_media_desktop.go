@@ -5,8 +5,8 @@ package gui
 import (
 	"context"
 
+	"go2tv.app/go2tv/v2/airplaymedia"
 	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/internal/airplaymedia"
 )
 
 // airplayMediaRequest is the Prepare request of in. Generated output goes to

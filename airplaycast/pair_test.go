@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/internal/airplaycreds"
+	"go2tv.app/go2tv/v2/airplaycreds"
 )
 
 // fakePairing scripts pair-setups: finishErrs[i] answers the i-th PIN.

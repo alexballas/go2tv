@@ -16,10 +16,10 @@ import (
 	"time"
 
 	"go2tv.app/go2tv/v2/airplay"
+	"go2tv.app/go2tv/v2/airplaycast"
+	"go2tv.app/go2tv/v2/airplaycreds"
+	"go2tv.app/go2tv/v2/airplaymedia"
 	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/internal/airplaycast"
-	"go2tv.app/go2tv/v2/internal/airplaycreds"
-	"go2tv.app/go2tv/v2/internal/airplaymedia"
 )
 
 const testTarget = "airplay://192.0.2.1:7000"

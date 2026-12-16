@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/internal/airplaycreds"
+	"go2tv.app/go2tv/v2/airplaycreds"
 )
 
 const testAddr = "192.168.1.20:7000"

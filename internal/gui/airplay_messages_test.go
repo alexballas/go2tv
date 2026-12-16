@@ -15,8 +15,8 @@ import (
 	"testing"
 
 	"go2tv.app/go2tv/v2/airplay"
-	"go2tv.app/go2tv/v2/internal/airplaycast"
-	"go2tv.app/go2tv/v2/internal/airplaymedia"
+	"go2tv.app/go2tv/v2/airplaycast"
+	"go2tv.app/go2tv/v2/airplaymedia"
 )
 
 func TestAirPlayErrorMessage(t *testing.T) {
