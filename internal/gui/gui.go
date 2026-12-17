@@ -453,6 +453,10 @@ func Start(ctx context.Context, s *FyneScreen) {
 		if s.Crash != nil {
 			_ = s.Crash.CloseClean()
 		}
+		// os.Exit skips the deferred close; release MPRIS and its artwork dir.
+		if s.mpris != nil {
+			s.mpris.close()
+		}
 		os.Exit(0)
 	}()
 

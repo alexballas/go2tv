@@ -162,10 +162,11 @@ func TestFlatpakMPRISArtworkUsesHostVisibleCache(t *testing.T) {
 	t.Setenv("FLATPAK_ID", mpris.AppID)
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
-	dir, err := mprisArtworkDir()
+	dir, lock, err := mprisArtworkDir()
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer lock.Close()
 	defer os.RemoveAll(dir)
 	asset := &metadata.ArtworkAsset{ID: "cover", Extension: ".png", Data: []byte("artwork")}
 	artURL := (&guiMPRIS{dir: dir}).artURL(asset)
@@ -178,6 +179,69 @@ func TestFlatpakMPRISArtworkUsesHostVisibleCache(t *testing.T) {
 	}
 	if data, err := os.ReadFile(parsed.Path); err != nil || !bytes.Equal(data, asset.Data) {
 		t.Fatalf("artwork file = %q, %v", data, err)
+	}
+}
+
+// Instances killed by a signal or crash must not leave artwork dirs forever,
+// and startup must never delete a running instance's artwork.
+func TestMPRISArtworkDirRemovesOnlyStaleDirs(t *testing.T) {
+	t.Setenv("FLATPAK_ID", "")
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	old := time.Now().Add(-2 * mprisStaleGrace)
+	tt := []struct {
+		name      string
+		setup     func(t *testing.T, dir string)
+		wantExist bool
+	}{
+		{"dead instance", func(t *testing.T, dir string) {
+			lock, err := lockMPRISArtworkDir(dir, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lock.Close()
+		}, false},
+		{"running instance", func(t *testing.T, dir string) {
+			lock, err := lockMPRISArtworkDir(dir, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { lock.Close() })
+		}, true},
+		{"old unlocked legacy dir", func(t *testing.T, dir string) {
+			if err := os.Chtimes(dir, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"new dir not yet locked", func(*testing.T, string) {}, true},
+	}
+	dirs := make([]string, len(tt))
+	for i, tc := range tt {
+		dir, err := os.MkdirTemp(tmp, "go2tv-mpris-art-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "cover.jpg"), []byte("art"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tc.setup(t, dir)
+		dirs[i] = dir
+	}
+	own, lock, err := mprisArtworkDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if _, err := os.Stat(own); err != nil {
+		t.Fatalf("own dir: %v", err)
+	}
+	for i, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := os.Stat(dirs[i])
+			if exists := err == nil; exists != tc.wantExist {
+				t.Fatalf("exists = %v, want %v (%v)", exists, tc.wantExist, err)
+			}
+		})
 	}
 }
 

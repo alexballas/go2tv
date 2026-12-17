@@ -4,6 +4,8 @@ package gui
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"math"
 	"net/url"
 	"os"
@@ -11,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/tunetag"
@@ -25,11 +29,13 @@ type guiMPRIS struct {
 	screen  *FyneScreen
 	service *mpris.Service
 	dir     string
+	lock    *os.File
 	ctx     context.Context
 	cancel  context.CancelFunc
 	mu      sync.Mutex
 	last    mpris.Snapshot
 	closed  bool
+	once    sync.Once
 }
 
 func startMPRIS(screen *FyneScreen) mprisBridge {
@@ -60,7 +66,7 @@ func startMPRIS(screen *FyneScreen) mprisBridge {
 		return nil
 	} // Session bus is optional on Linux desktops.
 	m.service = service
-	m.dir, err = mprisArtworkDir()
+	m.dir, m.lock, err = mprisArtworkDir()
 	if err != nil {
 		cancel()
 		_ = service.Close()
@@ -69,30 +75,96 @@ func startMPRIS(screen *FyneScreen) mprisBridge {
 	return m
 }
 
-func mprisArtworkDir() (string, error) {
-	if os.Getenv("FLATPAK_ID") != mpris.AppID {
-		return os.MkdirTemp("", "go2tv-mpris-art-")
+// mprisArtLock marks an artwork dir as owned by a running instance. flock
+// works across Flatpak PID namespaces and drops when the process dies.
+const mprisArtLock = ".lock"
+
+// mprisStaleGrace protects a dir another instance created but has not
+// locked yet.
+const mprisStaleGrace = time.Minute
+
+// mprisArtworkDir creates a locked per-instance artwork dir and removes dirs
+// left by instances that exited without cleanup (signal, crash).
+func mprisArtworkDir() (string, *os.File, error) {
+	parent, prefix := os.TempDir(), "go2tv-mpris-art-"
+	if os.Getenv("FLATPAK_ID") == mpris.AppID {
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			return "", nil, fmt.Errorf("mprisArtworkDir: %w", err)
+		}
+		parent, prefix = filepath.Join(cache, "go2tv"), "mpris-art-"
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			return "", nil, fmt.Errorf("mprisArtworkDir: %w", err)
+		}
 	}
-	cache, err := os.UserCacheDir()
+	dir, err := os.MkdirTemp(parent, prefix)
 	if err != nil {
-		return "", err
+		return "", nil, fmt.Errorf("mprisArtworkDir: %w", err)
 	}
-	parent := filepath.Join(cache, "go2tv")
-	if err := os.MkdirAll(parent, 0700); err != nil {
-		return "", err
+	lock, err := lockMPRISArtworkDir(dir, true)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return "", nil, fmt.Errorf("mprisArtworkDir: %w", err)
 	}
-	return os.MkdirTemp(parent, "mpris-art-")
+	removeStaleMPRISArtworkDirs(parent, prefix, dir)
+	return dir, lock, nil
+}
+
+// lockMPRISArtworkDir creates the lock only for a new dir, so probing a
+// dir that has none reports os.ErrNotExist.
+func lockMPRISArtworkDir(dir string, create bool) (*os.File, error) {
+	flag := os.O_RDWR
+	if create {
+		flag |= os.O_CREATE
+	}
+	f, err := os.OpenFile(filepath.Join(dir, mprisArtLock), flag, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func removeStaleMPRISArtworkDirs(parent, prefix, own string) {
+	matches, _ := filepath.Glob(filepath.Join(parent, prefix+"*"))
+	for _, dir := range matches {
+		if dir == own {
+			continue
+		}
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		lock, err := lockMPRISArtworkDir(dir, false)
+		switch {
+		case err == nil:
+			_ = os.RemoveAll(dir)
+			_ = lock.Close()
+		case errors.Is(err, os.ErrNotExist) && time.Since(info.ModTime()) > mprisStaleGrace:
+			// Unlocked dir from an older go2tv, or one whose owner died
+			// before locking.
+			_ = os.RemoveAll(dir)
+		}
+	}
 }
 
 func (m *guiMPRIS) close() {
-	if m.cancel != nil {
-		m.cancel()
-	}
-	m.mu.Lock()
-	m.closed = true
-	m.mu.Unlock()
-	_ = m.service.Close()
-	_ = os.RemoveAll(m.dir)
+	m.once.Do(func() {
+		if m.cancel != nil {
+			m.cancel()
+		}
+		m.mu.Lock()
+		m.closed = true
+		m.mu.Unlock()
+		_ = m.service.Close()
+		_ = os.RemoveAll(m.dir)
+		if m.lock != nil {
+			_ = m.lock.Close()
+		}
+	})
 }
 
 func (m *guiMPRIS) refresh() {
