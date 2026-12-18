@@ -177,6 +177,65 @@ func (*playerRowsLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	}
 }
 
+// playButton is a Button whose icon and label are centered on the visible
+// glyph, not the icon box: the play/pause glyphs leave blank space on their
+// left, pushing the content visibly right of the pill's center.
+type playButton struct{ widget.Button }
+
+func newPlayButton(label string, icon fyne.Resource, tapped func()) *playButton {
+	b := &playButton{}
+	b.Text, b.Icon, b.OnTapped = label, icon, tapped
+	b.ExtendBaseWidget(b)
+	return b
+}
+
+func (b *playButton) CreateRenderer() fyne.WidgetRenderer {
+	return &playButtonRenderer{WidgetRenderer: b.Button.CreateRenderer(), button: b}
+}
+
+type playButtonRenderer struct {
+	fyne.WidgetRenderer
+	button *playButton
+}
+
+func (r *playButtonRenderer) Layout(size fyne.Size) {
+	r.WidgetRenderer.Layout(size)
+	r.center()
+}
+
+func (r *playButtonRenderer) Refresh() {
+	r.WidgetRenderer.Refresh() // Lays out again.
+	r.center()
+}
+
+// center shifts icon and label left by half the glyph's blank left margin.
+func (r *playButtonRenderer) center() {
+	if r.button.Icon == nil || r.button.Text == "" {
+		return
+	}
+	dx := iconLeftBlank(r.button.Icon) * r.button.Theme().Size(theme.SizeNameInlineIcon) / 2
+	if dx == 0 {
+		return
+	}
+	for _, o := range r.Objects() {
+		switch o.(type) {
+		case *widget.RichText, *canvas.Image:
+			o.Move(o.Position().SubtractXY(dx, 0))
+		}
+	}
+}
+
+// iconLeftBlank is the blank share left of the glyph in its 24-unit box.
+func iconLeftBlank(icon fyne.Resource) float32 {
+	switch icon.Name() {
+	case theme.MediaPlayIcon().Name(): // M8 5v14l11-7z
+		return 8.0 / 24
+	case theme.MediaPauseIcon().Name(): // M6 19h4V5H6v14z...
+		return 6.0 / 24
+	}
+	return 0
+}
+
 // playerBar is the rounded card holding the timeline and player buttons.
 type playerBar struct {
 	widget.BaseWidget

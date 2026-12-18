@@ -125,7 +125,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		s.tracks.refreshSummary(s)
 	}
 
-	playpause := widget.NewButtonWithIcon(lang.L("Play"), theme.MediaPlayIcon(), func() {
+	playpause := newPlayButton(lang.L("Play"), theme.MediaPlayIcon(), func() {
 		hasMedia := s.mediafile != nil || (s.MediaText != nil && s.MediaText.Text != "")
 		switch playbackPreflight(
 			s.getScreenState(),
@@ -195,7 +195,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 	devicelabel := widget.NewLabel(lang.L("Select Device") + ":")
 	deviceHeader := container.NewBorder(nil, nil, devicelabel, container.NewHBox(discoveryStatus, refreshDevices))
 
-	s.PlayPause = playpause
+	s.PlayPause = &playpause.Button
 	s.Stop = stop
 	s.MuteUnmute = muteunmute
 	s.ExternalMediaURL = externalmedia
