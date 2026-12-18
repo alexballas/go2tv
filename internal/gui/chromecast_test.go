@@ -3,6 +3,7 @@
 package gui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/alexballas/refyne/v2"
@@ -56,5 +57,28 @@ func TestStartAfreshPlayButtonInvalidatesChromecastAction(t *testing.T) {
 
 	if got := screen.getScreenState(); got != "Stopped" {
 		t.Fatalf("unexpected screen state: got %q want %q", got, "Stopped")
+	}
+}
+
+// An image cast that never started (e.g. AirPlay pairing dialog cancelled)
+// left Play disabled as "Image Casting".
+func TestStartAfreshPlayButtonDropsImageCasting(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+
+	screen := &FyneScreen{
+		PlayPause:        widget.NewButton("", nil),
+		SlideBar:         &tappedSlider{Slider: widget.NewSlider(0, 100)},
+		CurrentPos:       binding.NewString(),
+		EndPos:           binding.NewString(),
+		castingMediaType: "image/jpeg",
+		selectedDevice:   devType{addr: "http://192.0.2.10:7000"},
+	}
+
+	startAfreshPlayButton(screen)
+	fyne.DoAndWait(func() {})
+
+	if strings.Contains(screen.PlayPause.Text, "Image Casting") || screen.PlayPause.Disabled() {
+		t.Fatalf("Play still %q, disabled=%v", screen.PlayPause.Text, screen.PlayPause.Disabled())
 	}
 }

@@ -2466,6 +2466,9 @@ func startAfreshPlayButton(screen *FyneScreen) {
 	screen.cancelPlayTimer()
 	screen.cancelImageAutoSkipTimer()
 	screen.clearActiveDevice()
+	// A start that failed or was cancelled (e.g. AirPlay pairing) already
+	// set the media type; an image type would keep Play stuck on "Image Casting".
+	screen.SetMediaType("")
 
 	screen.updateScreenState("Stopped")
 	setPlayPauseView("Play", screen)
