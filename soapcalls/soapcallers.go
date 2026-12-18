@@ -67,6 +67,9 @@ type TVPayload struct {
 	initLogOnce          sync.Once
 	Transcode            bool
 	Seekable             bool
+	// HideEmbeddedSubtitles (explicit "None") makes a direct-play server
+	// advertise a never-shown SRT so the TV hides the file's embedded tracks.
+	HideEmbeddedSubtitles bool
 }
 
 type getMuteRespBody struct {

@@ -205,6 +205,11 @@ func (s *HTTPserver) StartServer(serverStarted chan<- error, media, subtitles an
 			return
 		}
 		tvpayload.SubtitlesURL, subtitles = preparedURL, preparedSubtitles
+		if tvpayload.HideEmbeddedSubtitles {
+			if noSubsURL, noSubs, ok := DLNANoSubtitles(tvpayload.MediaURL, tvpayload.SubtitlesURL, tvpayload.MediaType); ok {
+				tvpayload.SubtitlesURL, subtitles = noSubsURL, noSubs
+			}
+		}
 	}
 
 	mURL, err := url.Parse(tvpayload.MediaURL)

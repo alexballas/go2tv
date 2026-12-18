@@ -129,6 +129,7 @@ func newMediaSelectionCard(s *FyneScreen, preview, clearSubs *widget.Button) *me
 			return
 		}
 		s.CustomSubsCheck.SetChecked(value != lang.L(subtitleAutomatic))
+		s.subtitlesOff = value == lang.L(subtitleNone)
 		clearsubsAction(s)
 		if value == lang.L(subtitleAutomatic) && s.mediafile != "" && !s.ExternalMediaURL.Checked {
 			autoSelectNextSubs(s.mediafile, s)
@@ -261,6 +262,7 @@ func (c *mediaSelectionCard) refresh() {
 			c.subtitles.SetSelected(lang.L(subtitleAutomatic))
 		}
 		s.CustomSubsCheck.SetChecked(false)
+		s.subtitlesOff = false
 		s.SelectInternalSubs.ClearSelected()
 		s.subsfile = ""
 	}

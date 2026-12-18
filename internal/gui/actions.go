@@ -1147,6 +1147,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 				FFmpegEmbeddedSubtitle:      screen.embeddedSubtitle,
 				TorrentSource:               torrentSubtitleSource(screen.mediafile, transcodeEnabled && !screen.CustomSubsCheck.Checked),
 				FFmpegAudioTrack:            audioTrack,
+				HideEmbeddedSubtitles:       screen.subtitlesOff,
 			}
 		}
 		if directURL := screen.radioDirectHLSURL(mediaPath, mediaType, transcodeEnabled); directURL != "" {
@@ -3320,6 +3321,11 @@ func queueNext(screen *FyneScreen, clear bool) (*soapcalls.TVPayload, error) {
 			return nil, err
 		}
 		nextTvData.SubtitlesURL, subtitles = subtitleURL, prepared
+	}
+	if !screen.Transcode && screen.subtitlesOff {
+		if noSubsURL, noSubs, ok := httphandlers.DLNANoSubtitles(nextTvData.MediaURL, nextTvData.SubtitlesURL, nextTvData.MediaType); ok {
+			nextTvData.SubtitlesURL, subtitles = noSubsURL, noSubs
+		}
 	}
 
 	mURL, err := url.Parse(nextTvData.MediaURL)

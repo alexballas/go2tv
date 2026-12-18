@@ -67,18 +67,21 @@ func (p *FyneScreen) refreshMPRISProgress() {
 // FyneScreen .
 type FyneScreen struct {
 	// refreshDiscoverySetting updates the hint as discovery results change.
-	refreshDiscoverySetting  func()
-	workers                  backgroundWork
-	radioSong                radioSongState
-	radio                    *radioView
-	radioArtworkCache        *radioArtworkCache
-	radioIconDir             string
-	radioArtworkResolved     bool
-	radioArtwork             *metadata.ArtworkAsset
-	radioSelected            radiobrowser.Station
-	urlInput                 string // last URL-mode input, restored when URL mode returns
-	mpris                    mprisBridge
-	mediaSelection           *mediaSelectionCard
+	refreshDiscoverySetting func()
+	workers                 backgroundWork
+	radioSong               radioSongState
+	radio                   *radioView
+	radioArtworkCache       *radioArtworkCache
+	radioIconDir            string
+	radioArtworkResolved    bool
+	radioArtwork            *metadata.ArtworkAsset
+	radioSelected           radiobrowser.Station
+	urlInput                string // last URL-mode input, restored when URL mode returns
+	mpris                   mprisBridge
+	mediaSelection          *mediaSelectionCard
+	// subtitlesOff is the explicit "None" mode, unlike Automatic which
+	// leaves embedded subtitles to the DLNA TV.
+	subtitlesOff             bool
 	playbackStatus           *playbackStatusLabel
 	deviceSummary            *widget.Label
 	tempFiles                []string

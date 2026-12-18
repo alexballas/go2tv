@@ -203,6 +203,7 @@ func TestQueueNextAutomaticEmbeddedSubtitles(t *testing.T) {
 		{name: "direct uses native TV captions"},
 		{name: "styled burn", transcode: true},
 		{name: "none disables fallback", transcode: true, none: true},
+		{name: "direct none hides native TV captions", none: true},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -211,6 +212,7 @@ func TestQueueNextAutomaticEmbeddedSubtitles(t *testing.T) {
 			screen.Transcode = tc.transcode
 			screen.CustomSubsCheck = widget.NewCheck("", nil)
 			screen.CustomSubsCheck.SetChecked(tc.none)
+			screen.subtitlesOff = tc.none
 			t.Cleanup(func() {
 				for _, path := range screen.tempFiles {
 					if err := os.Remove(path); err != nil {
@@ -226,6 +228,10 @@ func TestQueueNextAutomaticEmbeddedSubtitles(t *testing.T) {
 				t.Fatalf("queued playback context ended with preparation: %v", err)
 			}
 			switch {
+			case tc.none && !tc.transcode:
+				if next.FFmpegSubsPath != "" || next.FFmpegEmbeddedSubtitle != nil || !strings.HasSuffix(next.SubtitlesURL, "/go2tv-no-subtitles.srt") {
+					t.Fatalf("None did not advertise a hidden track: %+v", next)
+				}
 			case tc.none || !tc.transcode:
 				if next.FFmpegSubsPath != "" || next.FFmpegEmbeddedSubtitle != nil || !strings.HasSuffix(next.SubtitlesURL, "/.") {
 					t.Fatalf("unexpected Go2TV captions: %+v", next)
