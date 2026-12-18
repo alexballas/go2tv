@@ -196,6 +196,9 @@ func ServeChromecastTranscodedStream(
 
 		args = append(
 			args,
+			// MKV chapters become an extra mp4 text track; Chromecast then
+			// loads slowly and plays below 1x.
+			"-map_chapters", "-1",
 			"-movflags", "+frag_keyframe+empty_moov+default_base_moof",
 			"-f", "mp4",
 			"pipe:1",

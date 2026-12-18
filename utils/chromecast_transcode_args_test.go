@@ -134,6 +134,10 @@ case " $* " in *" -movflags "*) printf '%s\n' "$@" > "$GO2TV_CHROMECAST_ARGS" ;;
 			if interleaved := i >= 0 && i+1 < len(args) && args[i+1] == "1"; interleaved != tc.wantMin {
 				t.Fatalf("args = %q, want -frag_interleave 1: %v", args, tc.wantMin)
 			}
+			// MKV chapters become an mp4 text track: slow start, playback below 1x.
+			if i := slices.Index(args, "-map_chapters"); i < 0 || i+1 >= len(args) || args[i+1] != "-1" {
+				t.Fatalf("args = %q, want -map_chapters -1", args)
+			}
 		})
 	}
 }
