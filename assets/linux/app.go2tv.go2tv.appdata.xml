@@ -60,6 +60,9 @@
         <description>
           <ul>
             <li>New: AirPlay 2! Cast video, music, photos, radio and torrents to Apple TV, AirPlay 2 smart TVs, Macs and HomePod and other AirPlay 2 speakers, from Linux, Windows, macOS and Android.</li>
+            <li>Fixed the remaining case of the 2.10.0 regression fixed in 2.10.1: transcoded Chromecast casts of videos with chapters still took a long time to start and then played in slow motion.</li>
+            <li>Fixed transcoded DLNA casts showing a video's embedded image subtitles, such as Blu-ray PGS, when no subtitles were selected.</li>
+            <li>Desktop App: Choosing None for subtitles now stops DLNA TVs from showing a video's embedded subtitles.</li>
           </ul>
         </description>
         <url type="details">https://github.com/alexballas/go2tv/releases/tag/v3.0.0</url>
