@@ -74,6 +74,71 @@ exit 0
 	}
 }
 
+// A fatal hardware decode error before the first segment must retry in
+// software; after it, a receiver may be playing, so FFmpeg must keep going.
+func TestHLSAttemptHardwareDecodeFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	tt := []struct {
+		name         string
+		afterSegment bool
+		wantAttempts int
+	}{
+		{name: "error before a segment", wantAttempts: 2},
+		{name: "error after a segment", afterSegment: true, wantAttempts: 1},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			calls := filepath.Join(t.TempDir(), "calls")
+			fake := filepath.Join(t.TempDir(), "ffmpeg")
+			script := `#!/bin/sh
+echo "$@" >> "` + calls + `"
+case " $* " in
+*" -hwaccel "*)
+  if [ "` + strconv.FormatBool(tc.afterSegment) + `" = "true" ]; then
+    : > "` + filepath.Join(dir, "seg_00000.m4s") + `"
+    echo "[av1 @ 0x1] Failed to get pixel format." >&2
+    exit 0
+  fi
+  echo "[av1 @ 0x1] Failed to get pixel format." >&2
+  exec sleep 30
+  ;;
+esac
+exit 0
+`
+			if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			profile := videoEncoderProfileAirPlay
+			plan := transcodeSoftwareEncoderPlan(profile)
+			var ff exec.Cmd
+			err := runWithEncoderFallback(ctx, "movie.mkv", plan, profile, "d3d11va", func(p videoEncoderPlan, hw string) []string {
+				return append(append([]string{fake}, transcodeInputArgs(p, hw)...), p.codecArgs...)
+			}, nil, func(args []string) (bool, error) {
+				return runHLSAttempt(ctx, &ff, "movie.mkv", "movie.mkv", dir, args)
+			})
+			if err != nil {
+				t.Fatalf("HLS transcode: %v", err)
+			}
+			data, err := os.ReadFile(calls)
+			if err != nil {
+				t.Fatalf("read calls: %v", err)
+			}
+			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+			if len(lines) != tc.wantAttempts {
+				t.Fatalf("attempts = %d, want %d; calls:\n%s", len(lines), tc.wantAttempts, data)
+			}
+			if last := lines[len(lines)-1]; tc.wantAttempts > 1 && strings.Contains(last, "-hwaccel") {
+				t.Fatalf("retry kept hardware decoding: %s", last)
+			}
+		})
+	}
+}
+
 type failedTranscodeWriter struct{ err error }
 
 func (w failedTranscodeWriter) Write([]byte) (int, error) { return 0, w.err }

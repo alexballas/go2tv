@@ -548,7 +548,10 @@ func runHLSAttempt(ctx context.Context, ff *exec.Cmd, input any, in, dir string,
 	if err := clearDir(dir); err != nil {
 		return true, err
 	}
-	err := runFFmpegToDir(ctx, ff, input, in, args)
+	if ctx.Err() != nil {
+		return false, context.Cause(ctx)
+	}
+	err := runFFmpegProcess(ctx, ff, input, in, io.Discard, args, func() bool { return hlsSegmentWritten(dir) })
 	return hlsSegmentWritten(dir), err
 }
 

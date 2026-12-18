@@ -1,12 +1,16 @@
 package utils
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"os/exec"
+	"slices"
+	"sync"
 	"time"
 
 	"go2tv.app/go2tv/v3/internal/processutil"
@@ -48,7 +52,7 @@ func runFFmpegTranscode(
 	// A failed stdout copy can leave FFmpeg blocked on its full pipe forever.
 	// Cancel and reap the child promptly when the renderer closes the stream.
 	cw := &countingWriter{w: w, onError: cancel}
-	err := runFFmpegProcess(ctx, ff, input, in, cw, args)
+	err := runFFmpegProcess(ctx, ff, input, in, cw, args, nil)
 	return cw.n, err
 }
 
@@ -57,12 +61,14 @@ func runFFmpegToDir(ctx context.Context, ff *exec.Cmd, input any, in string, arg
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
-	return runFFmpegProcess(ctx, ff, input, in, io.Discard, args)
+	return runFFmpegProcess(ctx, ff, input, in, io.Discard, args, nil)
 }
 
 // runFFmpegProcess starts FFmpeg, kills its tree when ctx ends and reaps it.
 // Failures carry the stderr tail; cancellation returns context.Cause(ctx).
-func runFFmpegProcess(ctx context.Context, ff *exec.Cmd, input any, in string, stdout io.Writer, args []string) error {
+// outputExists reports output FFmpeg wrote itself (HLS segments); stdout
+// bytes always count as output.
+func runFFmpegProcess(ctx context.Context, ff *exec.Cmd, input any, in string, stdout io.Writer, args []string, outputExists func() bool) error {
 	cmd := exec.Command(args[0], args[1:]...)
 	setSysProcAttr(cmd)
 
@@ -80,10 +86,20 @@ func runFFmpegProcess(ctx context.Context, ff *exec.Cmd, input any, in string, s
 		ff.Stdin = input.(io.Reader)
 	}
 
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
 	// Jobs may log for hours; keep only the tail errors report.
 	stderr := &tailWriter{limit: ffmpegStderrKeep}
 	ff.Stdout = stdout
 	ff.Stderr = stderr
+	if slices.Contains(args, "-hwaccel") {
+		// FFmpeg keeps running when the GPU cannot decode the input codec,
+		// so the startup fallback would never see an exit. Stop it instead.
+		guard := &hwDecodeGuard{tail: stderr, fail: cancel, outputExists: outputExists}
+		ff.Stdout = guard.stdout(stdout)
+		ff.Stderr = guard
+	}
 
 	if err := processutil.Start(ff); err != nil {
 		return fmt.Errorf("%w: %s", err, tailFFmpegStderr(stderr.String()))
@@ -136,6 +152,103 @@ func (t *tailWriter) Write(p []byte) (int, error) {
 }
 
 func (t *tailWriter) String() string { return string(t.buf) }
+
+// errHardwareDecodeFailed reports FFmpeg could not set up the requested
+// hardware decoder for the input, e.g. AV1 on a GPU without AV1 decoding.
+var errHardwareDecodeFailed = errors.New("hardware decoder cannot decode input")
+
+// FFmpeg messages for a requested -hwaccel it cannot recover from. The AV1
+// decoder has no software path and get_format failures are fatal, so FFmpeg
+// logs errors for every frame and never exits. "hwaccel initialisation
+// returned error" is left out: FFmpeg logs it before an internal software
+// fallback that plays fine.
+var hwDecodeFailureMarkers = [][]byte{
+	[]byte("Failed to get pixel format"),
+	[]byte("doesn't support hardware accelerated"),
+	[]byte("but cannot be initialized"),
+}
+
+// hwDecodeLineLimit bounds a partial line held between writes.
+const hwDecodeLineLimit = 1 << 10
+
+// hwDecodeGuard fails the attempt on a fatal hardware decode error seen
+// before any output, so the startup fallback can retry in software. Later
+// errors are left alone: a restart would break a stream the receiver plays.
+type hwDecodeGuard struct {
+	tail         io.Writer
+	fail         context.CancelCauseFunc
+	outputExists func() bool
+
+	line []byte // stderr goroutine only
+
+	mu       sync.Mutex
+	produced bool
+	done     bool // failed or disarmed
+	failed   bool
+}
+
+func (g *hwDecodeGuard) Write(p []byte) (int, error) {
+	n, err := g.tail.Write(p)
+	g.mu.Lock()
+	done := g.done
+	g.mu.Unlock()
+	if done {
+		g.line = nil
+		return n, err
+	}
+	g.line = append(g.line, p...)
+	for {
+		i := bytes.IndexAny(g.line, "\r\n")
+		if i < 0 {
+			break
+		}
+		g.check(g.line[:i])
+		g.line = g.line[i+1:]
+	}
+	if len(g.line) > hwDecodeLineLimit {
+		g.check(g.line)
+		g.line = g.line[:0]
+	}
+	return n, err
+}
+
+func (g *hwDecodeGuard) check(line []byte) {
+	if !slices.ContainsFunc(hwDecodeFailureMarkers, func(m []byte) bool { return bytes.Contains(line, m) }) {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.done {
+		return
+	}
+	g.done = true
+	if g.produced || (g.outputExists != nil && g.outputExists()) {
+		return
+	}
+	g.failed = true
+	g.fail(fmt.Errorf("%w: %s", errHardwareDecodeFailed, bytes.TrimSpace(line)))
+}
+
+// stdout marks output as produced; after a failure it forwards nothing, so
+// the receiver never sees bytes from an attempt that will be retried.
+func (g *hwDecodeGuard) stdout(w io.Writer) io.Writer {
+	return writerFunc(func(p []byte) (int, error) {
+		g.mu.Lock()
+		if g.failed {
+			g.mu.Unlock()
+			return 0, errHardwareDecodeFailed
+		}
+		if len(p) > 0 {
+			g.produced = true
+		}
+		g.mu.Unlock()
+		return w.Write(p)
+	})
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // Only retry replayable input before any bytes reach the renderer. Even a
 // container header makes a restart unsafe on the same HTTP response.
