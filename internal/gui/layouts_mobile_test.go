@@ -6,8 +6,10 @@ import (
 	"testing"
 
 	"github.com/alexballas/refyne/v2"
+	"github.com/alexballas/refyne/v2/container"
 	"github.com/alexballas/refyne/v2/data/binding"
 	"github.com/alexballas/refyne/v2/test"
+	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
 )
 
@@ -97,6 +99,43 @@ func TestMobilePlayerBarKeepsHeightAcrossRows(t *testing.T) {
 			}
 			if h, need := tc.row.Size().Height, tc.row.MinSize().Height; h < need {
 				t.Fatalf("row %v tall, needs %v", h, need)
+			}
+		})
+	}
+}
+
+// A long Play label ("Image Casting") pushed the stop/volume buttons past the
+// right screen edge on phones.
+func TestMobilePlayerButtonsStayOnScreen(t *testing.T) {
+	tt := []struct {
+		name  string
+		label string
+		width float32
+	}{
+		{name: "play small phone", label: "Play", width: 320},
+		{name: "image casting phone", label: "Image Casting", width: 360},
+		{name: "image casting large phone", label: "Image Casting", width: 411},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			app := test.NewTempApp(t)
+			app.Settings().SetTheme(go2tvTheme{Theme: "Dark"})
+			play := widget.NewButtonWithIcon(tc.label, theme.FileImageIcon(), nil)
+			buttons := []fyne.CanvasObject{play}
+			for range 4 {
+				buttons = append(buttons, widget.NewButtonWithIcon("", theme.MediaStopIcon(), nil))
+			}
+			row := container.New(&playerButtonsLayout{}, buttons...)
+			w := test.NewWindow(newPlayerBar(row))
+			t.Cleanup(w.Close)
+			w.Resize(fyne.NewSize(tc.width, 200))
+			for i, b := range buttons {
+				if right := b.Position().X + b.Size().Width; right > row.Size().Width {
+					t.Fatalf("button %d ends at %v in a %v row", i, right, row.Size().Width)
+				}
+			}
+			if got, need := play.Size().Width, play.MinSize().Width; got < need {
+				t.Fatalf("play %v wide, label needs %v", got, need)
 			}
 		})
 	}

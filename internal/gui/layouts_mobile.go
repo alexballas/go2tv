@@ -56,9 +56,14 @@ func (l *spreadRowLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 
 // playerButtonsLayout gives Play a pill filling the free width, followed by
 // round icon buttons. The player bar theme turns square buttons into circles.
+// On a narrow row with a long Play label ("Image Casting") the circles shrink,
+// down to playerRoundMinSize, and then Play does: nothing leaves the row.
 type playerButtonsLayout struct{}
 
-const playerButtonMinHeight = 52
+const (
+	playerButtonMinHeight = 52
+	playerRoundMinSize    = 40
+)
 
 func (*playerButtonsLayout) height(objects []fyne.CanvasObject) float32 {
 	h := float32(playerButtonMinHeight)
@@ -73,7 +78,7 @@ func (l *playerButtonsLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	gap := theme.Padding()
 	w := objects[0].MinSize().Width
 	for range objects[1:] {
-		w += gap + h
+		w += gap + min(h, playerRoundMinSize)
 	}
 	return fyne.NewSize(w, h)
 }
@@ -81,15 +86,20 @@ func (l *playerButtonsLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 func (l *playerButtonsLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	h := l.height(objects)
 	gap := theme.Padding()
-	round := len(objects) - 1
-	play := max(objects[0].MinSize().Width, size.Width-float32(round)*(h+gap))
+	n := float32(len(objects) - 1)
+	d := h
+	if n > 0 {
+		fit := (size.Width-objects[0].MinSize().Width)/n - gap
+		d = max(min(h, fit), min(h, playerRoundMinSize))
+	}
+	play := max(0, size.Width-n*(d+gap))
 	objects[0].Move(fyne.NewPos(0, 0))
 	objects[0].Resize(fyne.NewSize(play, h))
-	x := play + gap
+	x, y := play+gap, (h-d)/2
 	for _, o := range objects[1:] {
-		o.Move(fyne.NewPos(x, 0))
-		o.Resize(fyne.NewSquareSize(h))
-		x += h + gap
+		o.Move(fyne.NewPos(x, y))
+		o.Resize(fyne.NewSquareSize(d))
+		x += d + gap
 	}
 }
 
