@@ -63,6 +63,9 @@ printf '%s\n' "$@" > "$GO2TV_TRANSCODE_ARGS"
 	if slices.Contains(args, "-re") {
 		t.Fatalf("DLNA path transcode cannot build a startup buffer: %q", args)
 	}
+	if !slices.Contains(args, "-sn") {
+		t.Fatalf("DLNA transcode without subtitles kept embedded subtitle streams: %q", args)
+	}
 
 	if err := ServeTranscodedStream(context.Background(), &bytes.Buffer{}, "movie.mp4", &command, ffmpegPath, "", 0, SubtitleSizeMedium); err != nil {
 		t.Fatal(err)

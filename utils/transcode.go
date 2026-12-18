@@ -117,6 +117,9 @@ func serveDLNATranscodedStream(ctx context.Context, w io.Writer, input any, ff *
 		} else {
 			args = append(args, "-vf", vf)
 			args = append(args, selectedStreamMaps(opts.AudioTrack)...)
+			// -sn: FFmpeg's default mapping keeps a bitmap subtitle (PGS/DVB),
+			// which the TV would show even when subtitles are off.
+			args = append(args, "-sn")
 		}
 		args = append(args, plan.codecArgs...)
 		args = append(
