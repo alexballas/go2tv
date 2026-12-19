@@ -28,9 +28,13 @@ func escapeFFmpegPath(path string) string {
 // chromecastMinFragment (us): 8s validated on device; 4s still stalled.
 const chromecastMinFragment = "8000000"
 
-// chromecastFragInterleave: 8s fragments otherwise hold ~10MB video before
-// their audio (10M VBR); receiver then buffers whole file, plays at ~0.4x.
-var chromecastFragInterleave = []string{"-frag_interleave", "1"}
+// chromecastFragInterleave: without it each fragment holds all its video
+// before its audio (~10MB per 8s at 10M VBR); receiver then buffers whole
+// file, plays at ~0.4x. Fragment length also follows the GOP (libx264 default
+// ~8.3s), so every A/V output interleaves, whatever encoder or input.
+// 30 samples per run (~1s video): 1 made libx264 runs one sample each and the
+// receiver stopped answering media status ~20s in, dropping the session.
+var chromecastFragInterleave = []string{"-frag_interleave", "30"}
 
 // ServeChromecastTranscodedStream transcodes media to Chromecast-compatible format.
 // Output: fragmented MP4 with H.264 video and AAC audio for HTTP streaming.
@@ -175,7 +179,6 @@ func ServeChromecastTranscodedStream(
 				// otherwise require downloading the entire low-frame-rate file.
 				// Exactly 8s, not 1s: short fragments stall the receiver (below).
 				args = append(args, "-frag_duration", chromecastMinFragment, "-min_frag_duration", chromecastMinFragment)
-				args = append(args, chromecastFragInterleave...)
 			case fileInput && plan.codec != "libx264":
 				// Chromecast intermittently stalls for good at the first fragment
 				// boundary when it falls within ~5s of the start (1s GOP: stuck at
@@ -183,8 +186,8 @@ func ServeChromecastTranscodedStream(
 				// libx264 here keeps its long default GOP, which never stalled;
 				// a minimum would delay its first fragment to the second keyframe.
 				args = append(args, "-min_frag_duration", chromecastMinFragment)
-				args = append(args, chromecastFragInterleave...)
 			}
+			args = append(args, chromecastFragInterleave...)
 			args = append(
 				args,
 				"-c:a", "aac",
