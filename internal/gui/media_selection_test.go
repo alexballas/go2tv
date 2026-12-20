@@ -486,3 +486,38 @@ func TestMediaCardEmbeddedPickerExplainsProbe(t *testing.T) {
 		})
 	}
 }
+
+func TestDropMediaWithSubtitleKeepsDroppedSubtitle(t *testing.T) {
+	s, c := newMediaCardTestScreen(t)
+	dir := t.TempDir()
+	s.ffmpegPath = filepath.Join(dir, "missing-ffmpeg")
+	current, next := filepath.Join(dir, "first.mp4"), filepath.Join(dir, "second.mp4")
+	previousSubs, droppedSubs := filepath.Join(dir, "first.srt"), filepath.Join(dir, "dropped.srt")
+	for _, path := range []string{current, next, previousSubs, droppedSubs} {
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := setCurrentMediaPath(s, current); err != nil {
+		t.Fatal(err)
+	}
+	if s.subsfile != previousSubs {
+		t.Fatalf("setup subtitles = %q, want sidecar %q", s.subsfile, previousSubs)
+	}
+	handleDroppedFiles(s, nil, droppedMediaModeReplace, []fyne.URI{storage.NewFileURI(next), storage.NewFileURI(droppedSubs)})
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var media, subs string
+		fyne.DoAndWait(func() { media, subs = s.mediafile, s.subsfile })
+		if media == next && subs == droppedSubs {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after drop media = %q, subtitles = %q; want %q, %q", media, subs, next, droppedSubs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if c.subtitles.Selected != lang.L(subtitleExternal) {
+		t.Fatalf("subtitle mode = %q, want %q", c.subtitles.Selected, lang.L(subtitleExternal))
+	}
+}

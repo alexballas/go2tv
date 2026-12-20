@@ -23,6 +23,7 @@ import (
 
 type deviceList struct {
 	widget.List
+	syncingSelection bool
 }
 
 func (c *deviceList) FocusGained() {}
@@ -281,6 +282,9 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 
 	// Widgets actions
 	list.OnSelected = func(id widget.ListItemID) {
+		if list.syncingSelection {
+			return
+		}
 		if data[id].hiddenByDiscoveryPolicy() {
 			list.UnselectAll()
 			return
@@ -478,8 +482,8 @@ func refreshDevList(s *FyneScreen, data *[]devType, discoveryStatus, noDevicesHi
 
 		datanew = retainReachableDevices(datanew, oldDevices)
 
-		// Sort devices alphabetically for consistent ordering
-		sortDevTypeSlice(datanew)
+		// Existing rows stay put; newly found devices are appended.
+		datanew = mergeDeviceOrder(oldDevices, datanew)
 
 		// check to see if the new refresh includes
 		// one of the already selected devices
@@ -516,7 +520,7 @@ func refreshDevList(s *FyneScreen, data *[]devType, discoveryStatus, noDevicesHi
 				// A vanished device must not stay selected without a checked row.
 				s.clearDeviceSelection()
 			case foundIdx >= 0:
-				s.DeviceList.Select(foundIdx)
+				s.DeviceList.syncSelection(foundIdx)
 			default:
 				s.DeviceList.UnselectAll()
 			}

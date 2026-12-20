@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"sort"
 
+	"github.com/alexballas/refyne/v2/widget"
+
 	"go2tv.app/go2tv/v3/devices"
 	"go2tv.app/go2tv/v3/utils"
 )
@@ -91,7 +93,8 @@ func (s *FyneScreen) clearHiddenDeviceSelection() {
 }
 
 // sortDevTypeSlice sorts devices by protocol (devices.TypeRank: Chromecast,
-// DLNA, AirPlay), then alphabetically by name.
+// DLNA, AirPlay), then alphabetically by name; address breaks name ties so
+// same-named devices keep one order across discovery rounds.
 func sortDevTypeSlice(d []devType) {
 	sort.SliceStable(d, func(i, j int) bool {
 		if ri, rj := devices.TypeRank(d[i].deviceType), devices.TypeRank(d[j].deviceType); ri != rj {
@@ -100,6 +103,44 @@ func sortDevTypeSlice(d []devType) {
 		if d[i].deviceType != d[j].deviceType {
 			return d[i].deviceType < d[j].deviceType
 		}
-		return d[i].name < d[j].name
+		if d[i].name != d[j].name {
+			return d[i].name < d[j].name
+		}
+		return d[i].addr < d[j].addr
 	})
+}
+
+// mergeDeviceOrder keeps listed devices in their rows and appends newly
+// found ones, so discovery never moves a row under the user's pointer.
+func mergeDeviceOrder(previous, current []devType) []devType {
+	key := func(d devType) string { return d.deviceType + "\x00" + d.addr }
+	found := make(map[string]devType, len(current))
+	for _, d := range current {
+		found[key(d)] = d
+	}
+	merged := make([]devType, 0, len(current))
+	for _, old := range previous {
+		if d, ok := found[key(old)]; ok {
+			merged = append(merged, d)
+			delete(found, key(old))
+		}
+	}
+	added := make([]devType, 0, len(found))
+	for _, d := range current {
+		if _, ok := found[key(d)]; ok {
+			added = append(added, d)
+			delete(found, key(d))
+		}
+	}
+	sortDevTypeSlice(added)
+	return append(merged, added...)
+}
+
+// syncSelection highlights the row of the already selected device after a
+// refresh. Selection side effects (renderer lookup, session reset) are skipped:
+// the device itself did not change.
+func (c *deviceList) syncSelection(id widget.ListItemID) {
+	c.syncingSelection = true
+	defer func() { c.syncingSelection = false }()
+	c.Select(id)
 }

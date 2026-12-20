@@ -2968,6 +2968,23 @@ func stopActionInternal(screen *FyneScreen, wait bool) {
 		return
 	}
 
+	// A transcode seek restart keeps its timeline; any other stop or finish
+	// clears it. sliderUpdate skips the reset while ffmpegSeek is set.
+	if !screen.dlnaSeekRestart {
+		screen.ffmpegSeek = 0
+		fyne.Do(func() {
+			if screen.SlideBar != nil {
+				screen.SlideBar.SetValue(0)
+			}
+			if screen.CurrentPos != nil {
+				screen.CurrentPos.Set("00:00:00")
+			}
+			if screen.EndPos != nil {
+				screen.EndPos.Set("00:00:00")
+			}
+		})
+	}
+
 	screen.dlnaQueueMu.Lock()
 	tvdata, server := screen.tvdata, screen.httpserver
 	rendererStopped := false

@@ -99,3 +99,52 @@ func TestSelectedDeviceMissingFromList(t *testing.T) {
 		})
 	}
 }
+
+func TestMergeDeviceOrderKeepsListedRows(t *testing.T) {
+	tv := devType{name: "Zeta TV", addr: "http://10.0.0.9:1/", deviceType: devices.DeviceTypeDLNA}
+	speaker := devType{name: "Mid Speaker", addr: "http://10.0.0.5:1/", deviceType: devices.DeviceTypeDLNA}
+	alpha := devType{name: "Alpha TV", addr: "http://10.0.0.2:1/", deviceType: devices.DeviceTypeDLNA}
+	twinA := devType{name: "Room", addr: "http://10.0.0.3:1/", deviceType: devices.DeviceTypeDLNA}
+	twinB := devType{name: "Room", addr: "http://10.0.0.4:1/", deviceType: devices.DeviceTypeDLNA}
+	renamed := tv
+	renamed.name = "Zeta TV (renamed)"
+
+	tt := []struct {
+		name     string
+		previous []devType
+		current  []devType
+		want     []devType
+	}{
+		{
+			name:     "device sorting first is appended, not inserted",
+			previous: []devType{speaker, tv},
+			current:  []devType{alpha, speaker, tv},
+			want:     []devType{speaker, tv, alpha},
+		},
+		{
+			name:     "vanished device closes its gap only",
+			previous: []devType{alpha, speaker, tv},
+			current:  []devType{tv, alpha},
+			want:     []devType{alpha, tv},
+		},
+		{
+			name:     "listed device keeps row with fresh details",
+			previous: []devType{alpha, tv},
+			current:  []devType{renamed, alpha},
+			want:     []devType{alpha, renamed},
+		},
+		{
+			name:     "same-name newcomers order by address",
+			previous: nil,
+			current:  []devType{twinB, twinA},
+			want:     []devType{twinA, twinB},
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mergeDeviceOrder(tc.previous, tc.current); !slices.Equal(got, tc.want) {
+				t.Fatalf("device rows = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

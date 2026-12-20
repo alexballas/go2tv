@@ -1031,16 +1031,22 @@ func handleDroppedFiles(screen *FyneScreen, parent fyne.Window, mode droppedMedi
 
 	mfiles, sfiles := splitDroppedFiles(screen, uris)
 
-	if mode == droppedMediaModeReplace && len(sfiles) > 0 {
-		screen.CustomSubsCheck.SetChecked(true)
-		selectSubsFile(screen, sfiles[0])
+	// Selecting new media clears the previous media's subtitles, so a
+	// subtitle dropped with media is applied after the media is set.
+	applySubs := func() {
+		if mode == droppedMediaModeReplace && len(sfiles) > 0 {
+			screen.CustomSubsCheck.SetChecked(true)
+			selectSubsFile(screen, sfiles[0])
+		}
 	}
 
 	if len(mfiles) == 0 {
+		applySubs()
 		return
 	}
 
 	if err := screen.droppedMediaBlockedErrorForMode(mode); err != nil {
+		applySubs()
 		checkInWindow(screen, err, parent)
 		return
 	}
@@ -1057,6 +1063,9 @@ func handleDroppedFiles(screen *FyneScreen, parent fyne.Window, mode droppedMedi
 			err = appendMediaPaths(screen, paths)
 		default:
 			err = selectMediaPaths(screen, paths)
+			if err == nil {
+				fyne.Do(applySubs)
+			}
 		}
 
 		checkInWindow(screen, err, parent)
