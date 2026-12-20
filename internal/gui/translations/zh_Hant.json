@@ -399,5 +399,15 @@
     "RTMP to AirPlay is not supported yet": "暫不支援將 RTMP 投放到 AirPlay",
     "Will convert audio for AirPlay": "將為 AirPlay 轉換音訊",
     "Will remux for AirPlay": "將為 AirPlay 重新封裝",
-    "Will transcode for AirPlay": "將為 AirPlay 轉碼"
+    "Will transcode for AirPlay": "將為 AirPlay 轉碼",
+    "The device did not respond in time. Check that it is on and connected to the same network.": "裝置未及時回應。請檢查裝置是否已開啟並連線到同一網路。",
+    "The connection to the device was lost.": "與裝置的連線已中斷。",
+    "Could not connect. Check that the device is on and connected to the same network.": "無法連線。請檢查裝置是否已開啟並連線到同一網路。",
+    "Chromecast does not recognise this media type. Enable transcoding to play it.": "Chromecast 無法識別此媒體類型。請啟用轉碼後播放。",
+    "Could not open the media URL. Check the address and your connection.": "無法開啟媒體網址。請檢查位址和網路連線。",
+    "The device rejected the request. It may not support this media or action.": "裝置拒絕了請求。它可能不支援此媒體或操作。",
+    "FFmpeg could not process this media.": "FFmpeg 無法處理此媒體。",
+    "The file could not be found.": "找不到該檔案。",
+    "Permission denied while opening the file.": "開啟檔案時權限被拒絕。",
+    "Something went wrong. The diagnostics report has the details.": "發生問題。診斷報告中包含詳細資訊。"
 }

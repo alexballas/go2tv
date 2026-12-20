@@ -112,6 +112,23 @@ func TestNewMediaMetaNonAudioAndOptionalDimensions(t *testing.T) {
 	}
 }
 
+func TestNewMediaMetaStripsBidiControls(t *testing.T) {
+	got, err := json.Marshal(newMediaMeta("audio/mpeg", metadata.Media{
+		Title:       "song\u202Egpj.exe",
+		Artist:      "\u2067שלום\u2069",
+		Album:       "a\u202Db",
+		AlbumArtist: "c\u200Ed",
+	}))
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
+	}
+
+	want := `{"metadataType":3,"title":"songgpj.exe","artist":"שלום","albumName":"ab","albumArtist":"cd"}`
+	if string(got) != want {
+		t.Fatalf("metadata = %s, want %s", got, want)
+	}
+}
+
 func TestRequiresCustomLoadArtworkOnly(t *testing.T) {
 	if requiresCustomLoad(LoadRequest{}) {
 		t.Fatal("empty request should not require custom LOAD")

@@ -397,7 +397,7 @@ func setCurrentMediaPathWithSubtitleProbe(screen *FyneScreen, mediaPath string, 
 			screen.SelectInternalSubs.ClearSelected()
 		}
 		if screen.MediaText != nil {
-			screen.MediaText.SetText(filepath.Base(absMediaFile))
+			screen.MediaText.SetText(metadata.StripBidiControls(filepath.Base(absMediaFile)))
 		}
 	})
 
@@ -1804,7 +1804,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 					return
 				}
 				if err != nil {
-					check(screen, err)
+					check(screen, screen.radioStartError(mediaURL, err))
 					startAfreshPlayButton(screen)
 					return
 				}
@@ -2837,7 +2837,7 @@ func previewmedia(screen *FyneScreen) {
 			img.FillMode = canvas.ImageFillContain
 			img.ScaleMode = canvas.ImageScaleFastest
 			img.SetMinSize(fyne.NewSize(imagePreviewMinWidth, imagePreviewMinHeight))
-			imgw := fyne.CurrentApp().NewWindow(filepath.Base(screen.mediafile))
+			imgw := fyne.CurrentApp().NewWindow(metadata.StripBidiControls(filepath.Base(screen.mediafile)))
 			imgw.SetContent(img)
 			imgw.Resize(fyne.NewSize(imagePreviewStartWidth, imagePreviewStartHeight))
 			imgw.CenterOnScreen()
@@ -3550,7 +3550,7 @@ func formatRTMPServerWaitError(err error) error {
 		))
 	}
 
-	return fmt.Errorf("%s: %w", lang.L("RTMP server stopped unexpectedly"), err)
+	return withUserMessage(lang.L("RTMP server stopped unexpectedly"), err)
 }
 
 func stopRTMPServer(screen *FyneScreen) {

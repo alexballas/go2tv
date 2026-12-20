@@ -323,6 +323,7 @@ func NewFyneScreen(version string, crash *crashlog.Session) *FyneScreen {
 
 	w := go2tv.NewWindow("Go2TV")
 	dw := newDebugWriter(runtimeDebugRingSize)
+	mobileDebug = dw
 	discoveryDebug := newDebugWriter(discoveryDebugRingSize)
 	devices.SetDiscoveryLogOutput(discoveryDebug)
 	ffmpegPath, _ := utils.ResolveFFmpegPath("")
@@ -342,11 +343,15 @@ func NewFyneScreen(version string, crash *crashlog.Session) *FyneScreen {
 
 func (s *FyneScreen) showPlaybackError(err error) { check(s.Current, err) }
 
+// mobileDebug is the runtime debug log; check() only gets a window.
+var mobileDebug *debugWriter
+
 func check(win fyne.Window, err error) {
 	if err != nil {
-		cleanErr := strings.ReplaceAll(err.Error(), ": ", "\n")
+		logDialogError(mobileDebug, err)
+		msg := userErrorMessage(err)
 		fyne.Do(func() {
-			dialog.ShowError(errors.New(cleanErr), win)
+			dialog.ShowError(errors.New(msg), win)
 		})
 	}
 }

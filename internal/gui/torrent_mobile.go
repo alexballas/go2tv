@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 
 	"github.com/alexballas/refyne/v2"
-	"github.com/alexballas/refyne/v2/dialog"
 	"github.com/alexballas/refyne/v2/storage"
 
 	"go2tv.app/go2tv/v3/internal/mediasource"
+	"go2tv.app/go2tv/v3/metadata"
 	"go2tv.app/go2tv/v3/utils"
 )
 
@@ -29,7 +29,7 @@ func selectTorrentMedia(s *FyneScreen, path string) {
 		s.mediafile = storage.NewFileURI(path)
 		clearsubsAction(s)
 		s.setCurrentArtwork(nil)
-		s.MediaText.SetText(filepath.Base(path))
+		s.MediaText.SetText(metadata.StripBidiControls(filepath.Base(path)))
 		setPlayPauseView("", s)
 		syncBackgroundSession(s, s.getScreenState())
 	})
@@ -40,7 +40,7 @@ func openMobileTorrentDocument(s *FyneScreen, uri fyne.URI) {
 		reader, err := storage.Reader(uri)
 		fyne.Do(func() {
 			if err != nil {
-				dialog.ShowError(err, s.Current)
+				s.showPlaybackError(err)
 				return
 			}
 			showTorrentDocument(s, reader)

@@ -88,9 +88,10 @@ func (s *FyneScreen) radioStartError(mediaURL string, err error) error {
 		return nil
 	}
 	if _, ok := s.radioStationForURL(mediaURL); !ok {
-		return err
+		// Not the device: without this, a dead URL reads as "check the TV".
+		return withUserMessage(lang.L("Could not open the media URL. Check the address and your connection."), err)
 	}
-	return fmt.Errorf("%s: %w", lang.L("Station offline or unreachable"), err)
+	return withUserMessage(lang.L("Station offline or unreachable"), err)
 }
 
 // radioStationPlaying marks the station currently cast in the list.

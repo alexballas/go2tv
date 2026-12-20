@@ -17,6 +17,7 @@ import (
 	xfilepicker "github.com/alexballas/xfilepicker/dialog"
 
 	"go2tv.app/go2tv/v3/internal/torrentstream"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 type torrentUIState struct {
@@ -308,7 +309,7 @@ func showTorrentInputDialog(s *FyneScreen, initialReader io.ReadCloser, initial 
 				pending, choices = session, found
 				labels := make([]string, len(found))
 				for i, file := range found {
-					labels[i] = fmt.Sprintf("%s (%.1f MiB)", file.Name, float64(file.Size)/(1<<20))
+					labels[i] = fmt.Sprintf("%s (%.1f MiB)", metadata.StripBidiControls(file.Name), float64(file.Size)/(1<<20))
 				}
 				files.SetOptions(labels)
 				files.Enable()
@@ -358,7 +359,7 @@ func showTorrentInputDialog(s *FyneScreen, initialReader io.ReadCloser, initial 
 			if err := s.useTorrent(session, stop, fileIndex); err != nil {
 				stop()
 				_ = session.Close()
-				fyne.Do(func() { dialog.ShowError(err, s.Current) })
+				s.showPlaybackError(err)
 			}
 		}()
 	}

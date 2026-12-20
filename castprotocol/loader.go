@@ -120,6 +120,7 @@ func hasMediaMetadata(mediaMetadata metadata.Media) bool {
 }
 
 func newMediaMeta(contentType string, mediaMetadata metadata.Media) *MediaMeta {
+	mediaMetadata = mediaMetadata.Sanitized()
 	metadataType := 0
 	if mediaMetadata.AudioOnly || strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "audio/") {
 		metadataType = 3

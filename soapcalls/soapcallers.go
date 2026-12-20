@@ -33,6 +33,8 @@ type States struct {
 var (
 	ErrNoMatchingFileType = errors.New("no matching file type")
 	ErrZombieCallbacks    = errors.New("zombie callbacks, we should ignore those")
+	// ErrSOAPStatus marks a renderer answering a SOAP action with a non-2xx status.
+	ErrSOAPStatus = errors.New("SOAP HTTP status")
 )
 
 // TVPayload is the heart of Go2TV. We pass that type to the
@@ -285,7 +287,7 @@ func isHTTPSuccess(statusCode int) bool {
 // validateSOAPResponse rejects SOAP faults even when a renderer returns HTTP 200.
 func validateSOAPResponse(status int, body []byte) error {
 	if !isHTTPSuccess(status) {
-		return fmt.Errorf("SOAP HTTP status %d: %s", status, strings.TrimSpace(string(body)))
+		return fmt.Errorf("%w %d: %s", ErrSOAPStatus, status, strings.TrimSpace(string(body)))
 	}
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil
@@ -708,7 +710,7 @@ func (p *TVPayload) SeekSoapCallContext(ctx context.Context, reltime string) err
 	p.Log().Debug(string(resBytes), "Method", "SeekSoapCall", "Action", "Seek Response", "Status Code", strconv.Itoa(res.StatusCode), "Headers", json.RawMessage(headerBytesRes))
 
 	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("SeekSoapCall unexpected status %d: %s", res.StatusCode, strings.TrimSpace(string(resBytes)))
+		return fmt.Errorf("SeekSoapCall: %w %d: %s", ErrSOAPStatus, res.StatusCode, strings.TrimSpace(string(resBytes)))
 	}
 
 	return nil

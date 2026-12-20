@@ -478,9 +478,10 @@ func buildDIDLLiteContext(ctx context.Context, tvdata *TVPayload, mediaURL strin
 		return nil, fmt.Errorf("parse media URL: %w", err)
 	}
 
+	mediaMetadata = mediaMetadata.Sanitized()
 	mediaTitle := mediaMetadata.Title
 	if mediaTitle == "" {
-		mediaTitle = strings.TrimLeft(parsedMediaURL.Path, "/")
+		mediaTitle = metadata.StripBidiControls(strings.TrimLeft(parsedMediaURL.Path, "/"))
 	}
 
 	resNodeData := []resNode{{

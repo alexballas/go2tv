@@ -574,7 +574,7 @@ func (c *CastClient) SetTrackTitle(title string) error {
 	if !c.IsConnected() || app == nil || app.TransportId == "" {
 		return errors.New("set track title: media receiver unavailable")
 	}
-	payload := &TrackPayload{Type: "TRACK", Title: title}
+	payload := &TrackPayload{Type: "TRACK", Title: metadata.StripBidiControls(title)}
 	requestID := nextRequestID()
 	payload.SetRequestId(requestID)
 	if err := c.conn.Send(requestID, payload, "sender-0", app.TransportId, TrackNamespace); err != nil {

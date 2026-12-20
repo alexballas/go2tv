@@ -598,8 +598,8 @@ func checkInWindow(s *FyneScreen, err error, parent fyne.Window) {
 	fyne.Do(func() {
 		if err != nil && !s.ErrorVisible {
 			s.ErrorVisible = true
-			cleanErr := strings.ReplaceAll(err.Error(), ": ", "\n")
-			e := dialog.NewError(errors.New(cleanErr), parent)
+			logDialogError(s.Debug, err)
+			e := dialog.NewError(errors.New(userErrorMessage(err)), parent)
 			e.Show()
 			e.SetOnClosed(func() {
 				s.ErrorVisible = false

@@ -195,7 +195,7 @@ func (m *guiMPRIS) refresh() {
 			v.LoopStatus = "Playlist"
 		}
 		if path != "" {
-			v.Name = filepath.Base(path)
+			v.Name = metadata.StripBidiControls(filepath.Base(path))
 			if strings.Contains(path, "://") {
 				v.URL = path
 			} else if abs, err := filepath.Abs(path); err == nil {
@@ -263,14 +263,14 @@ func bindingSeconds(value interface{ Get() (string, error) }) int64 {
 }
 
 func (m *guiMPRIS) enrich(path, ffmpegPath string) {
-	v := mpris.Snapshot{Name: filepath.Base(path)}
+	v := mpris.Snapshot{Name: metadata.StripBidiControls(filepath.Base(path))}
 	if !strings.Contains(path, "://") {
 		if tag, err := tunetag.Open(path); err == nil {
-			if title := strings.TrimSpace(tag.Title()); title != "" {
+			if title := strings.TrimSpace(metadata.StripBidiControls(tag.Title())); title != "" {
 				v.Name = title
 			}
-			v.Artist = tag.Artist()
-			v.Album = tag.Album()
+			v.Artist = metadata.StripBidiControls(tag.Artist())
+			v.Album = metadata.StripBidiControls(tag.Album())
 		}
 		var asset *metadata.ArtworkAsset
 		if kind := mediamodel.KindForPath(path); kind == mediamodel.MediaKindAudio {

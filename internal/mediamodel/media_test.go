@@ -31,6 +31,42 @@ func TestBuildQueueItemsDuplicatesStableIDsAndMixedCase(t *testing.T) {
 	}
 }
 
+func TestQueueItemDisplayNamesStripBidiControls(t *testing.T) {
+	dir := t.TempDir()
+	tt := []struct {
+		name       string
+		item       func() (QueueItem, bool)
+		wantPath   string
+		wantBase   string
+		wantParent string
+	}{
+		{
+			name:       "local file keeps real path",
+			item:       func() (QueueItem, bool) { return NewQueueItem(filepath.Join(dir, "a\u202Ekv\u2066m.mp4")) },
+			wantPath:   filepath.Join(dir, "a\u202Ekv\u2066m.mp4"),
+			wantBase:   "akvm.mp4",
+			wantParent: dir,
+		},
+		{
+			name:       "torrent reference",
+			item:       func() (QueueItem, bool) { return NewQueueReference("ש\u202Eלום.mkv", "show\u200F", MediaKindVideo) },
+			wantBase:   "שלום.mkv",
+			wantParent: "show",
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			item, ok := tc.item()
+			if !ok {
+				t.Fatal("item not built")
+			}
+			if item.Path() != tc.wantPath || item.BaseName() != tc.wantBase || item.ParentFolder() != tc.wantParent {
+				t.Fatalf("item = path %q base %q parent %q, want %q %q %q", item.Path(), item.BaseName(), item.ParentFolder(), tc.wantPath, tc.wantBase, tc.wantParent)
+			}
+		})
+	}
+}
+
 func TestExtensionSnapshotsCannotMutateDefaults(t *testing.T) {
 	images := ImageExtensions()
 	images[0] = ".bad"

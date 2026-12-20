@@ -122,6 +122,7 @@ func TestAirPlayStringsTranslated(t *testing.T) {
 		"airplay_session.go", "airplay_pairing.go", "airplay_messages.go", "subtitle_settings.go",
 		"airplay_play.go", "airplay_watch.go", "airplay_compatibility.go",
 		"settings.go", "settings_mobile.go", "playback_readiness.go", "playback_readiness_mobile.go", "subtitles.go",
+		"error_messages.go",
 	}
 	keys := map[string]bool{"AirPlay": true} // device badge: lang.L(deviceType)
 	fset := token.NewFileSet()

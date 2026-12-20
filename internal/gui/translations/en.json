@@ -399,5 +399,15 @@
     "RTMP to AirPlay is not supported yet": "RTMP to AirPlay is not supported yet",
     "Will convert audio for AirPlay": "Will convert audio for AirPlay",
     "Will remux for AirPlay": "Will remux for AirPlay",
-    "Will transcode for AirPlay": "Will transcode for AirPlay"
+    "Will transcode for AirPlay": "Will transcode for AirPlay",
+    "The device did not respond in time. Check that it is on and connected to the same network.": "The device did not respond in time. Check that it is on and connected to the same network.",
+    "The connection to the device was lost.": "The connection to the device was lost.",
+    "Could not connect. Check that the device is on and connected to the same network.": "Could not connect. Check that the device is on and connected to the same network.",
+    "Chromecast does not recognise this media type. Enable transcoding to play it.": "Chromecast does not recognise this media type. Enable transcoding to play it.",
+    "Could not open the media URL. Check the address and your connection.": "Could not open the media URL. Check the address and your connection.",
+    "The device rejected the request. It may not support this media or action.": "The device rejected the request. It may not support this media or action.",
+    "FFmpeg could not process this media.": "FFmpeg could not process this media.",
+    "The file could not be found.": "The file could not be found.",
+    "Permission denied while opening the file.": "Permission denied while opening the file.",
+    "Something went wrong. The diagnostics report has the details.": "Something went wrong. The diagnostics report has the details."
 }

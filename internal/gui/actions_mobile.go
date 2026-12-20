@@ -237,7 +237,7 @@ func setMobileMediaURI(screen *FyneScreen, uri fyne.URI) {
 	}
 	screen.tracks.clearExtracted(screen)
 	screen.mediafile = uri
-	screen.MediaText.SetText(uri.Name())
+	screen.MediaText.SetText(metadata.StripBidiControls(uri.Name()))
 	resolveSelectedMobileArtwork(screen, uri)
 	checkAirPlayCompatibility(screen, airplayCompatMediaKey(screen))
 	screen.refreshPlaybackReadiness()

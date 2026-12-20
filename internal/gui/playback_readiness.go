@@ -14,6 +14,7 @@ import (
 	"github.com/alexballas/refyne/v2/widget"
 
 	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 // Keep the status on one line; reveal the filename only when truncated.
@@ -99,7 +100,7 @@ func (s *FyneScreen) refreshPlaybackReadiness() {
 	s.playbackStatus.filename = ""
 	s.playbackStatus.SetToolTip("")
 	if mediaPath := s.nowPlayingPath(); mediaPath != "" {
-		s.playbackStatus.filename = filepath.Base(mediaPath)
+		s.playbackStatus.filename = metadata.StripBidiControls(filepath.Base(mediaPath))
 		if station, song, _, selected := s.radioNowPlaying(mediaPath); selected {
 			s.playbackStatus.filename = station.Name
 			if song != "" {

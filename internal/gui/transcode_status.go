@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/alexballas/refyne/v2"
-	"github.com/alexballas/refyne/v2/dialog"
 
 	"go2tv.app/go2tv/v3/httphandlers"
 	"go2tv.app/go2tv/v3/soapcalls"
@@ -38,7 +37,7 @@ func stopFailedTranscode(screen *FyneScreen, server *httphandlers.HTTPserver, pa
 			return
 		}
 		stopAction(screen)
-		dialog.ShowError(fmt.Errorf("video transcode: %w", status.Err), screen.Current)
+		screen.showPlaybackError(fmt.Errorf("video transcode: %w", status.Err))
 	})
 	return true
 }
