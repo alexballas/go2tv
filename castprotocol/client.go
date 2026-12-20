@@ -38,6 +38,25 @@ type CastClient struct {
 // ErrCastDisconnected reports a connection closed before media loading finished.
 var ErrCastDisconnected = errors.New("chromecast connection closed during load")
 
+// ErrUnknownContentType reports media whose type could not be detected. The
+// receiver drops such a LOAD without a reply, so it must fail here instead.
+var ErrUnknownContentType = errors.New("media type not recognised by Chromecast, try enabling transcoding")
+
+// checkContentType rejects malformed types such as the "/" left by an
+// undetected sniff. Empty stays allowed: the receiver then infers from the URL.
+func checkContentType(contentType string) error {
+	if contentType == "" {
+		return nil
+	}
+	// Only type/subtype: parameters the receiver ignores must not fail a load.
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	main, sub, ok := strings.Cut(strings.TrimSpace(mediaType), "/")
+	if !ok || strings.TrimSpace(main) == "" || strings.TrimSpace(sub) == "" {
+		return fmt.Errorf("checkContentType %q: %w", contentType, ErrUnknownContentType)
+	}
+	return nil
+}
+
 // ErrMediaNotReplaced reports a receiver that never started media loaded over
 // the playing session.
 var ErrMediaNotReplaced = errors.New("chromecast did not start replacement media")
@@ -290,6 +309,9 @@ func (c *CastClient) LoadMediaContext(ctx context.Context, req LoadRequest) erro
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := checkContentType(req.ContentType); err != nil {
+		return fmt.Errorf("LoadMedia: %w", err)
+	}
 	// Give the GUI's STOP callback a brief chance to reach the renderer before
 	// forcing the transport closed. This still interrupts blocked I/O promptly.
 	stopClose := context.AfterFunc(ctx, func() {
@@ -499,6 +521,9 @@ func (c *CastClient) LoadOnExisting(mediaURL string, contentType string, title s
 
 // LoadMediaOnExisting loads media and metadata on an already-running receiver.
 func (c *CastClient) LoadMediaOnExisting(req LoadRequest) error {
+	if err := checkContentType(req.ContentType); err != nil {
+		return fmt.Errorf("LoadMediaOnExisting: %w", err)
+	}
 	req.Metadata.Title = normalizeMediaTitle(req.Metadata.Title, req.MediaURL)
 	c.Log().Debug("loading media on existing receiver", "Method", "LoadMediaOnExisting", "URL", req.MediaURL, "ContentType", req.ContentType, "Title", req.Metadata.Title, "StartTime", req.StartTime, "Duration", req.Duration, "HasSubs", req.SubtitleURL != "", "HasArtwork", req.Metadata.Artwork != nil, "Live", req.Live)
 
