@@ -196,6 +196,11 @@ func TestPairingUsedByNextConnect(t *testing.T) {
 		{name: "shairport-sync, /info unreadable while pairing", credsID: "b8:27:eb:52:99:f0",
 			psi: "57c6e3da-870a-4db1-a199-c3c1a9c7bf7b", deviceID: "B8:27:EB:52:99:F0", probeErr: errors.New("timeout"),
 			connectID: "57c6e3da-870a-4db1-a199-c3c1a9c7bf7b", connMAC: "B8:27:EB:52:99:F0"},
+		// Samsung CU8572: pairs as its Wi-Fi MAC, neither its psi nor deviceid.
+		{name: "Samsung TV pairs as an id it never announces", credsID: "88:3D:BD:45:46:BB",
+			psi: "00000000-0000-0000-0000-883DBD4546BB", deviceID: "E0:03:6B:4A:62:2C",
+			probe:     airplay.ReceiverInfo{PairingID: "00000000-0000-0000-0000-883DBD4546BB", DeviceID: "E0:03:6B:4A:62:2C"},
+			connectID: "00000000-0000-0000-0000-883DBD4546BB", connMAC: "E0:03:6B:4A:62:2C"},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {

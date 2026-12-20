@@ -27,9 +27,10 @@ const (
 
 // Record is one paired receiver.
 type Record struct {
-	// ReceiverID is the pairing identity (Credentials.ReceiverID). Apple
-	// receivers announce it as TXT psi; shairport-sync pairs as its
-	// deviceid and announces an unrelated psi (see pairsAsDevice).
+	// ReceiverID is the id the receiver is looked up by. Apple receivers
+	// pair as their TXT psi; shairport-sync pairs as its deviceid and
+	// announces an unrelated psi (see pairsAsDevice); Samsung TVs pair as an
+	// id they never announce, so theirs is the psi.
 	ReceiverID string `json:"receiver_id,omitempty"`
 	// DeviceID is the TXT deviceid (MAC-like).
 	DeviceID string `json:"device_id,omitempty"`

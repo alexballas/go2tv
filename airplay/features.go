@@ -189,7 +189,8 @@ func ParsePairingMode(s string) PairingMode {
 type ReceiverInfo struct {
 	// DeviceID is the MAC style deviceid.
 	DeviceID string
-	// PairingID is psi (equal to Credentials.ReceiverID), else pi, else DeviceID.
+	// PairingID is psi (Credentials.ReceiverID on Apple receivers), else pi,
+	// else DeviceID.
 	PairingID string
 	Model     string
 	// Name is only set by Probe (/info); mDNS carries it in the instance name.

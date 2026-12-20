@@ -178,7 +178,8 @@ func Pair(ctx context.Context, cfg PairConfig) (airplaycreds.Record, error) {
 	if cfg.Password {
 		rec.Credentials, rec.Password = "", password
 	}
-	log.Info("airplay paired", "record", rec)
+	// pairing_id: what the receiver paired as, which may not be the record key.
+	log.Info("airplay paired", "record", rec, "pairing_id", string(creds.ReceiverID))
 	if cfg.Store == nil {
 		return rec, nil
 	}
@@ -256,7 +257,7 @@ func readPIN(ctx context.Context, fn func(context.Context) (string, error)) (str
 }
 
 // pairRecord builds the store record. ReceiverID is the pairing identity
-// (equal to the TXT psi), DeviceID comes from /info when it answers.
+// (usually the TXT psi), DeviceID comes from /info when it answers.
 func pairRecord(ctx context.Context, cfg PairConfig, addr string, creds airplay.Credentials) airplaycreds.Record {
 	probe := cfg.Probe
 	if probe == nil {
@@ -278,9 +279,16 @@ func pairRecord(ctx context.Context, cfg PairConfig, addr string, creds airplay.
 		Credentials: creds.String(),
 		PairedAt:    time.Now().UTC(),
 	}
-	if rec.DeviceID == "" && cfg.PairingID != "" && !strings.EqualFold(cfg.PairingID, rec.ReceiverID) {
+	announced := cmp.Or(cfg.PairingID, info.PairingID)
+	switch {
+	case announced == "" || strings.EqualFold(announced, rec.ReceiverID):
+	case rec.DeviceID == "":
 		// The announced id is not the pairing identity: the deviceid fallback.
-		rec.DeviceID = cfg.PairingID
+		rec.DeviceID = announced
+	case !strings.EqualFold(rec.DeviceID, rec.ReceiverID):
+		// Pairs as an id it never announces (Samsung TVs: the Wi-Fi MAC):
+		// key by the announced one, the only id Connect can look up.
+		rec.ReceiverID = announced
 	}
 	return rec
 }
