@@ -502,6 +502,7 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 	// Load media (async)
 	// Status from a session this LOAD replaces must not count as playback.
 	scr.LoadStarted()
+	loadErr := make(chan error, 1)
 	go func() {
 		// Use LIVE stream type for URL/stdin streams to avoid ~30s buffering delay
 		_, isStream := mediaFile.(io.ReadCloser)
@@ -517,7 +518,9 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 		})
 		scr.LoadSent(err == nil)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "chromecast load: %v\n", err)
+			// Exit instead of waiting on a status that never comes.
+			loadErr <- fmt.Errorf("chromecast load: %w", err)
+			scr.Abort()
 		}
 	}()
 
@@ -530,7 +533,12 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 	case <-ctx.Done():
 	}
 
-	return nil
+	select {
+	case err := <-loadErr:
+		return err
+	default:
+		return nil
+	}
 }
 
 // castProtocol is the stack a -t target is cast with.

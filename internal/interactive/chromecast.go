@@ -33,7 +33,9 @@ type ChromecastScreen struct {
 	skips   *skipper
 	note    notice
 	idle    idleWatch
-	mu      sync.RWMutex
+	// ready closes once the terminal is set up, so Abort can restore it.
+	ready chan struct{}
+	mu    sync.RWMutex
 }
 
 // reloadTimeout bounds how long IDLE is ignored after a LOAD was sent but
@@ -188,6 +190,7 @@ func (p *ChromecastScreen) InterInit(mediaPath string, c chan error) {
 		Background(tcell.ColorBlack).
 		Foreground(tcell.ColorWhite)
 	s.SetStyle(defStyle)
+	close(p.ready)
 
 	p.updateLastAction("Waiting for status...")
 	p.EmitMsg(p.getLastAction())
@@ -313,7 +316,15 @@ func InitChromecastScreen(ctxCancel context.CancelFunc) (*ChromecastScreen, erro
 	return &ChromecastScreen{
 		Current:     s,
 		exitCTXfunc: ctxCancel,
+		ready:       make(chan struct{}),
 	}, nil
+}
+
+// Abort exits once the terminal is up: tearing it down earlier would leave
+// it raw, and an error printed over the screen is lost.
+func (p *ChromecastScreen) Abort() {
+	<-p.ready
+	p.Fini()
 }
 
 func (p *ChromecastScreen) getLastAction() string {
