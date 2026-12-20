@@ -494,12 +494,16 @@ func transcodeSoftwareCodecArgs(profile videoEncoderProfile) []string {
 			"-sc_threshold", "0",
 		}, airPlayKeyframeArgs...)
 	default:
+		// Chromecast: 60fps without B-frames (ultrafast, zerolatency) stalled
+		// the receiver whatever the fragment length, level or rate control;
+		// B-frames play at 1.00x for the same encode cost. zerolatency would
+		// drop them, and fragments >= 8s leave nothing for it to save.
 		return []string{
 			"-c:v", "libx264",
 			"-profile:v", "high",
 			"-level", "4.1",
 			"-preset", "ultrafast",
-			"-tune", "zerolatency",
+			"-bf", "3",
 			"-crf", "23",
 			"-maxrate", "10M",
 			"-bufsize", "20M",

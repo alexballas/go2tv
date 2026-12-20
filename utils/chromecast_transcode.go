@@ -181,12 +181,11 @@ func ServeChromecastTranscodedStream(
 				// otherwise require downloading the entire low-frame-rate file.
 				// Exactly 8s, not 1s: short fragments stall the receiver (below).
 				args = append(args, "-frag_duration", chromecastMinFragment, "-min_frag_duration", chromecastMinFragment)
-			case fileInput && plan.codec != "libx264":
+			case fileInput:
 				// Chromecast intermittently stalls for good at the first fragment
 				// boundary when it falls within ~5s of the start (1s GOP: stuck at
 				// 3.1s, any receiver). Keep 1s keyframes, cut fragments >= 8s.
-				// libx264 here keeps its long default GOP, which never stalled;
-				// a minimum would delay its first fragment to the second keyframe.
+				// libx264's 250-frame GOP is 8.3s at 30fps but 4.2s at 60fps.
 				args = append(args, "-min_frag_duration", chromecastMinFragment)
 			}
 			args = append(args, chromecastFragInterleave...)

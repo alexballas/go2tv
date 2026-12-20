@@ -58,7 +58,8 @@ printf '%s\n' "$@" > "$GO2TV_CHROMECAST_ARGS"
 // burn-in also caps them so playback starts before the download completes.
 // Live pipes keep fast startup. Every A/V output interleaves: fragments that
 // hold all video before audio (libx264's ~8.3s GOP, 8s minimum) made the
-// receiver buffer the whole file, then play at ~0.4x.
+// receiver buffer the whole file, then play at ~0.4x. libx264 at 60fps
+// without B-frames stalled the receiver.
 func TestChromecastTranscodeFragmentLength(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell-script fake ffmpeg test skipped on windows")
@@ -79,7 +80,8 @@ func TestChromecastTranscodeFragmentLength(t *testing.T) {
 		{name: "hardware local file", input: "movie.mp4", hardware: true, wantMin: true},
 		{name: "hardware seekable fd", input: file, hardware: true, wantMin: true},
 		{name: "hardware piped stream", input: strings.NewReader("stream"), hardware: true},
-		{name: "software long GOP", input: "movie.mp4"},
+		// libx264's 250-frame GOP is only 4.2s at 60fps.
+		{name: "software local file", input: "movie.mp4", wantMin: true},
 		{name: "software piped stream", input: strings.NewReader("stream")},
 		{name: "software torrent burn-in", input: "movie.mkv", torrent: true, wantMin: true, wantMax: true},
 	}
@@ -128,6 +130,11 @@ case " $* " in *" -movflags "*) printf '%s\n' "$@" > "$GO2TV_CHROMECAST_ARGS" ;;
 				}
 				if !flag.want && i >= 0 {
 					t.Fatalf("args = %q, want no %s", args, flag.name)
+				}
+			}
+			if !tc.hardware {
+				if i := slices.Index(args, "-bf"); i < 0 || i+1 >= len(args) || args[i+1] == "0" || slices.Contains(args, "zerolatency") {
+					t.Fatalf("args = %q, want libx264 B-frames", args)
 				}
 			}
 			// Non-interleaved fragments make the receiver play at ~0.4x.
