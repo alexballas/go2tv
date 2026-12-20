@@ -39,7 +39,7 @@ func RenderStillVideo(ctx context.Context, ffmpegPath string, input any, dur tim
 	}
 	err = writeAtomic(outPath, func(tmp string) error {
 		var ff exec.Cmd
-		return runFFmpegToDir(ctx, &ff, input, in, stillVideoArgs(ffmpegPath, in, dur, tmp, plan))
+		return runFFmpegToDir(ctx, &ff, input, in, "", stillVideoArgs(ffmpegPath, in, dur, tmp, plan))
 	})
 	if err != nil {
 		return fmt.Errorf("RenderStillVideo: %w", err)

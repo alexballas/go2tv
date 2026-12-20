@@ -281,6 +281,11 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 		return nil, fmt.Errorf("StartAirPlayHLS: %w", err)
 	}
 	owned, _ := input.(io.Closer)
+	// FFmpeg runs in dir: a relative input would miss (filter paths: see
+	// escapeFFmpegPath).
+	if path, ok := input.(string); ok {
+		input = absLocalPath(path)
+	}
 	input, in, err := airPlayFFmpegInput(opts.FFmpegPath, input)
 	if err != nil {
 		return nil, fmt.Errorf("StartAirPlayHLS: %w", err)
@@ -302,7 +307,7 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 	logger := opts.Log()
 	transcode := d.Mode == AirPlayTranscode
 
-	a := airPlayHLSArgs{ffmpeg: opts.FFmpegPath, in: in, dir: dir, d: d, track: opts.AudioTrack}
+	a := airPlayHLSArgs{ffmpeg: opts.FFmpegPath, in: in, d: d, track: opts.AudioTrack}
 	if a.track <= 0 {
 		a.track = d.AudioTrack
 	}
@@ -392,7 +397,7 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 		if !transcode {
 			args := a.build(plan, "")
 			logger.DebugContext(ctx, "airplay hls remux", "args", args)
-			return runFFmpegToDir(ctx, &ff, input, in, args)
+			return runFFmpegToDir(ctx, &ff, input, in, dir, args)
 		}
 		attempt := func(args []string) (bool, error) {
 			return runHLSAttempt(ctx, &ff, input, in, dir, args)
@@ -528,6 +533,17 @@ func airPlayFFmpegInput(ffmpegPath string, input any) (any, string, error) {
 	}
 }
 
+// absLocalPath makes a relative file path absolute; URLs pass through.
+func absLocalPath(path string) string {
+	if path == "" || strings.Contains(path, "://") || filepath.IsAbs(path) {
+		return path
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
+}
+
 func prepareHLSDir(dir string) error {
 	entries, err := os.ReadDir(dir)
 	switch {
@@ -551,7 +567,7 @@ func runHLSAttempt(ctx context.Context, ff *exec.Cmd, input any, in, dir string,
 	if ctx.Err() != nil {
 		return false, context.Cause(ctx)
 	}
-	err := runFFmpegProcess(ctx, ff, input, in, io.Discard, args, func() bool { return hlsSegmentWritten(dir) })
+	err := runFFmpegProcess(ctx, ff, input, in, dir, io.Discard, args, func() bool { return hlsSegmentWritten(dir) })
 	return hlsSegmentWritten(dir), err
 }
 
@@ -672,7 +688,6 @@ func segmentBandwidth(size int, duration float64) int {
 type airPlayHLSArgs struct {
 	ffmpeg string
 	in     string
-	dir    string
 	d      AirPlayDecision
 	track  int // one-based audio track, 0 = first
 	seek   int
@@ -789,11 +804,10 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 	if a.segmentOptions != "" {
 		args = append(args, "-"+a.segmentOptions, hlsSegmentMovflags)
 	}
-	args = append(args,
-		// The segment name is a template: escape % in the directory.
-		"-hls_segment_filename", filepath.Join(strings.ReplaceAll(a.dir, "%", "%%"), hlsSegmentPrefix+"%05d.m4s"),
-		filepath.Join(a.dir, hlsStreamName),
-	)
+	// Bare names: FFmpeg runs in dir. Segment names are templates with no
+	// working escape for % (FFmpeg keeps %% as is), and the bare init name
+	// only lands beside a playlist path holding '/' (not Windows paths).
+	args = append(args, "-hls_segment_filename", hlsSegmentPrefix+"%05d.m4s", hlsStreamName)
 	if burning {
 		args = append(args, a.burn.outputArgs()...)
 	}

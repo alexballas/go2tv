@@ -247,7 +247,7 @@ func (b *subtitleBurn) videoArgs(pre, base, tail string, audioTrack int) []strin
 			// Read the subtitle track separately to retain an active cue; only
 			// the primary input's video/audio is decoded and encoded.
 			input = 1
-			args = append(args, "-i", b.bitmap.Path)
+			args = append(args, "-i", absLocalPath(b.bitmap.Path))
 		}
 		video := "[0:v:0]"
 		var graph string

@@ -70,7 +70,7 @@ func writeAudioFile(ctx context.Context, ffmpegPath string, input any, audioTrac
 	}
 	return writeAtomic(outPath, func(tmp string) error {
 		var ff exec.Cmd
-		return runFFmpegToDir(ctx, &ff, input, in, audioFileArgs(ffmpegPath, in, audioTrack, form, tmp))
+		return runFFmpegToDir(ctx, &ff, input, in, "", audioFileArgs(ffmpegPath, in, audioTrack, form, tmp))
 	})
 }
 
@@ -174,10 +174,10 @@ func StartAirPlayLiveAudioHLS(ctx context.Context, ffmpegPath string, src Remote
 	}
 	stopStartup()
 
-	args := liveAudioHLSArgs(ffmpegPath, in, demuxer, dir)
+	args := liveAudioHLSArgs(ffmpegPath, in, demuxer)
 	var ff exec.Cmd
 	run := func(ctx context.Context) error {
-		return runFFmpegToDir(ctx, &ff, in, in, args)
+		return runFFmpegToDir(ctx, &ff, in, in, dir, args)
 	}
 	ready := func(*HLSJob) (bool, error) { return liveAudioHLSReady(dir) }
 	return startHLSJob(jobCtx, cancel, hlsJobSpec{dir: dir, run: run, ready: ready, playlist: hlsStreamName, cleanup: proxy.close}), nil
@@ -185,7 +185,7 @@ func StartAirPlayLiveAudioHLS(ctx context.Context, ffmpegPath string, src Remote
 
 // liveAudioHLSArgs builds the FFmpeg command; demuxer holds HLS input
 // options (ending in -f hls) or nothing.
-func liveAudioHLSArgs(ffmpegPath, in string, demuxer []string, dir string) []string {
+func liveAudioHLSArgs(ffmpegPath, in string, demuxer []string) []string {
 	args := []string{ffmpegPath, "-hide_banner", "-nostats", "-loglevel", "error"}
 	args = append(args, demuxer...)
 	args = append(args,
@@ -201,9 +201,8 @@ func liveAudioHLSArgs(ffmpegPath, in string, demuxer []string, dir string) []str
 		"-hls_list_size", "6",
 		"-hls_flags", "delete_segments+program_date_time+temp_file",
 		"-hls_segment_type", "mpegts",
-		// The segment name is a template: escape % in the directory.
-		"-hls_segment_filename", filepath.Join(strings.ReplaceAll(dir, "%", "%%"), hlsSegmentPrefix+"%05d.ts"),
-		filepath.Join(dir, hlsStreamName),
+		// Bare names: FFmpeg runs in dir, whose % the template would expand.
+		"-hls_segment_filename", hlsSegmentPrefix+"%05d.ts", hlsStreamName,
 	)
 	return args
 }

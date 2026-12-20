@@ -50,7 +50,6 @@ func TestAirPlayHLSSeek(t *testing.T) {
 }
 
 func TestAirPlayHLSArgs(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "job%1")
 	software := transcodeSoftwareEncoderPlan(videoEncoderProfileAirPlay)
 	const deint = "bwdif=mode=send_frame:parity=auto:deint=interlaced"
 	interlaced := AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", Deinterlace: true, AudioCopy: true, AudioCodec: "aac"}
@@ -70,8 +69,7 @@ func TestAirPlayHLSArgs(t *testing.T) {
 				{"-c:v", "copy", "-tag:v", "hvc1"},
 				{"-c:a", "copy"},
 				{"-hls_playlist_type", "event", "-hls_flags", "independent_segments+temp_file", "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4"},
-				// The segment template must not expand the directory's %.
-				{"-hls_segment_filename", filepath.Join(strings.ReplaceAll(dir, "%", "%%"), "seg_%05d.m4s"), filepath.Join(dir, "stream.m3u8")},
+				{"-hls_segment_filename", "seg_%05d.m4s", "stream.m3u8"},
 			},
 			// aac_adtstoasc rejects E-AC-3; -strict would add dvvC to hvc1.
 			absent: []string{"-ss", "-copyts", "-vf", "-bsf:a", "-strict", "-readrate"},
@@ -218,7 +216,6 @@ func TestAirPlayHLSArgs(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.args.ffmpeg = "ffmpeg"
-			tc.args.dir = dir
 			if tc.args.in == "" {
 				tc.args.in = "movie.mkv"
 			}
@@ -302,8 +299,11 @@ func TestStartAirPlayHLSWithFFmpeg(t *testing.T) {
 		vttHas    []string
 		vttLacks  []string
 		segments6 bool
+		relative  bool
 	}{
 		{name: "remux with WebVTT", subtitle: true, mode: AirPlayRemux, origin: [2]float64{0, 0.1}, vttHas: []string{"00:00:01.000 --> 00:00:02.000", "Early", "Late"}},
+		// FFmpeg runs in the job dir: CLI paths are relative to the user's.
+		{name: "relative source and subtitles", subtitle: true, relative: true, mode: AirPlayRemux, origin: [2]float64{0, 0.1}, vttHas: []string{"Early", "Late"}},
 		// Copy seeks start at the previous keyframe (4s) and say so.
 		{name: "remux seek starts at keyframe", subtitle: true, seek: 5, mode: AirPlayRemux, origin: [2]float64{3.8, 4.1}, vttHas: []string{"Late"}, vttLacks: []string{"Early"}},
 		{name: "transcode", force: true, mode: AirPlayTranscode, origin: [2]float64{0, 0.1}, segments6: true},
@@ -311,17 +311,28 @@ func TestStartAirPlayHLSWithFFmpeg(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			need := AirPlaySubtitleNone
+			src := source
 			opts := &TranscodeOptions{FFmpegPath: ffmpeg, SeekSeconds: tc.seek}
 			if tc.subtitle {
 				need = AirPlaySubtitleText
 				opts.SubsPath = subs
 			}
+			if tc.relative {
+				t.Chdir(filepath.Dir(source))
+				src = filepath.Base(source)
+				rel, err := filepath.Rel(filepath.Dir(source), subs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				opts.SubsPath = rel
+			}
 			d := AirPlayDecide(AirPlayDecisionInput{Streams: streams, Ext: "mkv", Subtitle: need, ForceTranscode: tc.force})
 			if d.Mode != tc.mode {
 				t.Fatalf("decision = %s (%s), want %s", d.Mode, d.Reason, tc.mode)
 			}
-			dir := filepath.Join(t.TempDir(), "job")
-			job, err := StartAirPlayHLS(t.Context(), source, opts, d, dir)
+			// % is an FFmpeg segment template character (%d = number).
+			dir := filepath.Join(t.TempDir(), "job 100%d")
+			job, err := StartAirPlayHLS(t.Context(), src, opts, d, dir)
 			if err != nil {
 				t.Fatalf("StartAirPlayHLS: %v", err)
 			}

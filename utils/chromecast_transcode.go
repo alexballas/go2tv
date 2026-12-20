@@ -15,7 +15,9 @@ import (
 
 // escapeFFmpegPath escapes special characters in paths for FFmpeg filtergraph syntax.
 // FFmpeg filtergraph requires escaping: \ ' : [ ]
+// Relative paths become absolute: AirPlay HLS runs FFmpeg in its job dir.
 func escapeFFmpegPath(path string) string {
+	path = absLocalPath(path)
 	// Order matters: escape backslashes first
 	path = strings.ReplaceAll(path, "\\", "\\\\")
 	path = strings.ReplaceAll(path, "'", "'\\''")

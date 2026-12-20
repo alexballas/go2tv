@@ -144,14 +144,11 @@ func TestAirPlayLiveAudioNeedsHLS(t *testing.T) {
 
 // Segment deletion and the output path are covered by the FFmpeg test.
 func TestLiveAudioHLSArgs(t *testing.T) {
-	// HLS demuxer options apply to the input; % is a template character.
+	// HLS demuxer options apply to the input.
 	demuxer := []string{"-allowed_extensions", "ALL", "-f", "hls"}
-	args := liveAudioHLSArgs("ffmpeg", "http://127.0.0.1:1/x", demuxer, filepath.FromSlash("/w/100%"))
+	args := liveAudioHLSArgs("ffmpeg", "http://127.0.0.1:1/x", demuxer)
 	if at := slices.Index(args, demuxer[0]); at < 0 || at > slices.Index(args, "-i") || argAfter(args, "-f") != "hls" {
 		t.Fatalf("demuxer options must precede -i: %q", args)
-	}
-	if got, want := argAfter(args, "-hls_segment_filename"), filepath.FromSlash("/w/100%%/seg_%05d.ts"); got != want {
-		t.Fatalf("segment template = %q, want %q", got, want)
 	}
 }
 

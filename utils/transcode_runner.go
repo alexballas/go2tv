@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -52,25 +53,33 @@ func runFFmpegTranscode(
 	// A failed stdout copy can leave FFmpeg blocked on its full pipe forever.
 	// Cancel and reap the child promptly when the renderer closes the stream.
 	cw := &countingWriter{w: w, onError: cancel}
-	err := runFFmpegProcess(ctx, ff, input, in, cw, args, nil)
+	err := runFFmpegProcess(ctx, ff, input, in, "", cw, args, nil)
 	return cw.n, err
 }
 
 // runFFmpegToDir runs FFmpeg that writes its own output files (HLS).
-func runFFmpegToDir(ctx context.Context, ff *exec.Cmd, input any, in string, args []string) error {
+func runFFmpegToDir(ctx context.Context, ff *exec.Cmd, input any, in, dir string, args []string) error {
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
-	return runFFmpegProcess(ctx, ff, input, in, io.Discard, args, nil)
+	return runFFmpegProcess(ctx, ff, input, in, dir, io.Discard, args, nil)
 }
 
 // runFFmpegProcess starts FFmpeg, kills its tree when ctx ends and reaps it.
 // Failures carry the stderr tail; cancellation returns context.Cause(ctx).
 // outputExists reports output FFmpeg wrote itself (HLS segments); stdout
-// bytes always count as output.
-func runFFmpegProcess(ctx context.Context, ff *exec.Cmd, input any, in string, stdout io.Writer, args []string, outputExists func() bool) error {
+// bytes always count as output. A non-empty dir is FFmpeg's working
+// directory, so HLS outputs can be bare names (see airPlayHLSArgs.build).
+func runFFmpegProcess(ctx context.Context, ff *exec.Cmd, input any, in, dir string, stdout io.Writer, args []string, outputExists func() bool) error {
 	cmd := exec.Command(args[0], args[1:]...)
 	setSysProcAttr(cmd)
+	if dir != "" {
+		cmd.Dir = dir
+		// exec resolves a relative Path against Dir.
+		if abs, err := filepath.Abs(cmd.Path); err == nil {
+			cmd.Path = abs
+		}
+	}
 
 	*ff = *cmd
 	switch in {
