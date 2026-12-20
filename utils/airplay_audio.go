@@ -3,6 +3,7 @@ package utils
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"mime"
 	"os"
 	"os/exec"
@@ -122,8 +123,8 @@ func AirPlayLiveAudioNeedsHLS(mediaType string) bool {
 //
 // dir must be absent or empty; the job owns it. ctx bounds startup only:
 // production runs until the station ends or Close. Ready waits for two
-// segments.
-func StartAirPlayLiveAudioHLS(ctx context.Context, ffmpegPath string, src RemoteAudio, dir string) (*HLSJob, error) {
+// segments. logger (nil discards) gets the FFmpeg command and job failures.
+func StartAirPlayLiveAudioHLS(ctx context.Context, ffmpegPath string, src RemoteAudio, dir string, logger *slog.Logger) (*HLSJob, error) {
 	if ffmpegPath == "" || dir == "" || (!strings.HasPrefix(src.URL, "http://") && !strings.HasPrefix(src.URL, "https://")) {
 		return nil, fmt.Errorf("StartAirPlayLiveAudioHLS: %w", ErrInvalidInput)
 	}
@@ -175,12 +176,15 @@ func StartAirPlayLiveAudioHLS(ctx context.Context, ffmpegPath string, src Remote
 	stopStartup()
 
 	args := liveAudioHLSArgs(ffmpegPath, in, demuxer)
+	if logger != nil {
+		logger.DebugContext(ctx, "airplay live audio hls", "args", args)
+	}
 	var ff exec.Cmd
 	run := func(ctx context.Context) error {
 		return runFFmpegToDir(ctx, &ff, in, in, dir, args)
 	}
 	ready := func(*HLSJob) (bool, error) { return liveAudioHLSReady(dir) }
-	return startHLSJob(jobCtx, cancel, hlsJobSpec{dir: dir, run: run, ready: ready, playlist: hlsStreamName, cleanup: proxy.close}), nil
+	return startHLSJob(jobCtx, cancel, hlsJobSpec{dir: dir, run: run, ready: ready, playlist: hlsStreamName, cleanup: proxy.close, log: logger, function: "StartAirPlayLiveAudioHLS"}), nil
 }
 
 // liveAudioHLSArgs builds the FFmpeg command; demuxer holds HLS input

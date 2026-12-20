@@ -221,7 +221,7 @@ func TestStartAirPlayLiveAudioHLSWithFFmpeg(t *testing.T) {
 	titled := make(chan string, 1)
 	onTitle := func(title string) { titleOnce.Do(func() { titled <- title }) }
 	dir := filepath.Join(t.TempDir(), "live")
-	job, err := StartAirPlayLiveAudioHLS(t.Context(), ffmpeg, RemoteAudio{URL: station.URL + "/stream", OnTitle: onTitle}, dir)
+	job, err := StartAirPlayLiveAudioHLS(t.Context(), ffmpeg, RemoteAudio{URL: station.URL + "/stream", OnTitle: onTitle}, dir, nil)
 	if err != nil {
 		t.Fatalf("StartAirPlayLiveAudioHLS: %v", err)
 	}
@@ -278,7 +278,7 @@ func TestStartAirPlayLiveAudioHLSStationDown(t *testing.T) {
 	station := httptest.NewServer(http.NotFoundHandler())
 	defer station.Close()
 	dir := filepath.Join(t.TempDir(), "live")
-	if _, err := StartAirPlayLiveAudioHLS(t.Context(), ffmpeg, RemoteAudio{URL: station.URL + "/gone"}, dir); err == nil {
+	if _, err := StartAirPlayLiveAudioHLS(t.Context(), ffmpeg, RemoteAudio{URL: station.URL + "/gone"}, dir, nil); err == nil {
 		t.Fatalf("StartAirPlayLiveAudioHLS of a missing station succeeded")
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {

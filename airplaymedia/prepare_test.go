@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -161,7 +162,7 @@ func (e *fakeEnv) install(t *testing.T) {
 		}
 		return j, nil
 	}
-	startLiveHLS = func(_ context.Context, _ string, src utils.RemoteAudio, dir string) (Job, error) {
+	startLiveHLS = func(_ context.Context, _ string, src utils.RemoteAudio, dir string, _ *slog.Logger) (Job, error) {
 		e.liveURL = src.URL
 		return newJob(dir, nil)
 	}

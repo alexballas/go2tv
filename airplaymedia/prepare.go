@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"os"
 	"path"
@@ -295,8 +296,8 @@ var (
 		}
 		return j, nil
 	}
-	startLiveHLS = func(ctx context.Context, ffmpeg string, src utils.RemoteAudio, dir string) (Job, error) {
-		j, err := utils.StartAirPlayLiveAudioHLS(ctx, ffmpeg, src, dir)
+	startLiveHLS = func(ctx context.Context, ffmpeg string, src utils.RemoteAudio, dir string, logger *slog.Logger) (Job, error) {
+		j, err := utils.StartAirPlayLiveAudioHLS(ctx, ffmpeg, src, dir, logger)
 		if err != nil {
 			return nil, err
 		}
@@ -513,7 +514,7 @@ func (b *builder) liveHLS(pol URLPolicy) error {
 	if err != nil {
 		return err
 	}
-	job, err := startLiveHLS(b.ctx, b.ffmpeg, utils.RemoteAudio{URL: b.req.Media, OnTitle: b.req.OnTitle}, filepath.Join(dir, "hls"))
+	job, err := startLiveHLS(b.ctx, b.ffmpeg, utils.RemoteAudio{URL: b.req.Media, OnTitle: b.req.OnTitle}, filepath.Join(dir, "hls"), b.opts.Log())
 	if err != nil {
 		return err
 	}

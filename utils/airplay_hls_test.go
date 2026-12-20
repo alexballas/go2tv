@@ -796,3 +796,104 @@ func TestHLSJobCloseStopsStalledProducer(t *testing.T) {
 		t.Fatalf("Close left %s: %v", dir, err)
 	}
 }
+
+// A job that dies before Ready must reach the log once with why: Ready's
+// caller may only show the error (GUI dialog), so FFmpeg's stderr tail and,
+// when FFmpeg wrote no init.mp4 (Windows CWD bug), the directory listing
+// are otherwise lost. Close is no failure.
+func TestHLSJobLogsFailure(t *testing.T) {
+	tt := []struct {
+		name  string
+		start func(t *testing.T, dir string, log io.Writer) *HLSJob
+		want  []string // substrings of the single ERROR record; nil = none
+	}{
+		{
+			name: "ffmpeg fails",
+			start: func(t *testing.T, dir string, log io.Writer) *HLSJob {
+				ffmpeg := requireFFmpegTools(t)
+				source := filepath.Join(t.TempDir(), "broken.mkv")
+				if err := os.WriteFile(source, []byte("not media"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				d := AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, AudioCopy: true, AudioCodec: "aac"}
+				job, err := StartAirPlayHLS(t.Context(), source, &TranscodeOptions{FFmpegPath: ffmpeg, LogOutput: log}, d, dir)
+				if err != nil {
+					t.Fatalf("StartAirPlayHLS: %v", err)
+				}
+				return job
+			},
+			want: []string{"airplay hls job failed", "Invalid data found"},
+		},
+		{
+			name: "segments without init.mp4",
+			start: func(t *testing.T, dir string, log io.Writer) *HLSJob {
+				return startTestHLSJob(t, dir, log, func(context.Context) error {
+					playlist := "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg_00000.m4s\n#EXT-X-ENDLIST\n"
+					for name, data := range map[string]string{hlsStreamName: playlist, "seg_00000.m4s": "x"} {
+						if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o644); err != nil {
+							return err
+						}
+					}
+					return nil
+				})
+			},
+			want: []string{"airplay hls job failed", ErrHLSNoOutput.Error(), "seg_00000.m4s"},
+		},
+		{
+			name: "closed",
+			start: func(t *testing.T, dir string, log io.Writer) *HLSJob {
+				job := startTestHLSJob(t, dir, log, func(ctx context.Context) error {
+					<-ctx.Done()
+					return context.Cause(ctx)
+				})
+				if err := job.Close(); err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+				return job
+			},
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			var log strings.Builder
+			dir := filepath.Join(t.TempDir(), "job")
+			job := tc.start(t, dir, &log)
+			t.Cleanup(func() { _ = job.Close() })
+			select {
+			case <-job.Done():
+			case <-time.After(10 * time.Second):
+				t.Fatal("job did not end")
+			}
+			var errs []string
+			for line := range strings.Lines(log.String()) {
+				if strings.Contains(line, `"level":"ERROR"`) {
+					errs = append(errs, line)
+				}
+			}
+			switch {
+			case tc.want == nil && len(errs) > 0:
+				t.Fatalf("unexpected error records: %v", errs)
+			case tc.want == nil:
+			case len(errs) != 1:
+				t.Fatalf("error records = %d, want 1; log:\n%s", len(errs), log.String())
+			default:
+				for _, want := range tc.want {
+					if !strings.Contains(errs[0], want) {
+						t.Fatalf("error record lacks %q: %s", want, errs[0])
+					}
+				}
+			}
+		})
+	}
+}
+
+func startTestHLSJob(t *testing.T, dir string, log io.Writer, run func(context.Context) error) *HLSJob {
+	t.Helper()
+	if err := prepareHLSDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	ready := func(j *HLSJob) (bool, error) { return airPlayHLSReady(j, dir, nil, 0, 0, 0) }
+	opts := &TranscodeOptions{LogOutput: log}
+	return startHLSJob(ctx, cancel, hlsJobSpec{dir: dir, run: run, ready: ready, playlist: hlsStreamName, log: opts.Log(), function: "test"})
+}

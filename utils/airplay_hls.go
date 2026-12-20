@@ -200,6 +200,10 @@ type hlsJobSpec struct {
 	cleanup func()
 	// hdr backs HLSJob.HDR; nil for SDR producers.
 	hdr *atomic.Bool
+	// log receives the job's end (logHLSJobEnd); nil discards.
+	log *slog.Logger
+	// function names the producer in log records.
+	function string
 }
 
 // startHLSJob runs spec on a context cancelled by cancel (and Close).
@@ -248,6 +252,7 @@ func startHLSJob(ctx context.Context, cancel context.CancelCauseFunc, spec hlsJo
 					j.complete = readErr == nil && p.endList
 				}
 				j.err = err
+				logHLSJobEnd(ctx, spec, err, isReady)
 				return
 			case <-tick.C:
 				if err := check(); err != nil {
@@ -257,6 +262,51 @@ func startHLSJob(ctx context.Context, cancel context.CancelCauseFunc, spec hlsJo
 		}
 	}()
 	return j
+}
+
+// hlsLogFilesMax bounds the directory listing of a failed job's log record.
+const hlsLogFilesMax = 20
+
+// logHLSJobEnd logs a job ending without a playable start or failing
+// mid-item, once: Ready's caller may only show the error, and later
+// failures reach no caller. err carries FFmpeg's stderr tail. Failures
+// before Ready list the directory, which tells a missing init.mp4 or
+// playlist from FFmpeg writing nothing.
+func logHLSJobEnd(ctx context.Context, spec hlsJobSpec, err error, ready bool) {
+	if spec.log == nil {
+		return
+	}
+	attrs := []any{"function", spec.function, "ready", ready}
+	if !ready {
+		attrs = append(attrs, "files", hlsDirFiles(spec.dir))
+	}
+	switch {
+	case errors.Is(err, ErrHLSJobClosed):
+		if !ready {
+			spec.log.DebugContext(ctx, "airplay hls job closed before ready", attrs...)
+		}
+	case err != nil:
+		spec.log.ErrorContext(ctx, "airplay hls job failed", append(attrs, "error", err)...)
+	case !ready:
+		spec.log.ErrorContext(ctx, "airplay hls job failed", append(attrs, "error", ErrHLSNoOutput)...)
+	}
+}
+
+// hlsDirFiles lists up to hlsLogFilesMax names in dir.
+func hlsDirFiles(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return []string{"(" + err.Error() + ")"}
+	}
+	names := make([]string, 0, min(len(entries), hlsLogFilesMax+1))
+	for i, entry := range entries {
+		if i == hlsLogFilesMax {
+			names = append(names, fmt.Sprintf("(+%d more)", len(entries)-i))
+			break
+		}
+		names = append(names, entry.Name())
+	}
+	return names
 }
 
 // StartAirPlayHLS writes d (AirPlayRemux or AirPlayTranscode) as fMP4 EVENT
@@ -438,7 +488,7 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 			_ = owned.Close()
 		}
 	}
-	return startHLSJob(jobCtx, cancel, hlsJobSpec{dir: dir, origin: origin, run: run, ready: ready, playlist: hlsStreamName, cleanup: cleanup, hdr: hdr}), nil
+	return startHLSJob(jobCtx, cancel, hlsJobSpec{dir: dir, origin: origin, run: run, ready: ready, playlist: hlsStreamName, cleanup: cleanup, hdr: hdr, log: logger, function: "StartAirPlayHLS"}), nil
 }
 
 // decoder picks the hardware decoder of a transcode with plan and sets the
