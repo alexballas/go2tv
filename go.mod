@@ -33,7 +33,7 @@ require (
 	github.com/skratchdot/open-golang v0.0.0-20200116055534-eef842397966
 	github.com/stretchr/testify v1.12.1
 	github.com/yeqown/go-qrcode/v2 v2.3.0
-	go2tv.app/screencast v0.0.0-20261218174337-f218ff6c19fd
+	go2tv.app/screencast v0.0.0-20261220125559-a6d8f21af3bf
 	golang.org/x/crypto v0.60.0
 	golang.org/x/image v0.48.0
 	golang.org/x/mod v0.43.0
