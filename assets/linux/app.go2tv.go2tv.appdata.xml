@@ -60,12 +60,21 @@
         <description>
           <ul>
             <li>New: AirPlay 2! Cast video, music, photos, radio and torrents to Apple TV, AirPlay 2 smart TVs, Macs and HomePod and other AirPlay 2 speakers, from Linux, Windows, macOS and Android.</li>
+            <li>Improved transcoded Chromecast casts of local files and torrents: the TV now shows the full duration and seeks straight to the chosen point instead of restarting the stream.</li>
+            <li>Improved error messages to explain what went wrong in plain words instead of showing raw technical errors.</li>
             <li>Fixed transcoded casts never starting when the graphics card can't decode the video's format, such as AV1 on older GPUs.</li>
             <li>Fixed the remaining case of the 2.10.0 regression fixed in 2.10.1: transcoded Chromecast casts of videos with chapters still took a long time to start and then played in slow motion.</li>
             <li>Fixed transcoded DLNA casts showing a video's embedded image subtitles, such as Blu-ray PGS, when no subtitles were selected.</li>
             <li>Fixed -u casts hanging when Go2TV was started from a script, pipe or service instead of a terminal.</li>
             <li>Fixed the Play button staying stuck on Image Casting after an image cast failed to start, such as on an audio-only Chromecast.</li>
+            <li>Fixed transcoded Chromecast casts playing in slow motion when encoding in software or casting piped video.</li>
+            <li>Fixed transcoded Chromecast casts of 60fps video stalling when encoding in software.</li>
+            <li>Fixed Chromecast casts of files whose type can't be detected, such as some .m2ts videos, doing nothing; they now play with transcoding on or show an error.</li>
+            <li>Fixed the CLI waiting forever after a Chromecast cast failed to load instead of exiting with the error.</li>
+            <li>Fixed devices jumping to different rows in the device list as new devices were found.</li>
+            <li>Fixed file names containing hidden text-direction characters showing misleading, reversed titles.</li>
             <li>Desktop App: Choosing None for subtitles now stops DLNA TVs from showing a video's embedded subtitles.</li>
+            <li>Desktop App: Fixed Cast Desktop failing to start with FFmpeg 9.</li>
             <li>Android: Fixed the seek bar being squeezed to a small sliver next to the playback times.</li>
             <li>Android: Fixed the stop and volume buttons being pushed off the screen while casting an image.</li>
             <li>Web UI: Fixed pause, seek, volume and other controls failing with "operation busy" while a cast was still starting.</li>
