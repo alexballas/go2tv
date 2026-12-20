@@ -50,9 +50,11 @@ func loadMedia(conn cast.Conn, transportId string, req LoadRequest, autoplay boo
 	}
 
 	mediaItem := MediaItemWithTracks{
-		ContentId:   req.MediaURL,
-		ContentType: req.ContentType,
-		StreamType:  streamType,
+		ContentId:             req.MediaURL,
+		ContentType:           req.ContentType,
+		StreamType:            streamType,
+		HlsSegmentFormat:      req.HLSSegmentFormat,
+		HlsVideoSegmentFormat: req.HLSVideoSegmentFormat,
 	}
 
 	// Set duration if provided (useful for transcoded streams where Chromecast can't detect it)

@@ -1603,7 +1603,15 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 		}
 	}
 	var artworkAsset *metadata.ArtworkAsset
+	var hlsURL string
+	stopHLS := func() {}
 	loaded := false
+	defer func() {
+		// A cast that never loaded must not leave its encoder running.
+		if !loaded {
+			stopHLS()
+		}
+	}()
 	if replace {
 		defer func() {
 			if !loaded && startupCtx.Err() == nil {
@@ -1960,6 +1968,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 		var tcOpts *utils.TranscodeOptions
 		if transcode {
 			// Get actual media duration from ffprobe (Chromecast can't report it for transcoded streams)
+			screen.mediaDuration = 0
 			if duration, err := utils.DurationForMediaSecondsContext(startupCtx, screen.ffmpegPath, screen.mediafile); err == nil {
 				screen.mediaDuration = duration
 			}
@@ -1967,7 +1976,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 				return
 			}
 
-			tcOpts = desktopChromecastTranscodeOptions(screen, ffmpegSeek)
+			tcOpts, hlsURL, stopHLS = desktopChromecastTranscode(screen, screen.httpserver, screen.mediafile, mediaType, ffmpegSeek)
 			// Update content type for transcoded output
 			mediaType = "video/mp4"
 		} else {
@@ -1995,8 +2004,10 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 			subtitleHost = parsed.Host
 		}
 	}
+	// Only a progressive transcode starts at the resume position.
+	restarted := transcode && hlsURL == ""
 	subtitleOffset := 0
-	if transcode {
+	if restarted {
 		subtitleOffset = ffmpegSeek
 	}
 	subtitleURL, err := registerDesktopChromecastSubtitles(screen, screen.httpserver, subtitleHost, subtitleOffset, transcode)
@@ -2011,7 +2022,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 	torrentSubtitleURL := registerTorrentSubtitles(screen.httpserver, subtitleHost, screen.mediafile,
 		!screen.CustomSubsCheck.Checked && subtitleURL == "" && screen.chromecastSubtitleBurnPath(transcode) == "" && screen.chromecastTorrentBurnSource(transcode) == nil && !screen.Screencast &&
 			!screen.ExternalMediaURL.Checked && (screen.rtmpServerCheck == nil || !screen.rtmpServerCheck.Checked), subtitleOffset, transcode)
-	playbackStart := chromecastReceiverStartTime(ffmpegSeek, transcode)
+	playbackStart := chromecastReceiverStartTime(ffmpegSeek, restarted)
 
 	// Load media and update UI on success
 	if startupCtx.Err() != nil {
@@ -2024,7 +2035,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 		if parsedMediaURL, err := url.Parse(mediaURL); err == nil {
 			listenAddress = parsedMediaURL.Host
 		}
-		loadedClient, err := loadChromecastForAction(screen, actionID, sessionDevice, client, castprotocol.LoadRequest{
+		req := castprotocol.LoadRequest{
 			MediaURL:           mediaURL,
 			ContentType:        mediaType,
 			Metadata:           screen.radioMediaMetadata(screen.MediaText.Text, chromecastMediaTitle(screen, mediaURL), chromecastRadioArtworkAddress(listenAddress, subtitleHost, artworkAsset), artworkAsset),
@@ -2033,7 +2044,9 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 			SubtitleURL:        subtitleURL,
 			TorrentSubtitleURL: torrentSubtitleURL,
 			Live:               live,
-		})
+		}
+		req = req.WithHLS(hlsURL)
+		loadedClient, err := loadChromecastForAction(screen, actionID, sessionDevice, client, req)
 		if err != nil {
 			if !screen.isChromecastActionCurrent(actionID) {
 				return
@@ -2057,7 +2070,18 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 	}()
 }
 
-// chromecastTranscodedSeek performs a seek on transcoded Chromecast streams
+// desktopChromecastTranscode returns the options of a transcode of media and
+// its HLS playlist URL when eligible. The receiver seeks HLS to seekSeconds
+// itself; a progressive stream ("") starts there.
+func desktopChromecastTranscode(screen *FyneScreen, server *httphandlers.HTTPserver, media any, sourceType string, seekSeconds int) (tcOpts *utils.TranscodeOptions, hlsURL string, stop func()) {
+	tcOpts = desktopChromecastTranscodeOptions(screen, 0)
+	hlsURL, stop = startChromecastHLS(screen, server, media, sourceType, tcOpts, seekSeconds)
+	if hlsURL == "" {
+		tcOpts.SeekSeconds = seekSeconds
+	}
+	return tcOpts, hlsURL, stop
+}
+
 // by restarting the HTTP server with new seek position while keeping the connection open.
 // This is much faster than stopAction+playAction which closes/reopens the connection.
 // Runs fully async to prevent UI freeze during buffering.
@@ -2314,6 +2338,11 @@ func chromecastStatusWatcher(ctx context.Context, screen *FyneScreen, actionID u
 					// Screencast is a live session with no natural "end".
 					// Ignore transient IDLE reports to avoid accidental replay loops.
 					if isScreencast {
+						continue
+					}
+					// The receiver goes idle on a transcode failure too:
+					// that is an error to show, not media to follow.
+					if stopFailedTranscode(screen, server, nil, actionID) {
 						continue
 					}
 
@@ -2695,12 +2724,22 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 
 			var mediaURL string
 			var subtitleURL string
+			var hlsURL string
+			stopHLS := func() {}
+			loaded := false
+			defer func() {
+				// A skip that never loaded must not leave its encoder running.
+				if !loaded {
+					stopHLS()
+				}
+			}()
 
 			if transcode {
 				// TRANSCODING PATH: Stop server and restart with new file and transcode options
 				server.StopServer()
 
 				// Get actual media duration from ffprobe (Chromecast can't report it for transcoded streams)
+				screen.mediaDuration = 0
 				if duration, err := utils.DurationForMediaSecondsContext(workCtx, screen.ffmpegPath, targetMediaPath); err == nil {
 					screen.mediaDuration = duration
 				}
@@ -2708,11 +2747,11 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 					return
 				}
 
-				tcOpts := desktopChromecastTranscodeOptions(screen, ffmpegSeek)
-
 				// Create new HTTP server with transcoding
 				server = httphandlers.NewServer(whereToListen)
 				screen.httpserver = server
+				var tcOpts *utils.TranscodeOptions
+				tcOpts, hlsURL, stopHLS = desktopChromecastTranscode(screen, server, targetMediaPath, mediaType, ffmpegSeek)
 				serverStarted := make(chan error)
 				var serverCTXStop context.CancelFunc
 				serverStoppedCTX, serverCTXStop = context.WithCancel(context.Background())
@@ -2726,6 +2765,7 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 
 				if err := <-serverStarted; err != nil {
 					check(screen, err)
+					startAfreshPlayButton(screen)
 					return
 				}
 
@@ -2737,6 +2777,8 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 				// NON-TRANSCODING PATH: Just update handlers on existing server
 				// Clear stored duration for non-transcoded streams (Chromecast reports it correctly)
 				screen.mediaDuration = 0
+				// The server stays: end the previous item's HLS encoder.
+				server.StopChromecastHLS()
 
 				// Remove old media handler and add new one
 				// Handler paths use filepath.Base (decoded) because r.URL.Path is decoded by Go's HTTP server
@@ -2753,8 +2795,10 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 				serverStoppedCTX = screen.serverStopCTX
 			}
 
+			// Only a progressive transcode starts at the resume position.
+			restarted := transcode && hlsURL == ""
 			subtitleOffset := 0
-			if transcode {
+			if restarted {
 				subtitleOffset = ffmpegSeek
 			}
 			subtitleURL, err = registerDesktopChromecastSubtitles(screen, server, whereToListen, subtitleOffset, transcode)
@@ -2770,14 +2814,16 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 			if client == nil || !client.IsConnected() {
 				return
 			}
-			if err := client.LoadMediaOnExisting(castprotocol.LoadRequest{
+			req := castprotocol.LoadRequest{
 				MediaURL:    mediaURL,
 				ContentType: mediaType,
 				Metadata:    guiMediaMetadata(chromecastMediaTitle(screen, mediaURL), whereToListen, artworkAsset),
-				StartTime:   chromecastReceiverStartTime(ffmpegSeek, transcode),
+				StartTime:   chromecastReceiverStartTime(ffmpegSeek, restarted),
 				Duration:    screen.mediaDuration,
 				SubtitleURL: subtitleURL,
-			}); err != nil {
+			}
+			req = req.WithHLS(hlsURL)
+			if err := client.LoadMediaOnExisting(req); err != nil {
 				removeGUIArtworkHandler(server, artworkAsset, oldArtwork)
 				if !screen.isChromecastActionCurrent(actionID) {
 					return
@@ -2786,6 +2832,7 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 				startAfreshPlayButton(screen)
 				return
 			}
+			loaded = true
 			if !screen.isChromecastActionCurrent(actionID) {
 				return
 			}

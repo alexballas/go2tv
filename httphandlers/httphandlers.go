@@ -28,18 +28,20 @@ type HTTPserver struct {
 	http *http.Server
 	Mux  *http.ServeMux
 	// Requests own their encoders; shutdown cancels and joins them all.
-	active      map[*http.Request]context.CancelFunc
-	requests    sync.WaitGroup
-	stopping    bool
-	rawInput    sync.Mutex
-	videoMu     sync.Mutex
-	videoCancel context.CancelFunc
-	videoDone   <-chan struct{}
-	handlers    map[string]handler
-	dirHandlers map[string]string // Handlers for serving entire directories (e.g. HLS)
-	airplayHLS  map[string]*airplayRoute
-	transcodes  map[string]*transcodeState
-	mu          sync.Mutex
+	active       map[*http.Request]context.CancelFunc
+	requests     sync.WaitGroup
+	stopping     bool
+	rawInput     sync.Mutex
+	videoMu      sync.Mutex
+	videoCancel  context.CancelFunc
+	videoDone    <-chan struct{}
+	handlers     map[string]handler
+	dirHandlers  map[string]string // Handlers for serving entire directories (e.g. HLS)
+	prefixRoutes map[string]*receiverRoute
+	// chromecastHLSSeq numbers Chromecast HLS jobs, mounted in prefixRoutes.
+	chromecastHLSSeq int
+	transcodes       map[string]*transcodeState
+	mu               sync.Mutex
 }
 
 // handler holds the configuration for a registered media path.
@@ -53,7 +55,7 @@ type handler struct {
 	mediaType string
 	static    bool
 	state     *transcodeState
-	airplay   *airplayRoute // AirPlay: plain Range serving, no DLNA/transcode
+	airplay   *receiverRoute // AirPlay: plain Range serving, no DLNA/transcode
 }
 
 // Screen interface is used to push message back to the user
@@ -608,8 +610,10 @@ func (s *HTTPserver) StopServer() {
 	for _, cancel := range s.active {
 		cancel()
 	}
+	hls := s.takeChromecastHLSLocked()
 	s.mu.Unlock()
 	_ = s.http.Close()
+	closeChromecastHLS(hls)
 	// Encoders die on cancel; only a read that ignores cancellation (e.g. a
 	// stalled stdin producer) can outlive it, and must not block shutdown.
 	joined := make(chan struct{})

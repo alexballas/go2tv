@@ -74,11 +74,19 @@ type route struct {
 	live      *playback.LiveSource
 	// dir serves an AirPlay HLS work dir under path (a prefix).
 	dir string
+	// hls serves a Chromecast HLS job under path (a prefix).
+	hls *utils.ChromecastHLS
 }
 
-// airPlay reports AirPlay output, which is deleted right after removal.
-func (r route) airPlay() bool {
-	return r.dir != "" || r.request.Target.Protocol == protocolAirPlay
+// prefixed reports a route serving named files under path.
+func (r route) prefixed() bool {
+	return r.dir != "" || r.hls != nil
+}
+
+// produced reports server-produced output, which is deleted right after
+// removal: AirPlay's, or a Chromecast HLS job's.
+func (r route) produced() bool {
+	return r.prefixed() || r.request.Target.Protocol == protocolAirPlay
 }
 
 // Server owns one renderer-facing listener and one playback session at a time.
@@ -381,6 +389,18 @@ func (s *Server) AddDirectory(_ context.Context, dir string) (playback.MediaRout
 	if dir == "" {
 		return playback.MediaRoute{}, ErrDirRequired
 	}
+	return s.addPrefixRoute(route{dir: dir})
+}
+
+// AddChromecastHLS serves an on-demand Chromecast HLS job under one
+// revocable prefix. The returned URL ends in "/"; append the playlist name.
+// The caller closes the job after removing the route.
+func (s *Server) AddChromecastHLS(_ context.Context, job *utils.ChromecastHLS) (playback.MediaRoute, error) {
+	return s.addPrefixRoute(route{hls: job})
+}
+
+// addPrefixRoute mounts r under a fresh token below the HLS prefix.
+func (s *Server) addPrefixRoute(r route) (playback.MediaRoute, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.listener == nil {
@@ -390,14 +410,14 @@ func (s *Server) AddDirectory(_ context.Context, dir string) (playback.MediaRout
 	if err != nil {
 		return playback.MediaRoute{}, fmt.Errorf("hls token: %w", err)
 	}
-	id, err := randomToken(s.cfg.Rand)
+	r.id, err = randomToken(s.cfg.Rand)
 	if err != nil {
 		return playback.MediaRoute{}, fmt.Errorf("route id: %w", err)
 	}
-	r := route{id: id, path: s.hlsPrefixLocked() + token + "/", dir: dir}
+	r.path = s.hlsPrefixLocked() + token + "/"
 	s.routes[r.path] = r
-	s.byID[id] = r.path
-	return playback.MediaRoute{URL: "http://" + s.listener.Addr().String() + r.path, ID: id}, nil
+	s.byID[r.id] = r.path
+	return playback.MediaRoute{URL: "http://" + s.listener.Addr().String() + r.path, ID: r.id}, nil
 }
 
 func (s *Server) hlsPrefixLocked() string {
@@ -408,7 +428,7 @@ func (s *Server) hlsPrefixLocked() string {
 // directory route.
 func (s *Server) lookupLocked(urlPath string) (r route, name string, ok bool) {
 	if r, ok = s.routes[urlPath]; ok {
-		return r, "", r.dir == ""
+		return r, "", !r.prefixed()
 	}
 	prefix := s.hlsPrefixLocked()
 	rest, found := strings.CutPrefix(urlPath, prefix)
@@ -420,7 +440,7 @@ func (s *Server) lookupLocked(urlPath string) (r route, name string, ok bool) {
 		return route{}, "", false
 	}
 	r, ok = s.routes[prefix+token+"/"]
-	return r, name, ok && r.dir != ""
+	return r, name, ok && r.prefixed()
 }
 
 func (s *Server) Remove(_ context.Context, id string) error {
@@ -438,8 +458,8 @@ func (s *Server) Remove(_ context.Context, id string) error {
 	}
 	removed := s.routes[path]
 	delete(s.routes, path)
-	// AirPlay output is deleted right after removal: release its files.
-	if removed.airPlay() {
+	// Produced output is deleted right after removal: release its files.
+	if removed.produced() {
 		for _, active := range s.active {
 			if active.path == path {
 				active.stop()
@@ -568,8 +588,8 @@ func (s *Server) serveHTTP(w http.ResponseWriter, request *http.Request) {
 		s.mu.Unlock()
 	}()
 
-	if r.airPlay() {
-		// Remove deletes AirPlay output: fail writes stalled on the receiver.
+	if r.produced() {
+		// Remove deletes produced output: fail writes stalled on the receiver.
 		defer httphandlers.FailWritesOnCancel(ctx, w)()
 	}
 
@@ -579,6 +599,10 @@ func (s *Server) serveHTTP(w http.ResponseWriter, request *http.Request) {
 	}
 	if r.dir != "" {
 		httphandlers.ServeAirPlayHLSFile(w, request.WithContext(ctx), r.dir, name)
+		return
+	}
+	if r.hls != nil {
+		httphandlers.ServeChromecastHLS(w, request.WithContext(ctx), r.hls, name)
 		return
 	}
 	switch request.Method {

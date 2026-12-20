@@ -500,7 +500,8 @@ func (c *CastClient) awaitReplacementSession(ctx context.Context, previous int) 
 }
 
 func requiresCustomLoad(req LoadRequest) bool {
-	return req.SubtitleURL != "" || req.TorrentSubtitleURL != "" || req.Duration != 0 || hasMediaMetadata(req.Metadata) || req.Live
+	return req.SubtitleURL != "" || req.TorrentSubtitleURL != "" || req.Duration != 0 || hasMediaMetadata(req.Metadata) || req.Live ||
+		req.HLSSegmentFormat != "" || req.HLSVideoSegmentFormat != ""
 }
 
 // LoadOnExisting loads media on an already-running receiver (for seek operations).

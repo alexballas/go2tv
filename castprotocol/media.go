@@ -12,6 +12,28 @@ type LoadRequest struct {
 	SubtitleURL        string
 	TorrentSubtitleURL string
 	Live               bool
+	// HLSSegmentFormat and HLSVideoSegmentFormat tell the receiver the
+	// segment container of an HLS MediaURL ("fmp4"; "ts" and "mpeg2_ts").
+	// Empty lets it assume MPEG-TS.
+	HLSSegmentFormat      string
+	HLSVideoSegmentFormat string
+}
+
+const (
+	hlsContentType = "application/vnd.apple.mpegurl"
+	hlsFMP4        = "fmp4"
+)
+
+// WithHLS points the request at a VOD HLS playlist of fMP4 segments. The
+// receiver reads the duration from the playlist. An empty URL leaves the
+// request unchanged (progressive fallback).
+func (r LoadRequest) WithHLS(playlistURL string) LoadRequest {
+	if playlistURL == "" {
+		return r
+	}
+	r.MediaURL, r.ContentType, r.Duration = playlistURL, hlsContentType, 0
+	r.HLSSegmentFormat, r.HLSVideoSegmentFormat = hlsFMP4, hlsFMP4
+	return r
 }
 
 // MediaTrack represents a media track (audio, video, or text/subtitles).
@@ -36,6 +58,9 @@ type MediaItemWithTracks struct {
 	Tracks         []MediaTrack     `json:"tracks,omitempty"`
 	TextTrackStyle *TextTrackStyle  `json:"textTrackStyle,omitempty"`
 	CustomData     *MediaCustomData `json:"customData,omitempty"`
+	// HLS segment containers; the receiver assumes MPEG-TS without them.
+	HlsSegmentFormat      string `json:"hlsSegmentFormat,omitempty"`
+	HlsVideoSegmentFormat string `json:"hlsVideoSegmentFormat,omitempty"`
 }
 
 type MediaCustomData struct {

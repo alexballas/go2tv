@@ -73,6 +73,28 @@ func TestLoadMediaPayloadExact(t *testing.T) {
 			},
 			want: `{"type":"LOAD","requestId":1,"media":{"contentId":"http://host/track.mp3","contentType":"audio/mpeg","streamType":"BUFFERED","metadata":{"metadataType":3,"title":"Track"},"textTrackStyle":{"backgroundColor":"#00000000","foregroundColor":"#FFFFFFFF","edgeType":"OUTLINE","edgeColor":"#000000FF","fontScale":1}},"currentTime":0,"autoplay":false}`,
 		},
+		{
+			// The receiver assumes MPEG-TS segments unless told otherwise.
+			name: "fmp4 hls with resume position",
+			req: LoadRequest{
+				MediaURL:    "http://host/film.mkv",
+				ContentType: "video/mp4",
+				StartTime:   90,
+				Duration:    5400,
+			}.WithHLS("http://host/cchls/1/master.m3u8"),
+			autoplay: true,
+			want:     `{"type":"LOAD","requestId":1,"media":{"contentId":"http://host/cchls/1/master.m3u8","contentType":"application/vnd.apple.mpegurl","streamType":"BUFFERED","textTrackStyle":{"backgroundColor":"#00000000","foregroundColor":"#FFFFFFFF","edgeType":"OUTLINE","edgeColor":"#000000FF","fontScale":1},"hlsSegmentFormat":"fmp4","hlsVideoSegmentFormat":"fmp4"},"currentTime":90,"autoplay":true}`,
+		},
+		{
+			// No HLS job (progressive fallback): the stream request is sent as is.
+			name: "empty hls url keeps progressive",
+			req: LoadRequest{
+				MediaURL:    "http://host/film.mkv",
+				ContentType: "video/mp4",
+				Duration:    5400,
+			}.WithHLS(""),
+			want: `{"type":"LOAD","requestId":1,"media":{"contentId":"http://host/film.mkv","contentType":"video/mp4","streamType":"BUFFERED","duration":5400,"textTrackStyle":{"backgroundColor":"#00000000","foregroundColor":"#FFFFFFFF","edgeType":"OUTLINE","edgeColor":"#000000FF","fontScale":1}},"currentTime":0,"autoplay":false}`,
+		},
 	}
 
 	for _, tt := range tests {

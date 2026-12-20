@@ -221,6 +221,8 @@ type fakeServer struct {
 	form playback.MediaRoute
 	// startErr fails Start.
 	startErr error
+	// transcodeErr is the failure of the server's HLS encoder.
+	transcodeErr error
 	// stopBlock holds Stop until closed.
 	stopBlock chan struct{}
 }
@@ -238,7 +240,12 @@ func (s *fakeServer) Start(_ context.Context, request playback.ServerRequest) (p
 	}
 	// Like the AirPlay server, a tone-mapped retry is no longer HDR.
 	hdr := form.HDR && !request.ForceSDR
-	return playback.MediaRoute{URL: "http://127.0.0.1/media", ID: id, MediaType: form.MediaType, Duration: form.Duration, Seekable: form.Seekable, HDR: hdr}, nil
+	return playback.MediaRoute{URL: "http://127.0.0.1/media", ID: id, MediaType: form.MediaType, Duration: form.Duration, Seekable: form.Seekable, HDR: hdr, VODHLS: form.VODHLS}, nil
+}
+func (s *fakeServer) TranscodeError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.transcodeErr
 }
 func (s *fakeServer) Stop(ctx context.Context) error {
 	s.log.add("server:stop")

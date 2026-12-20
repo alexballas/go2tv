@@ -373,6 +373,8 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 	// Create TranscodeOptions if transcoding enabled
 	var tcOpts *utils.TranscodeOptions
 	var mediaDuration float64
+	sourceType := mediaType
+	var hlsURL string
 	if transcode {
 		// Get actual media duration from ffprobe (Chromecast can't detect it for transcoded streams)
 		// Only works for file paths, not streams
@@ -464,6 +466,12 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 		if err := <-serverStarted; err != nil {
 			return fmt.Errorf("chromecast server: %w", err)
 		}
+
+		// Seekable video transcodes are VOD HLS: the receiver reads the
+		// duration from the playlist and seeks natively.
+		hlsURL = httpServer.StartChromecastHLS(utils.ChromecastHLSCandidate{
+			Media: mediaFile, MediaType: sourceType, Transcode: transcode, External: externalURL, Duration: mediaDuration,
+		}, tcOpts, 0)
 	}
 
 	// Init interactive screen
@@ -473,8 +481,9 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 	}
 	scr.Client = client
 	scr.AudioLabel = audio.Label
-	// Local transcodes restart at the target; the receiver cannot seek them.
-	if _, local := mediaFile.(string); local && transcode && httpServer != nil && mediaDuration > 0 {
+	// Progressive local transcodes restart at the target; the receiver
+	// cannot seek them. It seeks HLS natively.
+	if _, local := mediaFile.(string); hlsURL == "" && local && transcode && httpServer != nil && mediaDuration > 0 {
 		scr.Duration = mediaDuration
 		scr.Restart = func(seconds int) error {
 			// Reuse the serving address; a fresh pick skips our own busy port.
@@ -506,7 +515,7 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 	go func() {
 		// Use LIVE stream type for URL/stdin streams to avoid ~30s buffering delay
 		_, isStream := mediaFile.(io.ReadCloser)
-		err := client.LoadMedia(castprotocol.LoadRequest{
+		req := castprotocol.LoadRequest{
 			MediaURL:           mediaURL,
 			ContentType:        mediaType,
 			Metadata:           mediaMetadata,
@@ -515,7 +524,9 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 			SubtitleURL:        subtitleURL,
 			TorrentSubtitleURL: torrentSubtitleURL,
 			Live:               externalURL || isStream,
-		})
+		}
+		req = req.WithHLS(hlsURL)
+		err := client.LoadMedia(req)
 		scr.LoadSent(err == nil)
 		if err != nil {
 			// Exit instead of waiting on a status that never comes.
@@ -537,8 +548,14 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 	case err := <-loadErr:
 		return err
 	default:
-		return nil
 	}
+	// A receiver going idle on an encoder failure is not a clean stop.
+	if httpServer != nil {
+		if err := httpServer.TranscodeStatus("").Err; err != nil {
+			return fmt.Errorf("chromecast transcode: %w", err)
+		}
+	}
+	return nil
 }
 
 // castProtocol is the stack a -t target is cast with.

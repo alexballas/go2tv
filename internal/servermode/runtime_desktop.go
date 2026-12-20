@@ -24,6 +24,7 @@ import (
 	"go2tv.app/go2tv/v3/internal/controller"
 	"go2tv.app/go2tv/v3/internal/library"
 	"go2tv.app/go2tv/v3/internal/mediaserver"
+	"go2tv.app/go2tv/v3/internal/mediasource"
 	"go2tv.app/go2tv/v3/internal/playback"
 	"go2tv.app/go2tv/v3/internal/playbackadapter"
 	"go2tv.app/go2tv/v3/internal/webui"
@@ -64,7 +65,7 @@ func newRuntime(cfg Config, log *serverLogger, discovery playback.Discovery) (*r
 		}
 	}
 	base := mediaserver.New(mediaserver.Config{Callback: callbacks, Transcode: transcodeFunc})
-	media := &runtimeMediaServer{Server: base, ffmpeg: ffmpeg, logOutput: log.protocolOutput(), log: log}
+	media := &runtimeMediaServer{Server: base, ffmpeg: ffmpeg, logOutput: log.protocolOutput(), log: log, confine: lib.Contain}
 	airplayStore := airplayStore(log)
 	artwork := controller.NewArtworkCache(controller.ArtworkCacheBytes)
 	var durationProbe func(context.Context, playback.SourceOpener) (float64, error)
@@ -152,9 +153,14 @@ type runtimeMediaServer struct {
 	logOutput io.Writer
 	log       runtimeLogger
 
-	// airplay holds produced AirPlay items until Stop or Remove.
-	mu      sync.Mutex
-	airplay []*airplayItem
+	// confine resolves a library path and reports whether it still lies
+	// inside a media root (library.Contain).
+	confine func(string) (string, bool)
+
+	// produced holds AirPlay output and Chromecast HLS jobs until Stop or
+	// Remove.
+	mu       sync.Mutex
+	produced []*producedItem
 }
 
 type runtimeLogger interface {
@@ -167,7 +173,11 @@ func (s *runtimeMediaServer) Start(ctx context.Context, request playback.ServerR
 	if request.Target.Protocol == devices.DeviceTypeAirPlay {
 		return s.startAirPlay(ctx, request, true)
 	}
-	return s.Server.Start(ctx, request)
+	route, err := s.Server.Start(ctx, request)
+	if err != nil {
+		return route, err
+	}
+	return s.chromecastHLS(ctx, request, route), nil
 }
 
 func (s *runtimeMediaServer) AddMedia(ctx context.Context, request playback.ServerRequest) (playback.MediaRoute, error) {
@@ -183,18 +193,38 @@ func (s *runtimeMediaServer) AddMedia(ctx context.Context, request playback.Serv
 func (s *runtimeMediaServer) AirPlayStartupProbe() func() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.airplay) == 0 {
+	if len(s.produced) == 0 {
 		return nil
 	}
-	return s.airplay[len(s.airplay)-1].prepared.JobRunning
+	prepared := s.produced[len(s.produced)-1].prepared
+	if prepared == nil {
+		return nil
+	}
+	return prepared.JobRunning
+}
+
+// TranscodeError is the failure of the Chromecast HLS job being served,
+// nil while it encodes or after a receiver simply stopped asking.
+func (s *runtimeMediaServer) TranscodeError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, item := range s.produced {
+		if item.hls == nil {
+			continue
+		}
+		if _, err := item.hls.Status(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Stop also ends AirPlay producers and removes their output.
 func (s *runtimeMediaServer) Stop(ctx context.Context) error {
 	err := s.Server.Stop(ctx)
 	s.mu.Lock()
-	items := s.airplay
-	s.airplay = nil
+	items := s.produced
+	s.produced = nil
 	s.mu.Unlock()
 	for _, item := range items {
 		item.cleanup()
@@ -209,8 +239,8 @@ func (s *runtimeMediaServer) Remove(ctx context.Context, id string) error {
 		return err
 	}
 	s.mu.Lock()
-	var removed *airplayItem
-	s.airplay = slices.DeleteFunc(s.airplay, func(item *airplayItem) bool {
+	var removed *producedItem
+	s.produced = slices.DeleteFunc(s.produced, func(item *producedItem) bool {
 		if item.routeID == id {
 			removed = item
 			return true
@@ -293,13 +323,27 @@ func transcode(ctx context.Context, w http.ResponseWriter, input io.ReadCloser, 
 		var command exec.Cmd
 		return utils.ServeAudioTranscodedStream(ctx, w, utils.RemoteAudio{URL: live.URL, OnTitle: live.OnTitle}, &command, &utils.TranscodeOptions{FFmpegPath: ffmpeg, AudioOnly: true})
 	}
+	opts, cleanup, err := transcodeOptions(ctx, request, ffmpeg)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	var command exec.Cmd
+	if isChromecastRequest(request) {
+		return utils.ServeChromecastTranscodedStream(ctx, w, input, &command, opts)
+	}
+	return utils.ServeDLNATranscodedStream(ctx, w, input, &command, opts)
+}
+
+// transcodeOptions builds the FFmpeg options of a video transcode. FFmpeg
+// reads a burned subtitle from a private copy, which cleanup removes.
+func transcodeOptions(ctx context.Context, request playback.ServerRequest, ffmpeg string) (*utils.TranscodeOptions, func(), error) {
 	subtitlePath := ""
 	fontsDir := ""
-	var err error
 	if request.BurnSubtitle && request.Subtitle != nil {
-		subtitle, _, openErr := request.Subtitle(ctx)
-		if openErr != nil {
-			return openErr
+		subtitle, _, err := request.Subtitle(ctx)
+		if err != nil {
+			return nil, nil, err
 		}
 		defer subtitle.Close()
 		if file, ok := subtitle.(*os.File); ok {
@@ -309,22 +353,21 @@ func transcode(ctx context.Context, w http.ResponseWriter, input io.ReadCloser, 
 		if extension != ".ass" && extension != ".ssa" && extension != ".vtt" {
 			extension = ".srt"
 		}
-		temp, createErr := os.CreateTemp("", "go2tv-subtitle-*"+extension)
-		if createErr != nil {
-			return createErr
+		temp, err := os.CreateTemp("", "go2tv-subtitle-*"+extension)
+		if err != nil {
+			return nil, nil, err
 		}
 		subtitlePath = temp.Name()
-		defer os.Remove(subtitlePath)
 		if _, err = io.Copy(temp, subtitle); err == nil {
 			err = temp.Close()
 		} else {
 			_ = temp.Close()
 		}
 		if err != nil {
-			return err
+			_ = os.Remove(subtitlePath)
+			return nil, nil, err
 		}
 	}
-	var command exec.Cmd
 	opts := &utils.TranscodeOptions{
 		FFmpegPath: ffmpeg, SubsPath: subtitlePath,
 		SubtitleFontsDir: fontsDir,
@@ -334,10 +377,76 @@ func transcode(ctx context.Context, w http.ResponseWriter, input io.ReadCloser, 
 	if request.BurnSubtitle && request.Subtitle == nil {
 		opts.TorrentSource = request.TorrentSource
 	}
-	if isChromecastRequest(request) {
-		return utils.ServeChromecastTranscodedStream(ctx, w, input, &command, opts)
+	return opts, func() {
+		if subtitlePath != "" {
+			_ = os.Remove(subtitlePath)
+		}
+	}, nil
+}
+
+// chromecastHLS switches an eligible Chromecast transcode (a local file or
+// torrent of known length) from the progressive route to on-demand VOD
+// HLS, which the receiver seeks natively. Encoding starts right away. If
+// the job cannot start, the progressive route stands.
+func (s *runtimeMediaServer) chromecastHLS(ctx context.Context, request playback.ServerRequest, route playback.MediaRoute) playback.MediaRoute {
+	if !isChromecastRequest(request) || s.ffmpeg == "" || !utils.ChromecastHLSEligible(utils.ChromecastHLSCandidate{
+		Media: request.SourcePath, MediaType: request.SourceType, Transcode: request.Transcode,
+		External: request.Live != nil, Duration: request.Duration,
+	}) {
+		return route
 	}
-	return utils.ServeDLNATranscodedStream(ctx, w, input, &command, opts)
+	url, err := s.startChromecastHLS(ctx, request, route.ID)
+	if err != nil {
+		s.warn("Chromecast HLS unavailable, using progressive transcode: " + err.Error())
+		return route
+	}
+	route.URL = url
+	route.MediaType, route.Seekable, route.VODHLS = "application/vnd.apple.mpegurl", true, true
+	return route
+}
+
+// startChromecastHLS starts the job and returns its playlist URL. The job
+// is removed with the media route routeID it replaces, or on Stop.
+func (s *runtimeMediaServer) startChromecastHLS(ctx context.Context, request playback.ServerRequest, routeID string) (string, error) {
+	// FFmpeg opens the source by name, outside the library's root
+	// handles: a path that left its media root since (a swapped symlink)
+	// keeps the progressive stream, read through the confined opener.
+	// Torrents are fetched from their own local URL.
+	input := request.SourcePath
+	if _, torrent := mediasource.Lookup(input); !torrent {
+		resolved, ok := s.confine(input)
+		if !ok {
+			return "", errors.New("media path left its library root")
+		}
+		input = resolved
+	}
+	opts, cleanup, err := transcodeOptions(ctx, request, s.ffmpeg)
+	if err != nil {
+		return "", err
+	}
+	opts.LogOutput = s.logOutput
+	job, err := utils.StartChromecastHLS(utils.ChromecastHLSConfig{
+		Input: input, Duration: request.Duration, Options: opts, StartSeconds: request.SeekOffset,
+	})
+	if err != nil {
+		cleanup()
+		return "", err
+	}
+	hls, err := s.Server.AddChromecastHLS(ctx, job)
+	if err != nil {
+		job.Close()
+		cleanup()
+		return "", err
+	}
+	item := &producedItem{hls: job, routeID: routeID, release: func() {
+		_ = s.Server.Remove(context.Background(), hls.ID)
+		job.Close()
+		cleanup()
+	}}
+	s.mu.Lock()
+	s.produced = append(s.produced, item)
+	s.mu.Unlock()
+	return hls.URL + utils.ChromecastHLSPlaylist, nil
 }
 
 // prepareAirPlayMedia and newAirPlayWorkDir are test seams.
@@ -346,9 +455,11 @@ var (
 	newAirPlayWorkDir   = airplaymedia.NewWorkDir
 )
 
-// airplayItem is one prepared AirPlay item and its private work dir.
-type airplayItem struct {
+// producedItem is server-produced output behind a route: a prepared AirPlay
+// item and its private work dir, or a Chromecast HLS job.
+type producedItem struct {
 	prepared *airplaymedia.Prepared
+	hls      *utils.ChromecastHLS
 	routeID  string
 	release  func()
 	cancel   context.CancelFunc
@@ -357,12 +468,14 @@ type airplayItem struct {
 
 // cleanup stops the producer, releases source readers and removes all
 // output. Idempotent.
-func (i *airplayItem) cleanup() {
+func (i *producedItem) cleanup() {
 	i.once.Do(func() {
 		if i.prepared != nil {
 			i.prepared.Cleanup()
 		}
-		i.cancel()
+		if i.cancel != nil {
+			i.cancel()
+		}
 		if i.release != nil {
 			i.release()
 		}
@@ -381,7 +494,7 @@ func (s *runtimeMediaServer) startAirPlay(ctx context.Context, request playback.
 			return playback.MediaRoute{}, fmt.Errorf("runtimeMediaServer.startAirPlay: %w", err)
 		}
 	}
-	fail := func(item *airplayItem, err error) (playback.MediaRoute, error) {
+	fail := func(item *producedItem, err error) (playback.MediaRoute, error) {
 		if item != nil {
 			item.cleanup()
 		}
@@ -399,12 +512,12 @@ func (s *runtimeMediaServer) startAirPlay(ctx context.Context, request playback.
 		return fail(item, err)
 	}
 	s.mu.Lock()
-	s.airplay = append(s.airplay, item)
+	s.produced = append(s.produced, item)
 	s.mu.Unlock()
 	return route, nil
 }
 
-func (s *runtimeMediaServer) prepareAirPlay(ctx context.Context, request playback.ServerRequest) (*airplayItem, error) {
+func (s *runtimeMediaServer) prepareAirPlay(ctx context.Context, request playback.ServerRequest) (*producedItem, error) {
 	// Disk-backed and locked: a remux would fill a tmpfs /tmp, and the
 	// sweep removes it if this process dies.
 	dir, release, err := newAirPlayWorkDir()
@@ -413,7 +526,7 @@ func (s *runtimeMediaServer) prepareAirPlay(ctx context.Context, request playbac
 	}
 	// Readers outlive the request: an HLS job reads its source until Stop.
 	itemCtx, cancel := context.WithCancel(context.Background())
-	item := &airplayItem{release: release, cancel: cancel}
+	item := &producedItem{release: release, cancel: cancel}
 	req := airplaymedia.Request{
 		// A speaker's client decodes the media as served.
 		Speaker:          request.Target.AudioOnly,
@@ -477,7 +590,7 @@ func (s *runtimeMediaServer) prepareAirPlay(ctx context.Context, request playbac
 }
 
 // serveAirPlay mounts the prepared output and describes it to the controller.
-func (s *runtimeMediaServer) serveAirPlay(ctx context.Context, request playback.ServerRequest, item *airplayItem) (playback.MediaRoute, error) {
+func (s *runtimeMediaServer) serveAirPlay(ctx context.Context, request playback.ServerRequest, item *producedItem) (playback.MediaRoute, error) {
 	p := item.prepared
 	result := playback.MediaRoute{MediaType: p.MediaType, Seekable: p.Seekable, Transcoded: p.Transcoded(), HDR: p.SDRFallback}
 	if !p.Image {

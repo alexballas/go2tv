@@ -1605,6 +1605,9 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 		}
 	}
 	serverRequest := playback.ServerRequest{Media: opener, MediaExt: media.extension(), MediaType: mediaMIME(media, item.MediaKind()), Transcode: transcode, ForceSDR: airplay && request.forceSDR, Target: target, AudioTrack: audioTrack}
+	if live == nil {
+		serverRequest.SourcePath, serverRequest.SourceType = media.AbsolutePath, serverRequest.MediaType
+	}
 	if item.MediaKind() == mediamodel.MediaKindImage {
 		serverRequest.ImageDuration = imageDuration
 	}
@@ -1673,6 +1676,16 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 	}
 	if err == nil {
 		c.applyRouteForm(ioCtx, route, item.MediaKind(), media, live != nil, &loadRequest)
+	}
+	if route.VODHLS {
+		// The receiver knows the duration and seeks natively: none of the
+		// restart-on-seek state of a progressive transcode applies.
+		serverRequest.Transcode = false
+		loadRequest.VODHLS, loadRequest.Transcode, loadRequest.Duration = true, false, 0
+	} else {
+		// A seek restarts a progressive transcode from this request: it
+		// must not come back as HLS under the same LOAD.
+		serverRequest.SourcePath = ""
 	}
 	if live != nil {
 		loadRequest.Live, loadRequest.Seekable = true, false
@@ -1865,6 +1878,10 @@ func (c *Controller) ioTimeout(target playback.Device) time.Duration {
 	return c.cfg.OperationTimeout
 }
 
+// errTranscodeFailed reports a server-side encoder failure behind a
+// receiver that went idle.
+var errTranscodeFailed = errors.New("video transcode failed")
+
 // playbackFailure is the snapshot LastError for a failed session.
 func playbackFailure(err error) string {
 	switch {
@@ -1875,6 +1892,8 @@ func playbackFailure(err error) string {
 		return fail("", 0, err).Message
 	case errors.Is(err, playback.ErrAirPlayFailed):
 		return "device reported a playback error"
+	case errors.Is(err, errTranscodeFailed):
+		return errTranscodeFailed.Error()
 	default:
 		return "playback failed"
 	}
@@ -2925,6 +2944,15 @@ func (s *actorState) monitor(event playback.MonitorEvent) {
 		s.active.imageReady, changed = true, true
 		s.syncImageTimer()
 	}
+	if event.Terminal == playback.TerminalFinished && s.active.load.VODHLS {
+		// The receiver goes idle when its HLS encoder fails too: that is
+		// an error to report, not media to follow.
+		if server, ok := s.controller.cfg.MediaServer.(interface{ TranscodeError() error }); ok {
+			if err := server.TranscodeError(); err != nil {
+				event.Terminal, event.Err = playback.TerminalError, fmt.Errorf("%w: %w", errTranscodeFailed, err)
+			}
+		}
+	}
 	if event.Terminal != "" {
 		if event.Terminal == playback.TerminalError && s.retryTranscoded(s.active, event.Err) {
 			return
@@ -2950,7 +2978,11 @@ func (s *actorState) monitor(event playback.MonitorEvent) {
 			case playback.TerminalFinished:
 				s.controller.cfg.Logger.Info("Playback completed")
 			case playback.TerminalError:
-				s.controller.cfg.Logger.Error("Playback failed")
+				if errors.Is(event.Err, errTranscodeFailed) {
+					s.controller.cfg.Logger.Error("Video transcode failed; playback stopped")
+				} else {
+					s.controller.cfg.Logger.Error("Playback failed")
+				}
 				if event.Err != nil {
 					s.controller.cfg.Logger.Debug("Playback failure detail: " + event.Err.Error())
 				}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"go2tv.app/go2tv/v3/internal/mediasource"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // airplayRemoveWait bounds how long removal waits for in-flight reads to
@@ -25,23 +26,27 @@ const airplayRemoveWait = 2 * time.Second
 // instead of near the live edge.
 const eventStartTag = "#EXT-X-START:TIME-OFFSET=0,PRECISE=YES"
 
-// airplayRoute is a removable AirPlay media file or HLS directory.
-type airplayRoute struct {
+// receiverRoute is a removable AirPlay media file or HLS directory, or a
+// Chromecast HLS job.
+type receiverRoute struct {
 	mimeType string // media: explicit MIME, "" = by extension
 	prefix   string // HLS: URL prefix
 	dir      string // HLS: work dir
+	// hls is the Chromecast HLS job the route owns and serves under
+	// prefix, instead of dir.
+	hls      *utils.ChromecastHLS
 	ctx      context.Context
 	cancel   context.CancelFunc
 	inflight sync.WaitGroup
 }
 
-func newAirPlayRoute() *airplayRoute {
+func newReceiverRoute() *receiverRoute {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &airplayRoute{ctx: ctx, cancel: cancel}
+	return &receiverRoute{ctx: ctx, cancel: cancel}
 }
 
 // finish cancels in-flight requests and waits briefly for them to exit.
-func (r *airplayRoute) finish() {
+func (r *receiverRoute) finish() {
 	r.cancel()
 	done := make(chan struct{})
 	go func() {
@@ -59,7 +64,7 @@ func (r *airplayRoute) finish() {
 // Responses always support Range, carry no DLNA headers and never transcode.
 // An empty mimeType picks one from the file extension.
 func (s *HTTPserver) AddAirPlayMedia(path string, media any, mimeType string) {
-	route := newAirPlayRoute()
+	route := newReceiverRoute()
 	route.mimeType = mimeType
 	s.mu.Lock()
 	old := s.handlers[path].airplay
@@ -88,14 +93,14 @@ func (s *HTTPserver) RemoveAirPlayMedia(path string) {
 // Unlike AddHLSHandler it can be replaced and removed.
 func (s *HTTPserver) AddAirPlayHLS(prefix, dir string) {
 	prefix = normalizeAirPlayPrefix(prefix)
-	route := newAirPlayRoute()
+	route := newReceiverRoute()
 	route.prefix, route.dir = prefix, dir
 	s.mu.Lock()
-	if s.airplayHLS == nil {
-		s.airplayHLS = make(map[string]*airplayRoute)
+	if s.prefixRoutes == nil {
+		s.prefixRoutes = make(map[string]*receiverRoute)
 	}
-	old := s.airplayHLS[prefix]
-	s.airplayHLS[prefix] = route
+	old := s.prefixRoutes[prefix]
+	s.prefixRoutes[prefix] = route
 	s.mu.Unlock()
 	if old != nil {
 		old.cancel()
@@ -107,8 +112,8 @@ func (s *HTTPserver) AddAirPlayHLS(prefix, dir string) {
 func (s *HTTPserver) RemoveAirPlayHLS(prefix string) {
 	prefix = normalizeAirPlayPrefix(prefix)
 	s.mu.Lock()
-	route := s.airplayHLS[prefix]
-	delete(s.airplayHLS, prefix)
+	route := s.prefixRoutes[prefix]
+	delete(s.prefixRoutes, prefix)
 	s.mu.Unlock()
 	if route != nil {
 		route.finish()
@@ -126,9 +131,9 @@ func normalizeAirPlayPrefix(prefix string) string {
 }
 
 // lookupAirPlayHLS finds the longest HLS prefix for urlPath. s.mu must be held.
-func (s *HTTPserver) lookupAirPlayHLS(urlPath string) (*airplayRoute, bool) {
-	var best *airplayRoute
-	for prefix, route := range s.airplayHLS {
+func (s *HTTPserver) lookupAirPlayHLS(urlPath string) (*receiverRoute, bool) {
+	var best *receiverRoute
+	for prefix, route := range s.prefixRoutes {
 		if strings.HasPrefix(urlPath, prefix) && (best == nil || len(prefix) > len(best.prefix)) {
 			best = route
 		}
@@ -137,7 +142,7 @@ func (s *HTTPserver) lookupAirPlayHLS(urlPath string) (*airplayRoute, bool) {
 }
 
 // serveAirPlay serves one request of a route; inflight was added under s.mu.
-func serveAirPlay(w http.ResponseWriter, r *http.Request, route *airplayRoute, media any) {
+func serveAirPlay(w http.ResponseWriter, r *http.Request, route *receiverRoute, media any) {
 	defer route.inflight.Done()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -147,6 +152,10 @@ func serveAirPlay(w http.ResponseWriter, r *http.Request, route *airplayRoute, m
 	defer context.AfterFunc(route.ctx, cancel)()
 	defer FailWritesOnCancel(route.ctx, w)()
 
+	if route.hls != nil {
+		ServeChromecastHLS(w, r, route.hls, strings.TrimPrefix(r.URL.Path, route.prefix))
+		return
+	}
 	if route.dir != "" {
 		ServeAirPlayHLSFile(w, r, route.dir, strings.TrimPrefix(r.URL.Path, route.prefix))
 		return

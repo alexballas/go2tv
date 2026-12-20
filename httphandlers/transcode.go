@@ -46,6 +46,7 @@ func (s *HTTPserver) TranscodeStatus(mediaURL string) TranscodeStatus {
 			status.Err = state.err
 		}
 	}
+	s.chromecastHLSStatus(path, &status)
 	return status
 }
 

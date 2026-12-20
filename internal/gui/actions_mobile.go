@@ -1499,6 +1499,14 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 	// URL and live sources never carry an audio choice.
 	screen.clearCastAudio()
 	var playbackStart int
+	var hlsURL string
+	stopHLS := func() {}
+	defer func() {
+		// A cast that never loaded must not leave its encoder running.
+		if !loaded {
+			stopHLS()
+		}
+	}()
 	var serverStoppedCTX context.Context
 	subtitleHost := ""
 	screen.clearResumeSession()
@@ -1624,6 +1632,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 		_, transcode = screen.audioCast(audioMedia, mediaTranscodeEnabled(screen, mediaType) && !isAudioMediaType(mediaType))
 		storedResume := screen.prepareResumeSession(mediaType)
 		resumeStart := computeChromecastResumeStart(0, storedResume)
+		sourceType := mediaType
 		if transcode {
 			screen.ffmpegSeek = resumeStart
 		} else {
@@ -1659,6 +1668,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 				return
 			}
 			tcOpts.SeekSeconds = screen.ffmpegSeek
+			screen.mediaDuration = 0
 			switch source := media.(type) {
 			case string:
 				if duration, err := utils.DurationForMediaSecondsContext(startupCtx, screen.ffmpegPath, source); err == nil {
@@ -1685,6 +1695,14 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 
 		serverStoppedCTX = serverCTX
 		mediaURL = servedURL
+
+		// Paths (torrents, cached copies) are seekable by FFmpeg; content
+		// readers keep the progressive stream.
+		hlsURL, stopHLS = startChromecastHLS(screen, screen.httpserver, media, sourceType, tcOpts, resumeStart)
+		if hlsURL != "" {
+			// The receiver seeks to the resume position itself.
+			playbackStart = resumeStart
+		}
 	}
 
 	if subtitleHost == "" {
@@ -1693,7 +1711,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 		}
 	}
 	offset := 0
-	if transcode {
+	if transcode && hlsURL == "" {
 		offset = screen.ffmpegSeek
 	}
 	subtitleURL, err := registerMobileChromecastSubtitles(screen, subtitleHost, offset, transcode)
@@ -1715,7 +1733,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 	torrentSubtitleURL := ""
 	if screen.mediafile != nil {
 		offset := 0
-		if transcode {
+		if transcode && hlsURL == "" {
 			offset = screen.ffmpegSeek
 		}
 		torrentSubtitleURL = registerMobileTorrentSubtitles(screen, listenAddress, offset, transcode)
@@ -1723,7 +1741,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 	if startupCtx.Err() != nil {
 		return
 	}
-	_, err = loadChromecastForAction(screen, actionID, sessionDevice, client, castprotocol.LoadRequest{
+	req := castprotocol.LoadRequest{
 		MediaURL:           mediaURL,
 		ContentType:        mediaType,
 		Metadata:           screen.radioMediaMetadata(screen.MediaText.Text, chromecastMediaTitle(screen, mediaURL), chromecastRadioArtworkAddress(listenAddress, subtitleHost, artworkAsset), artworkAsset),
@@ -1732,7 +1750,9 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 		SubtitleURL:        subtitleURL,
 		TorrentSubtitleURL: torrentSubtitleURL,
 		Live:               live,
-	})
+	}
+	req = req.WithHLS(hlsURL)
+	_, err = loadChromecastForAction(screen, actionID, sessionDevice, client, req)
 	if err != nil {
 		if !screen.isChromecastActionCurrent(actionID) {
 			return
@@ -2007,6 +2027,11 @@ func chromecastStatusWatcher(ctx context.Context, screen *FyneScreen, actionID u
 				if mediaStarted {
 					if !screen.isChromecastActionCurrent(actionID) {
 						return
+					}
+					// The receiver goes idle on a transcode failure too:
+					// that is an error to show, not media to follow.
+					if stopFailedTranscode(screen, server, nil, actionID) {
+						continue
 					}
 					finishChromecastMedia(screen)
 					return

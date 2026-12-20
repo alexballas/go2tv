@@ -763,7 +763,11 @@ func (c *Chromecast) LoadOnExisting(ctx context.Context, req playback.LoadReques
 	})
 }
 func castLoadRequest(req playback.LoadRequest) castprotocol.LoadRequest {
-	return castprotocol.LoadRequest{MediaURL: req.MediaURL, ContentType: req.MediaType, Metadata: req.Metadata, StartTime: req.Start, Duration: float64(req.Duration), SubtitleURL: req.SubtitleURL, TorrentSubtitleURL: req.TorrentSubtitleURL, Live: req.Live}
+	load := castprotocol.LoadRequest{MediaURL: req.MediaURL, ContentType: req.MediaType, Metadata: req.Metadata, StartTime: req.Start, Duration: float64(req.Duration), SubtitleURL: req.SubtitleURL, TorrentSubtitleURL: req.TorrentSubtitleURL, Live: req.Live}
+	if req.VODHLS {
+		load = load.WithHLS(req.MediaURL)
+	}
+	return load
 }
 
 // SetTrackTitle shows a live stream's current track without reloading it.

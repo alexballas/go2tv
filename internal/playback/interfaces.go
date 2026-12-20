@@ -188,13 +188,23 @@ type LoadRequest struct {
 	Seekable           bool
 	Transcode          bool
 	// Live marks an endless stream; Chromecast shows it as LIVE.
-	Live        bool
+	Live bool
+	// VODHLS: MediaURL is a server-produced VOD playlist of fMP4 segments
+	// (MediaRoute.VODHLS).
+	VODHLS      bool
 	Metadata    metadata.Media
 	ArtworkData []byte
 }
 
 type ServerRequest struct {
-	Media       SourceOpener
+	Media SourceOpener
+	// SourcePath names what Media opens to FFmpeg, which seeks it itself:
+	// a local file or a torrent logical path. SourceType is its MIME type,
+	// MediaType being that of the served form. Empty for live sources and
+	// for a restart (a seek) of a session that began progressive, which
+	// keeps that form instead of VOD HLS.
+	SourcePath  string
+	SourceType  string
 	MediaExt    string
 	MediaType   string
 	Subtitle    SourceOpener
@@ -255,6 +265,10 @@ type MediaRoute struct {
 	// HDR: the AirPlay output keeps HDR; a receiver that never starts it
 	// may play it with ServerRequest.ForceSDR.
 	HDR bool
+	// VODHLS: the server serves a Chromecast transcode as a complete VOD
+	// playlist of fMP4 segments. The receiver reads the duration from it
+	// and seeks natively, so the cast is tracked like direct play.
+	VODHLS bool
 }
 
 type realClock struct{}

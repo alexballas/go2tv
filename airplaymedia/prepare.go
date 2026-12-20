@@ -24,6 +24,7 @@ import (
 	"go2tv.app/go2tv/v3/httphandlers"
 	"go2tv.app/go2tv/v3/internal/mediamodel"
 	"go2tv.app/go2tv/v3/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/workdir"
 	"go2tv.app/go2tv/v3/utils"
 )
 
@@ -243,15 +244,16 @@ type Prepared struct {
 
 	mu  sync.Mutex
 	dir string
-	// lock marks dir live for stale sweeps of other processes.
-	lock    *os.File
-	temps   []string
-	stdin   io.Closer // FormPCM's source, until Cleanup
-	srv     *httphandlers.HTTPserver
-	route   string
-	hls     bool
-	cleaned bool
-	once    sync.Once
+	// removeDir deletes dir, marked live for stale sweeps of other
+	// processes until then.
+	removeDir func()
+	temps     []string
+	stdin     io.Closer // FormPCM's source, until Cleanup
+	srv       *httphandlers.HTTPserver
+	route     string
+	hls       bool
+	cleaned   bool
+	once      sync.Once
 }
 
 // LiveHLS wraps a live HLS producer the caller started (desktop capture) as
@@ -966,11 +968,11 @@ func (p *Prepared) workDir() (string, error) {
 	if root == "" {
 		root = DefaultWorkRoot()
 	}
-	dir, lock, err := newWorkDir(root)
+	dir, remove, err := workdir.New(root, workDirPrefix)
 	if err != nil {
 		return "", fmt.Errorf("work dir: %w", err)
 	}
-	p.dir, p.lock = dir, lock
+	p.dir, p.removeDir = dir, remove
 	return dir, nil
 }
 
@@ -988,7 +990,7 @@ func (p *Prepared) Cleanup() {
 		p.cleaned = true
 		srv, route, hls := p.srv, p.route, p.hls
 		p.srv, p.route = nil, ""
-		temps, dir, lock, stdin := p.temps, p.dir, p.lock, p.stdin
+		temps, removeDir, stdin := p.temps, p.removeDir, p.stdin
 		p.mu.Unlock()
 		if stdin != nil {
 			_ = stdin.Close()
@@ -1001,12 +1003,8 @@ func (p *Prepared) Cleanup() {
 		for _, t := range temps {
 			_ = os.Remove(t)
 		}
-		if lock != nil {
-			// Before removal: Windows cannot remove an open file.
-			_ = lock.Close()
-		}
-		if dir != "" {
-			_ = os.RemoveAll(dir)
+		if removeDir != nil {
+			removeDir()
 		}
 	})
 }
