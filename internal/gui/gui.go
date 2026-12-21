@@ -561,7 +561,7 @@ func (p *FyneScreen) Fini() {
 			switch {
 			case isChromecast && p.reusableChromecastClientForDevice(target.device) != nil,
 				isAirPlay && p.reusableAirPlayClientForDevice(target.device) != nil:
-				go skipToMediaPathOnTargetAction(p, nextMediaPath, target)
+				skipToMediaPathOnTargetAction(p, nextMediaPath, target)
 				return
 			}
 
@@ -1057,20 +1057,18 @@ func handleDroppedFiles(screen *FyneScreen, parent fyne.Window, mode droppedMedi
 		paths = append(paths, mediaURI.Path())
 	}
 
-	go func() {
-		var err error
-		switch mode {
-		case droppedMediaModeAppend:
-			err = appendMediaPaths(screen, paths)
-		default:
-			err = selectMediaPaths(screen, paths)
-			if err == nil {
-				fyne.Do(applySubs)
-			}
+	var err error
+	switch mode {
+	case droppedMediaModeAppend:
+		err = appendMediaPathsWith(screen, paths, setCurrentMediaPathAsync)
+	default:
+		err = selectMediaPathsWith(screen, paths, setCurrentMediaPathAsync)
+		if err == nil {
+			applySubs()
 		}
+	}
 
-		checkInWindow(screen, err, parent)
-	}()
+	checkInWindow(screen, err, parent)
 }
 
 func splitDroppedFiles(screen *FyneScreen, uris []fyne.URI) ([]fyne.URI, []fyne.URI) {

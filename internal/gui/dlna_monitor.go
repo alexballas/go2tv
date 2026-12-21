@@ -423,7 +423,7 @@ func (s *dlnaPlaybackSession) promote(uri string, epoch uint64) {
 		s.tvdata = queued
 		s.dlnaQueueMu.Unlock()
 		s.promoteQueuedArtwork(guiArtworkIdentity(queued.MediaPath), s.server)
-		if err := setCurrentMediaPathOnUI(s.FyneScreen, queued.MediaPath); err != nil {
+		if err := setCurrentMediaPathNoProbe(s.FyneScreen, queued.MediaPath); err != nil {
 			check(s.FyneScreen, err)
 		}
 		updateInternalSubsDropdownAsync(s.FyneScreen, queued.MediaPath)
@@ -570,7 +570,7 @@ func (s *FyneScreen) beginDLNAFollowup(target playbackTarget, nextPath string, e
 				return
 			}
 			if !preserveSource {
-				if err := setCurrentMediaPathOnUI(s, nextPath); err != nil {
+				if err := setCurrentMediaPathNoProbe(s, nextPath); err != nil {
 					cancel()
 					check(s, err)
 					return

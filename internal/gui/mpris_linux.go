@@ -45,8 +45,8 @@ func startMPRIS(screen *FyneScreen) mprisBridge {
 		Play:      func() { go playAction(screen) },
 		Pause:     func() { go playAction(screen) },
 		Stop:      func() { go stopAction(screen) },
-		Next:      func() { go skipNextAction(screen) },
-		Previous:  func() { go skipPreviousAction(screen) },
+		Next:      func() { fyne.Do(func() { skipNextAction(screen) }) },
+		Previous:  func() { fyne.Do(func() { skipPreviousAction(screen) }) },
 		Seek:      func(position int64) { go m.seek(position) },
 		SetVolume: func(volume float64) { go m.setVolume(volume) },
 		SetLoop: func(status string) {

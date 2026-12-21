@@ -503,18 +503,13 @@ func TestDropMediaWithSubtitleKeepsDroppedSubtitle(t *testing.T) {
 	if s.subsfile != previousSubs {
 		t.Fatalf("setup subtitles = %q, want sidecar %q", s.subsfile, previousSubs)
 	}
-	handleDroppedFiles(s, nil, droppedMediaModeReplace, []fyne.URI{storage.NewFileURI(next), storage.NewFileURI(droppedSubs)})
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		var media, subs string
-		fyne.DoAndWait(func() { media, subs = s.mediafile, s.subsfile })
-		if media == next && subs == droppedSubs {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("after drop media = %q, subtitles = %q; want %q, %q", media, subs, next, droppedSubs)
-		}
-		time.Sleep(10 * time.Millisecond)
+	fyne.DoAndWait(func() {
+		handleDroppedFiles(s, nil, droppedMediaModeReplace, []fyne.URI{storage.NewFileURI(next), storage.NewFileURI(droppedSubs)})
+	})
+	// The background subtitle probe must not undo the dropped subtitle.
+	s.workers.wait()
+	if s.mediafile != next || s.subsfile != droppedSubs {
+		t.Fatalf("after drop media = %q, subtitles = %q; want %q, %q", s.mediafile, s.subsfile, next, droppedSubs)
 	}
 	if c.subtitles.Selected != lang.L(subtitleExternal) {
 		t.Fatalf("subtitle mode = %q, want %q", c.subtitles.Selected, lang.L(subtitleExternal))

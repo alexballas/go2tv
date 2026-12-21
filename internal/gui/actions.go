@@ -280,6 +280,10 @@ func unmuteAction(screen *FyneScreen) {
 }
 
 func selectMediaPaths(screen *FyneScreen, paths []string) error {
+	return selectMediaPathsWith(screen, paths, setCurrentMediaPath)
+}
+
+func selectMediaPathsWith(screen *FyneScreen, paths []string, setMedia func(*FyneScreen, string) error) error {
 	if len(paths) == 1 && strings.EqualFold(filepath.Ext(paths[0]), ".torrent") {
 		fyne.Do(func() { showTorrentDialog(screen, paths[0]) })
 		return nil
@@ -291,10 +295,14 @@ func selectMediaPaths(screen *FyneScreen, paths []string) error {
 
 	screen.replaceSessionQueue(items, 0)
 
-	return setCurrentMediaPath(screen, items[0].Path())
+	return setMedia(screen, items[0].Path())
 }
 
 func appendMediaPaths(screen *FyneScreen, paths []string) error {
+	return appendMediaPathsWith(screen, paths, setCurrentMediaPath)
+}
+
+func appendMediaPathsWith(screen *FyneScreen, paths []string, setMedia func(*FyneScreen, string) error) error {
 	itemsToAdd := screen.buildQueueItems(paths)
 	if len(itemsToAdd) == 0 {
 		return errors.New(lang.L("please select a media file"))
@@ -336,7 +344,7 @@ func appendMediaPaths(screen *FyneScreen, paths []string) error {
 
 	screen.replaceSessionQueue(combined, currentIndex)
 	if screen.mediafile == "" {
-		if err := setCurrentMediaPath(screen, combined[0].Path()); err != nil {
+		if err := setMedia(screen, combined[0].Path()); err != nil {
 			return err
 		}
 		screen.scrollQueueListToBottom()
@@ -347,20 +355,30 @@ func appendMediaPaths(screen *FyneScreen, paths []string) error {
 	return nil
 }
 
+// setCurrentMediaPath selects the media and waits for its embedded subtitles,
+// which automatic selection needs before playback starts. UI thread only: the
+// UI reads the media and subtitle paths.
 func setCurrentMediaPath(screen *FyneScreen, mediaPath string) error {
-	return setCurrentMediaPathWithSubtitleProbe(screen, mediaPath, true)
-}
-
-// Called only on the UI thread during a DLNA handoff. Avoid nesting a UI wait
-// when the user switched to URL input while the next local item was pending.
-func setCurrentMediaPathOnUI(screen *FyneScreen, mediaPath string) error {
-	if screen.ExternalMediaURL != nil && screen.ExternalMediaURL.Checked {
-		screen.ExternalMediaURL.SetChecked(false)
+	if err := setCurrentMediaPathNoProbe(screen, mediaPath); err != nil {
+		return err
 	}
-	return setCurrentMediaPathWithSubtitleProbe(screen, mediaPath, false)
+	updateInternalSubsDropdown(screen, screen.mediafile)
+	return nil
 }
 
-func setCurrentMediaPathWithSubtitleProbe(screen *FyneScreen, mediaPath string, probe bool) error {
+// setCurrentMediaPathAsync looks up the embedded subtitles in the background,
+// for selections that don't start playback. UI thread only.
+func setCurrentMediaPathAsync(screen *FyneScreen, mediaPath string) error {
+	if err := setCurrentMediaPathNoProbe(screen, mediaPath); err != nil {
+		return err
+	}
+	updateInternalSubsDropdownAsync(screen, screen.mediafile)
+	return nil
+}
+
+// setCurrentMediaPathNoProbe leaves the embedded subtitles to the caller.
+// UI thread only.
+func setCurrentMediaPathNoProbe(screen *FyneScreen, mediaPath string) error {
 	absMediaFile, err := filepath.Abs(mediaPath)
 	if err != nil {
 		return err
@@ -370,9 +388,7 @@ func setCurrentMediaPathWithSubtitleProbe(screen *FyneScreen, mediaPath string, 
 	}
 
 	if screen.ExternalMediaURL != nil && screen.ExternalMediaURL.Checked {
-		fyne.DoAndWait(func() {
-			screen.ExternalMediaURL.SetChecked(false)
-		})
+		screen.ExternalMediaURL.SetChecked(false)
 	}
 
 	if screen.mediafile != "" && screen.mediafile != absMediaFile {
@@ -403,10 +419,6 @@ func setCurrentMediaPathWithSubtitleProbe(screen *FyneScreen, mediaPath string, 
 
 	if !screen.CustomSubsCheck.Checked {
 		autoSelectNextSubs(absMediaFile, screen)
-	}
-
-	if probe {
-		updateInternalSubsDropdown(screen, absMediaFile)
 	}
 
 	screen.checkChromecastCompatibility()
@@ -2578,7 +2590,7 @@ func captureSkipOrigin(screen *FyneScreen) skipOrigin {
 // restore runs on the UI thread. The old item keeps playing with its captions,
 // which the media change cleared.
 func (o skipOrigin) restore(screen *FyneScreen) error {
-	if err := setCurrentMediaPathOnUI(screen, o.mediaPath); err != nil {
+	if err := setCurrentMediaPathNoProbe(screen, o.mediaPath); err != nil {
 		return fmt.Errorf("restore skip origin: %w", err)
 	}
 	screen.subsfile, screen.embeddedSubtitle = o.subsfile, o.embedded
@@ -2592,6 +2604,7 @@ func skipToMediaPathAction(screen *FyneScreen, mediaPath string) {
 	skipToMediaPathOnTargetAction(screen, mediaPath, traversalPlaybackTarget(screen))
 }
 
+// skipToMediaPathOnTargetAction runs on the UI thread, as it changes the selection.
 func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target playbackTarget) {
 	actionID := screen.cancelDLNAFollowup()
 	screen.dlnaQueueMu.Lock()

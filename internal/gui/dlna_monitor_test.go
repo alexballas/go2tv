@@ -332,7 +332,7 @@ func TestDLNAUIHandoffCanLeaveURLSource(t *testing.T) {
 	next, _ := queue.Item(1)
 	fyne.DoAndWait(func() {
 		s.ExternalMediaURL.SetChecked(true)
-		if err := setCurrentMediaPathOnUI(s, next.Path()); err != nil {
+		if err := setCurrentMediaPathNoProbe(s, next.Path()); err != nil {
 			t.Fatal(err)
 		}
 		if s.ExternalMediaURL.Checked || s.mediafile != next.Path() {
