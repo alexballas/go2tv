@@ -30,9 +30,23 @@ import (
 type deviceList struct {
 	widget.List
 	syncingSelection bool
+	onHotkey         func(*fyne.KeyEvent)
 }
 
 func (c *deviceList) FocusGained() {}
+
+// TypedKey keeps list navigation and hands other keys to the window hotkeys,
+// since a clicked list keeps focus and would otherwise swallow them.
+func (c *deviceList) TypedKey(k *fyne.KeyEvent) {
+	switch k.Name {
+	case fyne.KeyUp, fyne.KeyDown, fyne.KeyReturn, fyne.KeyEnter, fyne.KeyEscape:
+		c.List.TypedKey(k)
+	default:
+		if c.onHotkey != nil {
+			c.onHotkey(k)
+		}
+	}
+}
 
 func newDeviceList(s *FyneScreen, dd *[]devType) *deviceList {
 	list := &deviceList{}
@@ -70,6 +84,7 @@ func newDeviceList(s *FyneScreen, dd *[]devType) *deviceList {
 		}
 	}
 
+	list.OnReturn = list.Select
 	list.ExtendBaseWidget(list)
 	return list
 }
@@ -90,7 +105,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		},
 	}
 
-	w.Canvas().SetOnTypedKey(func(k *fyne.KeyEvent) {
+	hotkeys := func(k *fyne.KeyEvent) {
 		if !s.Hotkeys || s.hotkeysSuspended() {
 			return
 		}
@@ -135,7 +150,9 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		case fyne.KeyRight:
 			skipAction(s, playback.SkipForwardSeconds)
 		}
-	})
+	}
+	w.Canvas().SetOnTypedKey(hotkeys)
+	list.onHotkey = hotkeys
 
 	// Avoid parallel execution of getDevices.
 	blockGetDevices := make(chan struct{})
