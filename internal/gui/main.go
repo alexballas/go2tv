@@ -151,6 +151,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 			skipAction(s, playback.SkipForwardSeconds)
 		}
 	}
+	s.hotkeys = hotkeys
 	w.Canvas().SetOnTypedKey(hotkeys)
 	list.onHotkey = hotkeys
 
@@ -358,8 +359,8 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 	s.rtmpURLCard = widget.NewCard(lang.L("RTMP Server"), "", rtmpRows)
 	s.rtmpURLCard.Hide()
 
-	internalSubsToolTip := ttwidget.NewSelect([]string{}, nil)
-	selectInternalSubs := &internalSubsToolTip.Select
+	internalSubsToolTip := newHotkeySelect(s, []string{}, nil)
+	selectInternalSubs := &internalSubsToolTip.Select.Select
 
 	selectInternalSubs.PlaceHolder = lang.L("No Embedded Subs")
 	selectInternalSubs.Disable()

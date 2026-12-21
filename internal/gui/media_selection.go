@@ -28,8 +28,8 @@ const (
 
 type mediaSelectionCard struct {
 	screen      *FyneScreen
-	source      *widget.Select
-	subtitles   *ttwidget.Select
+	source      *hotkeySelect
+	subtitles   *hotkeySelect
 	media, subs *selectionRow
 	content     *fyne.Container
 	radio       *widget.Button
@@ -109,7 +109,7 @@ func newMediaSelectionCard(s *FyneScreen, preview, clearSubs *widget.Button) *me
 	c.media = newSelectionRow(preview, s.MediaBrowse, s.ClearMedia)
 	c.media.text.title = c.media.name
 	c.subs = newSelectionRow(s.SubsBrowse, clearSubs)
-	c.source = widget.NewSelect([]string{lang.L("Local File"), lang.L("URL"), lang.L("Torrent")}, func(value string) {
+	c.source = newHotkeySelect(s, []string{lang.L("Local File"), lang.L("URL"), lang.L("Torrent")}, func(value string) {
 		if c.syncing {
 			return
 		}
@@ -124,7 +124,7 @@ func newMediaSelectionCard(s *FyneScreen, preview, clearSubs *widget.Button) *me
 		}
 		c.refresh()
 	})
-	c.subtitles = ttwidget.NewSelect([]string{lang.L(subtitleAutomatic), lang.L(subtitleEmbedded), lang.L(subtitleExternal), lang.L(subtitleNone)}, func(value string) {
+	c.subtitles = newHotkeySelect(s, []string{lang.L(subtitleAutomatic), lang.L(subtitleEmbedded), lang.L(subtitleExternal), lang.L(subtitleNone)}, func(value string) {
 		if c.syncing {
 			return
 		}
@@ -157,11 +157,11 @@ func newMediaSelectionCard(s *FyneScreen, preview, clearSubs *widget.Button) *me
 	selectors := container.NewGridWithColumns(2, sourceRow, subtitleRow)
 	mediaArea := container.New(reservedSelectionLayout{}, c.media, s.MediaText)
 	// Audio choices appear only for media with several tracks.
-	audioSelect := ttwidget.NewSelect(nil, nil)
+	audioSelect := newHotkeySelect(s, nil, nil)
 	audioSelect.OnChanged = func(string) { s.chooseAudioTrack(audioSelect.SelectedIndex()) }
 	audioRow := container.New(selectionFieldLayout{labelWidth: labelWidth}, audioLabel, audioSelect)
 	audioRow.Hide()
-	s.audioPicker = audioPicker{selectWidget: &audioSelect.Select, objects: []fyne.CanvasObject{audioRow}, hint: audioSelect.SetToolTip}
+	s.audioPicker = audioPicker{selectWidget: &audioSelect.Select.Select, objects: []fyne.CanvasObject{audioRow}, hint: audioSelect.SetToolTip}
 	// Lay out the tooltip wrapper so hover events reach it.
 	var internalSubs fyne.CanvasObject = s.SelectInternalSubs
 	if s.internalSubsToolTip != nil {

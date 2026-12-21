@@ -219,7 +219,8 @@ type FyneScreen struct {
 	transcodeToolTipCheck    *ttwidget.Check
 	screencastToolTipCheck   *ttwidget.Check
 	rtmpServerToolTipCheck   *ttwidget.Check
-	internalSubsToolTip      *ttwidget.Select
+	internalSubsToolTip      *hotkeySelect
+	hotkeys                  func(*fyne.KeyEvent) // window hotkeys; desktop only
 	rtmpURLCard              *widget.Card
 	rtmpURLEntry             *widget.Entry
 	rtmpKeyEntry             *widget.Entry

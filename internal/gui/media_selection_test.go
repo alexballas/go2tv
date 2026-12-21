@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	ttwidget "github.com/alexballas/fyne-tooltip/widget"
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/container"
 	"github.com/alexballas/refyne/v2/driver/desktop"
@@ -467,8 +466,8 @@ func TestMediaCardEmbeddedPickerExplainsProbe(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			s, c := newMediaCardTestScreen(t)
-			s.internalSubsToolTip = ttwidget.NewSelect(nil, nil)
-			s.SelectInternalSubs = &s.internalSubsToolTip.Select
+			s.internalSubsToolTip = newHotkeySelect(nil, nil, nil)
+			s.SelectInternalSubs = &s.internalSubsToolTip.Select.Select
 			s.mediafile = media
 			// Start from the ffmpeg hint so stale explanations would show.
 			showInternalSubsProbe(s, nil, ffmpegErr)

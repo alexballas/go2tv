@@ -167,6 +167,10 @@ func (t *tappedSlider) Tapped(p *fyne.PointEvent) {
 	t.screen.sliderActive = true
 
 	t.Slider.Tapped(p)
+	// Slider.Tapped focuses the slider, which would swallow window hotkeys.
+	if c := fyne.CurrentApp().Driver().CanvasForObject(t); c != nil && c.Focused() == fyne.Focusable(t) {
+		c.Unfocus()
+	}
 
 	if t.screen.activeAirPlayClient() != nil {
 		t.seekAirPlay()
