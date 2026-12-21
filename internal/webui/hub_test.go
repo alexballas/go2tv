@@ -125,6 +125,7 @@ func TestHubWaitingCommandKeepsOrderAndReader(t *testing.T) {
 	var mu sync.Mutex
 	var order []string
 	release := make(chan struct{})
+	releasePause := sync.OnceFunc(func() { close(release) })
 	command := func(ctx context.Context, message envelope) (controller.Result, map[string]any) {
 		mu.Lock()
 		order = append(order, message.Type)
@@ -139,18 +140,23 @@ func TestHubWaitingCommandKeepsOrderAndReader(t *testing.T) {
 	}
 	h := newHubWithConfig(fixedSnapshot{Revision: 3}, command, defaultHubConfig())
 	t.Cleanup(h.close)
+	t.Cleanup(releasePause) // runs before h.close, which waits for pause
 	conn := dialHub(t, h)
 	for _, m := range []struct{ kind, id string }{{"player.pause", "pause"}, {"player.mute", "mute"}, {"player.stop", "stop"}} {
 		if err := conn.WriteJSON(map[string]any{"protocol_version": ProtocolVersion, "type": m.kind, "id": m.id, "payload": map[string]any{}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, want := range []string{"mute", "stop"} {
-		if reply := readReply(t, conn); reply.ID != want || reply.Type != "ack" {
-			t.Fatalf("reply = %+v, want %s ack while pause waits", reply, want)
-		}
+	// Commands start in order, but their replies may arrive in any order.
+	got := map[string]string{}
+	for range 2 {
+		reply := readReply(t, conn)
+		got[reply.ID] = reply.Type
 	}
-	close(release)
+	if got["mute"] != "ack" || got["stop"] != "ack" {
+		t.Fatalf("replies = %v, want mute and stop acks while pause waits", got)
+	}
+	releasePause()
 	if reply := readReply(t, conn); reply.ID != "pause" {
 		t.Fatalf("reply = %+v, want pause", reply)
 	}
