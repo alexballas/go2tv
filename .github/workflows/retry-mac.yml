@@ -1,0 +1,47 @@
+name: Retry Mac capacity failures
+
+# GitHub fails a job after ~15m if no hosted runner picks it up. The job never
+# starts, so the retry has to live outside it. Scheduled workflows only run
+# from the default branch, but this covers runs on all branches.
+on:
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  checks: read
+
+concurrency: retry-mac
+
+jobs:
+  retry:
+    if: github.repository == 'alexballas/go2tv'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: repos/${{ github.repository }}
+      MAX_ATTEMPTS: 8
+    steps:
+    - name: Rerun builds that never got a runner
+      run: |
+        set -euo pipefail
+        since=$(date -u -d '24 hours ago' +%FT%TZ)
+        for wf in build-mac.yml build-mac-intel.yml; do
+          # Newest run per branch only; superseded commits aren't worth a runner.
+          runs=$(gh api "$R/actions/workflows/$wf/runs?per_page=100&created=%3E$since" --jq "
+            .workflow_runs | group_by(.head_branch)[] | max_by(.run_number)
+            | select(.conclusion == \"failure\" and .run_attempt < $MAX_ATTEMPTS) | .id")
+          for run in $runs; do
+            jobs=$(gh api "$R/actions/runs/$run/jobs" --jq '
+              .jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id')
+            for job in $jobs; do
+              msgs=$(gh api "$R/check-runs/$job/annotations" --jq '.[].message')
+              if grep -q 'not acquired by Runner' <<< "$msgs"; then
+                echo "Rerunning $wf run $run"
+                gh api -X POST "$R/actions/runs/$run/rerun"
+                break
+              fi
+            done
+          done
+        done
