@@ -153,6 +153,15 @@ func selectedChromecastControlClient(screen *FyneScreen) (*castprotocol.CastClie
 	return client, func() { _ = client.Close(false) }, nil
 }
 
+// selectedRenderingPayload targets volume and mute at the selected DLNA device.
+// screen.tvdata belongs to the playing session, which may be on another device.
+func selectedRenderingPayload(screen *FyneScreen) *soapcalls.TVPayload {
+	return &soapcalls.TVPayload{
+		RenderingControlURL: screen.renderingControlURL,
+		LogOutput:           screen.Debug,
+	}
+}
+
 func muteAction(screen *FyneScreen) {
 	if screen.isMuted() {
 		unmuteAction(screen)
@@ -201,16 +210,10 @@ func muteAction(screen *FyneScreen) {
 		return
 	}
 
+	payload := selectedRenderingPayload(screen)
 	go func() {
 		defer releasePermit()
-		if screen.tvdata == nil {
-			// If tvdata is nil, we just need to set RenderingControlURL if we want
-			// to control the sound. We should still rely on the play action to properly
-			// populate our tvdata type.
-			screen.tvdata = &soapcalls.TVPayload{RenderingControlURL: screen.renderingControlURL}
-		}
-
-		if err := screen.tvdata.SetMuteSoapCall("1"); err != nil {
+		if err := payload.SetMuteSoapCall("1"); err != nil {
 			check(screen, errors.New(lang.L("could not send mute action")))
 			return
 		}
@@ -260,17 +263,10 @@ func unmuteAction(screen *FyneScreen) {
 		return
 	}
 
+	payload := selectedRenderingPayload(screen)
 	go func() {
 		defer releasePermit()
-		if screen.tvdata == nil {
-			// If tvdata is nil, we just need to set RenderingControlURL if we want
-			// to control the sound. We should still rely on the play action to properly
-			// populate our tvdata type.
-			screen.tvdata = &soapcalls.TVPayload{RenderingControlURL: screen.renderingControlURL}
-		}
-
-		// isMuted, _ := screen.tvdata.GetMuteSoapCall()
-		if err := screen.tvdata.SetMuteSoapCall("0"); err != nil {
+		if err := payload.SetMuteSoapCall("0"); err != nil {
 			check(screen, errors.New(lang.L("could not send mute action")))
 			return
 		}
@@ -3148,14 +3144,8 @@ func volumeAction(screen *FyneScreen, up bool) {
 			return
 		}
 
-		if screen.tvdata == nil {
-			// If tvdata is nil, we just need to set RenderingControlURL if we want
-			// to control the sound. We should still rely on the play action to properly
-			// populate our tvdata type.
-			screen.tvdata = &soapcalls.TVPayload{RenderingControlURL: screen.renderingControlURL}
-		}
-
-		currentVolume, err := screen.tvdata.GetVolumeSoapCall()
+		payload := selectedRenderingPayload(screen)
+		currentVolume, err := payload.GetVolumeSoapCall()
 		if err != nil {
 			check(screen, errors.New(lang.L("could not get the volume levels")))
 			return
@@ -3173,9 +3163,9 @@ func volumeAction(screen *FyneScreen, up bool) {
 
 		stringVolume := strconv.Itoa(setVolume)
 
-		if err := screen.tvdata.SetVolumeSoapCall(stringVolume); err != nil {
+		if err := payload.SetVolumeSoapCall(stringVolume); err != nil {
 			check(screen, errors.New(lang.L("could not send volume action")))
-		} else if screen.mpris != nil {
+		} else if screen.mpris != nil && screen.getActiveDevice().addr == screen.selectedDevice.addr {
 			screen.mpris.volume(float64(setVolume) / 100)
 		}
 	}()

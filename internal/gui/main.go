@@ -508,6 +508,8 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		case devices.DeviceTypeDLNA:
 			t, err := soapcalls.DMRextractor(context.Background(), data[id].addr)
 			check(s, err)
+			// A failed lookup must not leave controls on the previous device.
+			s.controlURL, s.eventURL, s.renderingControlURL, s.connectionManagerURL = "", "", "", ""
 			if err == nil {
 				s.controlURL = t.AvtransportControlURL
 				s.eventURL = t.AvtransportEventSubURL
@@ -517,9 +519,9 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 					s.tvdata.RenderingControlURL = s.renderingControlURL
 				}
 			}
-		case devices.DeviceTypeAirPlay:
+		case devices.DeviceTypeChromecast, devices.DeviceTypeAirPlay:
 			// No DLNA control URLs: the mute poll must not show another
-			// renderer's state, and controls go through the AirPlay session.
+			// renderer's state, and controls go through the cast session.
 			s.controlURL, s.eventURL, s.renderingControlURL, s.connectionManagerURL = "", "", "", ""
 		}
 
@@ -801,11 +803,9 @@ func checkMutefunc(s *FyneScreen) {
 			continue
 		}
 
-		if s.tvdata == nil {
-			s.tvdata = &soapcalls.TVPayload{RenderingControlURL: s.renderingControlURL}
-		}
-
-		isMuted, err := s.tvdata.GetMuteSoapCall()
+		// No LogOutput: a poll every 2s would flood the debug log.
+		payload := &soapcalls.TVPayload{RenderingControlURL: s.renderingControlURL}
+		isMuted, err := payload.GetMuteSoapCall()
 		if err != nil {
 			checkMuteCounter++
 			continue
