@@ -5,9 +5,9 @@ go 1.27.5
 require (
 	github.com/alexballas/fyne-tooltip v0.0.0-20260907194307-bfdbb9024bac
 	github.com/alexballas/go-ssdp v0.0.6-0.20261119000644-effbd3c03632
-	github.com/alexballas/refyne/v2 v2.8.118
+	github.com/alexballas/refyne/v2 v2.8.119
 	github.com/alexballas/tunetag v0.0.0-20260922200838-ac09c80877d1
-	github.com/alexballas/xfilepicker v0.3.0
+	github.com/alexballas/xfilepicker v0.3.1
 	github.com/anacrolix/torrent v1.64.0
 	github.com/buger/jsonparser v1.6.1
 	github.com/charmbracelet/bubbletea v1.3.11
