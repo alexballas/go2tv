@@ -409,5 +409,6 @@
     "FFmpeg could not process this media.": "FFmpeg could not process this media.",
     "The file could not be found.": "The file could not be found.",
     "Permission denied while opening the file.": "Permission denied while opening the file.",
-    "Something went wrong. The diagnostics report has the details.": "Something went wrong. The diagnostics report has the details."
+    "Something went wrong. The diagnostics report has the details.": "Something went wrong. The diagnostics report has the details.",
+    "Go2TV is not allowed to record the screen. Allow it in System Settings → Privacy & Security → Screen & System Audio Recording, then restart Go2TV.": "Go2TV is not allowed to record the screen. Allow it in System Settings → Privacy & Security → Screen & System Audio Recording, then restart Go2TV."
 }

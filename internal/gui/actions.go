@@ -1286,7 +1286,7 @@ func startChromecastScreencast(screen *FyneScreen, device devType) (string, stri
 		DebugCommand:       hls.BoolEnv("GO2TV_FFMPEG_DEBUG", false),
 	})
 	if err != nil {
-		return "", "", nil, err
+		return "", "", nil, screencastStartError(err)
 	}
 
 	screen.screencastMu.Lock()
@@ -1352,7 +1352,7 @@ func dlnaScreencastPlayAction(ctx context.Context, screen *FyneScreen, target pl
 
 	session, err := startDLNAScreencast(screen.ffmpegPath, screen.Debug)
 	if err != nil {
-		check(screen, fmt.Errorf("failed to start dlna screencast: %w", err))
+		check(screen, fmt.Errorf("failed to start dlna screencast: %w", screencastStartError(err)))
 		startAfreshPlayButton(screen)
 		return
 	}

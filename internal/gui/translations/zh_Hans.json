@@ -409,5 +409,6 @@
     "FFmpeg could not process this media.": "FFmpeg 无法处理此媒体。",
     "The file could not be found.": "找不到该文件。",
     "Permission denied while opening the file.": "打开文件时权限被拒绝。",
-    "Something went wrong. The diagnostics report has the details.": "出现问题。诊断报告中包含详细信息。"
+    "Something went wrong. The diagnostics report has the details.": "出现问题。诊断报告中包含详细信息。",
+    "Go2TV is not allowed to record the screen. Allow it in System Settings → Privacy & Security → Screen & System Audio Recording, then restart Go2TV.": "Go2TV 没有录制屏幕的权限。请在“系统设置”→“隐私与安全性”→“录屏与系统录音”中允许，然后重新启动 Go2TV。"
 }

@@ -36,7 +36,7 @@ var startAirPlayScreencastHLS = func(ffmpeg string, log io.Writer) (airplayScree
 		DebugCommand:       hls.BoolEnv("GO2TV_FFMPEG_DEBUG", false),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("startAirPlayScreencastHLS: %w", err)
+		return nil, fmt.Errorf("startAirPlayScreencastHLS: %w", screencastStartError(err))
 	}
 	return s, nil
 }
