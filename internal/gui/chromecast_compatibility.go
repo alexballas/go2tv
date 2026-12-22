@@ -16,6 +16,42 @@ import (
 type chromecastCompatibilityProbe struct {
 	path, ffmpeg string
 	cancel       context.CancelFunc
+	done         chan struct{} // closed once the result is applied
+}
+
+// waitChromecastCompatibility waits for the compatibility check of the selected
+// media, and reports whether that media is still selected. Call it off the UI
+// thread.
+func (s *FyneScreen) waitChromecastCompatibility(ctx context.Context) bool {
+	var path string
+	var done <-chan struct{}
+	fyne.DoAndWait(func() {
+		path = s.mediafile
+		if s.chromecastProbe != nil {
+			done = s.chromecastProbe.done
+		}
+	})
+	if done == nil {
+		return ctx.Err() == nil
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return false
+	}
+	selected := false
+	fyne.DoAndWait(func() { selected = s.mediafile == path })
+	return selected && ctx.Err() == nil
+}
+
+// playAfterCompatibilityCheck starts selected media without a press on Play,
+// which stays disabled during the check: playback would drop the request.
+// Stop, Play or another selection cancels it. Call it off the UI thread.
+func (s *FyneScreen) playAfterCompatibilityCheck(target playbackTarget) {
+	actionID := s.cancelDLNAFollowup()
+	if s.waitChromecastCompatibility(context.Background()) && s.dlnaActionID.Load() == actionID {
+		playActionOnTarget(s, target)
+	}
 }
 
 // Called on the UI thread. Only Cast waits; device selection stays available.
@@ -67,7 +103,7 @@ func (s *FyneScreen) checkChromecastCompatibility() {
 		if !ok {
 			return
 		}
-		probe := &chromecastCompatibilityProbe{path: path, ffmpeg: ffmpeg, cancel: cancel}
+		probe := &chromecastCompatibilityProbe{path: path, ffmpeg: ffmpeg, cancel: cancel, done: make(chan struct{})}
 		s.chromecastProbe = probe
 		s.chromecastProbePending.Store(true)
 		transcode := s.Transcode
@@ -79,6 +115,7 @@ func (s *FyneScreen) checkChromecastCompatibility() {
 			info, err := utils.GetMediaCodecInfoContext(ctx, ffmpeg, path)
 			fyne.Do(func() {
 				defer cancel()
+				defer close(probe.done)
 				if s.chromecastProbe != probe {
 					return
 				}

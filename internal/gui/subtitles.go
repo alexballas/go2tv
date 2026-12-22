@@ -35,6 +35,12 @@ func prepareDesktopSubtitles(screen *FyneScreen, mediaPath string, burn, automat
 		(screen.rtmpServerCheck != nil && screen.rtmpServerCheck.Checked) {
 		return nil
 	}
+	if automaticEmbedded {
+		screen.waitSubtitleProbe(ctx)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
 	var tracks []int
 	automatic := false
 	fyne.DoAndWait(func() {

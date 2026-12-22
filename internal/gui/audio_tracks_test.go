@@ -14,7 +14,7 @@ import (
 func TestMediaCardAudioPickerChoosesTrackForNextCast(t *testing.T) {
 	s, _ := newMediaCardTestScreen(t)
 	movie := filepath.Join(t.TempDir(), "movie.mkv")
-	if err := setCurrentMediaPath(s, movie); err != nil {
+	if err := selectTestMedia(s, movie); err != nil {
 		t.Fatal(err)
 	}
 	row := s.audioPicker.objects[0]
@@ -52,7 +52,7 @@ func TestMediaCardAudioPickerChoosesTrackForNextCast(t *testing.T) {
 		t.Fatal("track changed during playback")
 	}
 
-	if err := setCurrentMediaPath(s, filepath.Join(t.TempDir(), "other.mkv")); err != nil {
+	if err := selectTestMedia(s, filepath.Join(t.TempDir(), "other.mkv")); err != nil {
 		t.Fatal(err)
 	}
 	if row.Visible() {
@@ -70,7 +70,7 @@ func TestAudioTrackFollowsTranscodeAndFFmpeg(t *testing.T) {
 		s.audioTranscodeToggled(on)
 	})
 	movie := filepath.Join(t.TempDir(), "movie.mkv")
-	if err := setCurrentMediaPath(s, movie); err != nil {
+	if err := selectTestMedia(s, movie); err != nil {
 		t.Fatal(err)
 	}
 	s.audio.mu.Lock()

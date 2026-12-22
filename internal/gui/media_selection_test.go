@@ -3,6 +3,7 @@
 package gui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,6 +20,19 @@ import (
 	"go2tv.app/go2tv/v3/internal/mediasource"
 	"go2tv.app/go2tv/v3/utils"
 )
+
+// onTestUI runs f on the UI thread, then waits until the dropdown lists the
+// embedded subtitles of any media it selected.
+func onTestUI(s *FyneScreen, f func()) {
+	fyne.DoAndWait(f)
+	s.waitSubtitleProbe(context.Background())
+	fyne.DoAndWait(func() {})
+}
+
+func selectTestMedia(s *FyneScreen, path string) (err error) {
+	onTestUI(s, func() { err = setCurrentMediaPath(s, path) })
+	return err
+}
 
 func newMediaCardTestScreen(t *testing.T) (*FyneScreen, *mediaSelectionCard) {
 	t.Helper()
@@ -47,7 +61,7 @@ func TestMediaCardSourceSwitchAndClear(t *testing.T) {
 		t.Fatal("local empty state should show its selection row and Browse")
 	}
 	path := filepath.Join(t.TempDir(), "movie.mp4")
-	if err := setCurrentMediaPath(s, path); err != nil {
+	if err := selectTestMedia(s, path); err != nil {
 		t.Fatal(err)
 	}
 	c.source.SetSelected(lang.L("URL"))
@@ -55,7 +69,7 @@ func TestMediaCardSourceSwitchAndClear(t *testing.T) {
 		t.Fatal("URL mode should replace the local selection with an editable URL")
 	}
 	s.MediaText.SetText("https://example.org/movie.mp4")
-	c.source.SetSelected(lang.L("Local File"))
+	onTestUI(s, func() { c.source.SetSelected(lang.L("Local File")) })
 	if s.mediafile != path || !c.media.Visible() || c.media.path.Text != path {
 		t.Fatal("switching back should restore the local selection")
 	}
@@ -186,7 +200,7 @@ func TestMediaCardReservesHeightAcrossSources(t *testing.T) {
 			}
 			for _, tc := range tt {
 				t.Run(mode+"/"+tc.name, func(t *testing.T) {
-					c.source.SetSelected(lang.L(tc.source))
+					onTestUI(s, func() { c.source.SetSelected(lang.L(tc.source)) })
 					s.mediafile = tc.file
 					c.refresh()
 					column.Refresh()
@@ -225,7 +239,7 @@ func TestMediaCardSubtitleModes(t *testing.T) {
 	if err := os.WriteFile(sidecar, []byte("1\n00:00:00,000 --> 00:00:01,000\nHello\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := setCurrentMediaPath(s, movie); err != nil {
+	if err := selectTestMedia(s, movie); err != nil {
 		t.Fatal(err)
 	}
 	if s.subsfile != sidecar {
@@ -255,7 +269,7 @@ func TestMediaCardSubtitleModes(t *testing.T) {
 					t.Fatal("subtitle controls must appear below source media info")
 				}
 			}
-			if err := setCurrentMediaPath(s, movie); err != nil {
+			if err := selectTestMedia(s, movie); err != nil {
 				t.Fatal(err)
 			}
 			if s.subsfile != "" {
@@ -332,7 +346,7 @@ func TestMediaChangeSubtitleSelection(t *testing.T) {
 				}
 			}
 			if !tc.noMedia {
-				if err := setCurrentMediaPath(s, current); err != nil {
+				if err := selectTestMedia(s, current); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -351,7 +365,7 @@ func TestMediaChangeSubtitleSelection(t *testing.T) {
 			}
 			if tc.clear {
 				clearCurrentMediaSelection(s)
-			} else if err := setCurrentMediaPath(s, next); err != nil {
+			} else if err := selectTestMedia(s, next); err != nil {
 				t.Fatal(err)
 			}
 			want := ""
@@ -375,13 +389,13 @@ func TestSupersededSkipRestoresSubtitles(t *testing.T) {
 			dir := t.TempDir()
 			s.ffmpegPath = filepath.Join(dir, "missing-ffmpeg")
 			current, next, subs := filepath.Join(dir, "first.mp4"), filepath.Join(dir, "second.mp4"), filepath.Join(dir, "first.srt")
-			if err := setCurrentMediaPath(s, current); err != nil {
+			if err := selectTestMedia(s, current); err != nil {
 				t.Fatal(err)
 			}
 			c.subtitles.SetSelected(lang.L(mode))
 			s.subsfile = subs
 			origin := captureSkipOrigin(s)
-			if err := setCurrentMediaPath(s, next); err != nil {
+			if err := selectTestMedia(s, next); err != nil {
 				t.Fatal(err)
 			}
 			if s.subsfile != "" {
@@ -497,7 +511,7 @@ func TestDropMediaWithSubtitleKeepsDroppedSubtitle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := setCurrentMediaPath(s, current); err != nil {
+	if err := selectTestMedia(s, current); err != nil {
 		t.Fatal(err)
 	}
 	if s.subsfile != previousSubs {

@@ -280,10 +280,6 @@ func unmuteAction(screen *FyneScreen) {
 }
 
 func selectMediaPaths(screen *FyneScreen, paths []string) error {
-	return selectMediaPathsWith(screen, paths, setCurrentMediaPath)
-}
-
-func selectMediaPathsWith(screen *FyneScreen, paths []string, setMedia func(*FyneScreen, string) error) error {
 	if len(paths) == 1 && strings.EqualFold(filepath.Ext(paths[0]), ".torrent") {
 		fyne.Do(func() { showTorrentDialog(screen, paths[0]) })
 		return nil
@@ -295,14 +291,10 @@ func selectMediaPathsWith(screen *FyneScreen, paths []string, setMedia func(*Fyn
 
 	screen.replaceSessionQueue(items, 0)
 
-	return setMedia(screen, items[0].Path())
+	return setCurrentMediaPath(screen, items[0].Path())
 }
 
 func appendMediaPaths(screen *FyneScreen, paths []string) error {
-	return appendMediaPathsWith(screen, paths, setCurrentMediaPath)
-}
-
-func appendMediaPathsWith(screen *FyneScreen, paths []string, setMedia func(*FyneScreen, string) error) error {
 	itemsToAdd := screen.buildQueueItems(paths)
 	if len(itemsToAdd) == 0 {
 		return errors.New(lang.L("please select a media file"))
@@ -344,7 +336,7 @@ func appendMediaPathsWith(screen *FyneScreen, paths []string, setMedia func(*Fyn
 
 	screen.replaceSessionQueue(combined, currentIndex)
 	if screen.mediafile == "" {
-		if err := setMedia(screen, combined[0].Path()); err != nil {
+		if err := setCurrentMediaPath(screen, combined[0].Path()); err != nil {
 			return err
 		}
 		screen.scrollQueueListToBottom()
@@ -355,20 +347,10 @@ func appendMediaPathsWith(screen *FyneScreen, paths []string, setMedia func(*Fyn
 	return nil
 }
 
-// setCurrentMediaPath selects the media and waits for its embedded subtitles,
-// which automatic selection needs before playback starts. UI thread only: the
-// UI reads the media and subtitle paths.
+// setCurrentMediaPath selects the media and looks up its embedded subtitles in
+// the background: a slow share or sleeping disk must not freeze the UI.
+// Playback that picks among them waits in waitSubtitleProbe. UI thread only.
 func setCurrentMediaPath(screen *FyneScreen, mediaPath string) error {
-	if err := setCurrentMediaPathNoProbe(screen, mediaPath); err != nil {
-		return err
-	}
-	updateInternalSubsDropdown(screen, screen.mediafile)
-	return nil
-}
-
-// setCurrentMediaPathAsync looks up the embedded subtitles in the background,
-// for selections that don't start playback. UI thread only.
-func setCurrentMediaPathAsync(screen *FyneScreen, mediaPath string) error {
 	if err := setCurrentMediaPathNoProbe(screen, mediaPath); err != nil {
 		return err
 	}
@@ -563,22 +545,8 @@ func showInternalSubsProbe(screen *FyneScreen, subs []string, err error) {
 	setInternalSubsDropdownWithSubs(screen, subs)
 }
 
-// updateInternalSubsDropdown refreshes the embedded subtitles dropdown
-// for the given media file. Should be called when media file changes
-// (e.g., via Next button or auto-play).
-func updateInternalSubsDropdown(screen *FyneScreen, mediaFile string) {
-	ctx, finish, ok := screen.beginWork()
-	if !ok {
-		return
-	}
-	defer finish()
-	subs, err := utils.GetSubsContext(ctx, screen.ffmpegPath, mediaFile)
-	if ctx.Err() != nil {
-		return
-	}
-	fyne.Do(func() { showInternalSubsProbe(screen, subs, err) })
-}
-
+// updateInternalSubsDropdownAsync refreshes the embedded subtitles dropdown
+// for the given media file.
 func updateInternalSubsDropdownAsync(screen *FyneScreen, mediaFile string) {
 	ctx, cancel, done, ok := screen.workers.begin(screen.torrent.ctx)
 	if !ok {
@@ -589,10 +557,14 @@ func updateInternalSubsDropdownAsync(screen *FyneScreen, mediaFile string) {
 		screen.subtitleProbeCancel()
 	}
 	screen.subtitleProbeCancel = cancel
+	probed := make(chan struct{})
+	screen.subtitleProbeDone = probed
 	ffmpeg := screen.ffmpegPath
 	screen.mu.Unlock()
 	go func() {
 		defer done()
+		// After the dropdown update is queued.
+		defer close(probed)
 		subs, err := utils.GetSubsContext(ctx, ffmpeg, mediaFile)
 		fyne.Do(func() {
 			defer cancel()
@@ -602,6 +574,22 @@ func updateInternalSubsDropdownAsync(screen *FyneScreen, mediaFile string) {
 			showInternalSubsProbe(screen, subs, err)
 		})
 	}()
+}
+
+// waitSubtitleProbe waits for the embedded subtitle lookup of the selected
+// media. The dropdown then shows its result to later UI thread calls. Call it
+// off the UI thread.
+func (s *FyneScreen) waitSubtitleProbe(ctx context.Context) {
+	s.mu.RLock()
+	probed := s.subtitleProbeDone
+	s.mu.RUnlock()
+	if probed == nil {
+		return
+	}
+	select {
+	case <-probed:
+	case <-ctx.Done():
+	}
 }
 
 func selectSubsFile(screen *FyneScreen, f fyne.URI) {

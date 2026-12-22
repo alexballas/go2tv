@@ -423,10 +423,9 @@ func (s *dlnaPlaybackSession) promote(uri string, epoch uint64) {
 		s.tvdata = queued
 		s.dlnaQueueMu.Unlock()
 		s.promoteQueuedArtwork(guiArtworkIdentity(queued.MediaPath), s.server)
-		if err := setCurrentMediaPathNoProbe(s.FyneScreen, queued.MediaPath); err != nil {
+		if err := setCurrentMediaPath(s.FyneScreen, queued.MediaPath); err != nil {
 			check(s.FyneScreen, err)
 		}
-		updateInternalSubsDropdownAsync(s.FyneScreen, queued.MediaPath)
 		s.setPlayingMediaPath(queued.MediaPath)
 		s.SetMediaType(queued.MediaType)
 		s.updateScreenState("Playing")
@@ -570,16 +569,17 @@ func (s *FyneScreen) beginDLNAFollowup(target playbackTarget, nextPath string, e
 				return
 			}
 			if !preserveSource {
-				if err := setCurrentMediaPathNoProbe(s, nextPath); err != nil {
+				if err := setCurrentMediaPath(s, nextPath); err != nil {
 					cancel()
 					check(s, err)
 					return
 				}
 			}
-			if !preserveSource {
-				updateInternalSubsDropdownAsync(s, nextPath)
-			}
-			go playActionOnTargetContext(s, target, followupCtx, false)
+			go func() {
+				if s.waitChromecastCompatibility(followupCtx) {
+					playActionOnTargetContext(s, target, followupCtx, false)
+				}
+			}()
 		})
 	}()
 }

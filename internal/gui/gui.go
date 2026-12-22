@@ -124,6 +124,7 @@ type FyneScreen struct {
 	dlnaFollowupCancel       context.CancelFunc
 	dlnaActionID             atomic.Uint64
 	subtitleProbeCancel      context.CancelFunc
+	subtitleProbeDone        chan struct{} // closed once the latest probe ends
 	SlideBar                 *tappedSlider
 	MuteUnmute               *widget.Button
 	VolumeDown               *widget.Button
@@ -575,7 +576,7 @@ func (p *FyneScreen) Fini() {
 				if !isChromecast && !isAirPlay {
 					stopActionSync(p)
 				}
-				playActionOnTarget(p, target)
+				p.playAfterCompatibilityCheck(target)
 			}()
 			return
 		}
@@ -1060,9 +1061,9 @@ func handleDroppedFiles(screen *FyneScreen, parent fyne.Window, mode droppedMedi
 	var err error
 	switch mode {
 	case droppedMediaModeAppend:
-		err = appendMediaPathsWith(screen, paths, setCurrentMediaPathAsync)
+		err = appendMediaPaths(screen, paths)
 	default:
-		err = selectMediaPathsWith(screen, paths, setCurrentMediaPathAsync)
+		err = selectMediaPaths(screen, paths)
 		if err == nil {
 			applySubs()
 		}

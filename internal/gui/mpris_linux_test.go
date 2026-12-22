@@ -266,7 +266,7 @@ func TestMPRISSelectedTrackBeforeCast(t *testing.T) {
 	defer service.Close()
 	bridge := &guiMPRIS{screen: screen, service: service, dir: t.TempDir(), ctx: context.Background(), last: mpris.Snapshot{Volume: 1}}
 	screen.mpris = bridge
-	if err := setCurrentMediaPath(screen, path); err != nil {
+	if err := selectTestMedia(screen, path); err != nil {
 		t.Fatal(err)
 	}
 	fyne.DoAndWait(func() {})

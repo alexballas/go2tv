@@ -47,7 +47,7 @@ func (s *FyneScreen) deferTorrentPlayback(target playbackTarget) bool {
 			s.mu.Unlock()
 			if current {
 				// Recheck cancellation in case another teardown was queued.
-				playActionOnTarget(s, target)
+				go s.playAfterCompatibilityCheck(target)
 			}
 		})
 	}()

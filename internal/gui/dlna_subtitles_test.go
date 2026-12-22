@@ -100,7 +100,7 @@ func TestDLNAEmbeddedSubtitleSelection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			screen, card := newMediaCardTestScreen(t)
 			screen.ffmpegPath = ffmpeg
-			if err := setCurrentMediaPath(screen, tc.media); err != nil {
+			if err := selectTestMedia(screen, tc.media); err != nil {
 				t.Fatal(err)
 			}
 			card.subtitles.SetSelected(lang.L(tc.mode))
