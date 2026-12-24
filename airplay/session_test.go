@@ -352,7 +352,7 @@ func TestSetupWaitsLongerThanRequestTimeout(t *testing.T) {
 
 func TestFeedbackDetectsLostReceiver(t *testing.T) {
 	// A network dropout delays replies; the session waits feedbackWait
-	// (here 150 ms) before it gives the receiver up.
+	// (here 500 ms) before it gives the receiver up.
 	tt := []struct {
 		name    string
 		handle  func(req *message, w net.Conn)
@@ -370,7 +370,13 @@ func TestFeedbackDetectsLostReceiver(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			s, rec := testSession(t, Options{}, tc.handle)
-			s.feedbackEvery, s.feedbackWait = 5*time.Millisecond, 150*time.Millisecond
+			s.feedbackEvery, s.feedbackWait = 5*time.Millisecond, 500*time.Millisecond
+			// A session that must end gets time to; one that must not is watched
+			// across a few feedback rounds.
+			watch := 300 * time.Millisecond
+			if tc.wantErr != nil {
+				watch = 5 * time.Second
+			}
 			go s.feedbackLoop()
 			select {
 			case <-s.Done():
@@ -380,7 +386,7 @@ func TestFeedbackDetectsLostReceiver(t *testing.T) {
 				if !errors.Is(s.Err(), tc.wantErr) {
 					t.Fatalf("Err = %v, want %v", s.Err(), tc.wantErr)
 				}
-			case <-time.After(300 * time.Millisecond):
+			case <-time.After(watch):
 				if tc.wantErr != nil {
 					t.Fatalf("session still up after %d feedback requests", len(rec.all()))
 				}

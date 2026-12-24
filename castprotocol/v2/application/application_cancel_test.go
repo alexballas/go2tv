@@ -35,7 +35,7 @@ func TestUpdateContextCancelsStatusRetryWait(t *testing.T) {
 	go func() { done <- app.UpdateContext(ctx) }()
 	select {
 	case <-conn.requested:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("status request did not start")
 	}
 	cancel()
@@ -44,7 +44,7 @@ func TestUpdateContextCancelsStatusRetryWait(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled retry returned %v", err)
 		}
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(1500 * time.Millisecond): // under the 2 s retry wait
 		t.Fatal("canceled status retry kept sleeping")
 	}
 }

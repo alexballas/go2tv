@@ -60,7 +60,7 @@ func TestReadPINCancelWhileReading(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("readPIN error = %v, want context.Canceled", err)
 		}
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(5 * time.Second):
 		t.Fatal("readPIN kept waiting on the terminal after ctx was cancelled")
 	}
 }

@@ -352,15 +352,24 @@ func TestAudioPauseResumeLosesNothing(t *testing.T) {
 	if paused.State != "paused" || paused.Rate != 0 {
 		t.Fatalf("status after Pause %+v", paused)
 	}
-	before := f.packets()
 	flushes := f.requests("FLUSH")
 	if len(flushes) != 1 {
 		t.Fatalf("%d FLUSH requests, want 1", len(flushes))
 	}
-	last := before[len(before)-1]
-	wantInfo := fmt.Sprintf("seq=%d;rtptime=%d", last.seq+1, last.rtp+audioSPF)
-	if got := flushes[0].headers.Get("RTP-Info"); got != wantInfo {
-		t.Fatalf("FLUSH RTP-Info %q, want %q", got, wantInfo)
+	// FLUSH names the packet after the last one sent, which may still be on
+	// its way to the fake when Pause returns.
+	var before []rxPacket
+	var last rxPacket
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+		before = f.packets()
+		last = before[len(before)-1]
+		got, want := flushes[0].headers.Get("RTP-Info"), fmt.Sprintf("seq=%d;rtptime=%d", last.seq+1, last.rtp+audioSPF)
+		if got == want {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("FLUSH RTP-Info %q, want %q", got, want)
+		}
 	}
 	time.Sleep(50 * time.Millisecond)
 	if n := len(f.packets()); n != len(before) {

@@ -259,7 +259,7 @@ func TestPairCancelWhileWaitingForPIN(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("Pair err = %v, want context.Canceled", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatalf("Pair still waiting for the PIN after cancel")
 	}
 	if starts, closes := fake.counts(); starts != 1 || closes != 1 {

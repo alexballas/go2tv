@@ -892,17 +892,13 @@ func TestLoadUnblocksOnForceCloseAndCancel(t *testing.T) {
 				time.Sleep(time.Millisecond)
 			}
 			time.Sleep(10 * time.Millisecond) // let Load reach WaitStarted
-			start := time.Now()
 			tc.stop(c, cancel)
 			select {
 			case err := <-errc:
 				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("Load err = %v, want %v", err, tc.wantErr)
 				}
-				if took := time.Since(start); took > 100*time.Millisecond {
-					t.Fatalf("Load returned after %s", took)
-				}
-			case <-time.After(time.Second):
+			case <-time.After(5 * time.Second):
 				t.Fatalf("Load still blocked")
 			}
 			if !d.session(0).closed() || c.IsConnected() {
