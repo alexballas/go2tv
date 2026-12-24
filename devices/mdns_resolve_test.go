@@ -26,9 +26,9 @@ func TestFillMDNSv4PerInterface(t *testing.T) {
 		}
 		return nil
 	}
-	vpn := &mdns.ServiceEntry{Host: "speaker.local."}
+	vpn := &mdns.ServiceEntry{Name: "Speaker._airplay._tcp.local.", Host: "speaker.local."}
 	fillMDNSv4(&net.Interface{Name: "vpn0"}, vpn)
-	lan := &mdns.ServiceEntry{Host: "speaker.local."}
+	lan := &mdns.ServiceEntry{Name: "Speaker._airplay._tcp.local.", Host: "speaker.local."}
 	fillMDNSv4(&net.Interface{Name: "lan0"}, lan)
 	if vpn.AddrV4 != nil || !lan.AddrV4.Equal(net.ParseIP("192.0.2.7")) {
 		t.Fatalf("vpn0 = %v, lan0 = %v; want none, 192.0.2.7", vpn.AddrV4, lan.AddrV4)
@@ -104,5 +104,47 @@ func TestMDNSAnswerV4(t *testing.T) {
 				t.Fatalf("address = %v, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A LAN host announcing endless host names must not grow memory for good, nor
+// have go2tv look up services it does not list.
+func TestFillMDNSv4Bounded(t *testing.T) {
+	old := resolveA
+	reset := func() {
+		mdnsResolveMu.Lock()
+		clear(mdnsResolveCache)
+		mdnsResolveMu.Unlock()
+	}
+	reset()
+	t.Cleanup(func() { resolveA = old; reset() })
+	lookups := 0
+	resolveA = func(*net.Interface, string) net.IP { lookups++; return nil }
+	size := func() int {
+		mdnsResolveMu.Lock()
+		defer mdnsResolveMu.Unlock()
+		return len(mdnsResolveCache)
+	}
+
+	fillMDNSv4(nil, &mdns.ServiceEntry{Name: "Printer._ipp._tcp.local.", Host: "printer.local."})
+	if lookups != 0 {
+		t.Fatal("looked up a host that is not an AirPlay receiver")
+	}
+	for i := range 2 * maxMDNSResolved {
+		fillMDNSv4(nil, &mdns.ServiceEntry{Name: "x._airplay._tcp.local.", Host: fmt.Sprintf("h%d.local.", i)})
+	}
+	if n := size(); n > maxMDNSResolved {
+		t.Fatalf("cached %d hosts, want at most %d", n, maxMDNSResolved)
+	}
+
+	mdnsResolveMu.Lock()
+	for key, r := range mdnsResolveCache {
+		r.at = r.at.Add(-2 * mdnsResolveTTL)
+		mdnsResolveCache[key] = r
+	}
+	mdnsResolveMu.Unlock()
+	fillMDNSv4(nil, &mdns.ServiceEntry{Name: "x._airplay._tcp.local.", Host: "speaker.local."})
+	if n := size(); n != 1 {
+		t.Fatalf("cached %d hosts after the flood expired, want 1", n)
 	}
 }

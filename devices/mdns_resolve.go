@@ -1,6 +1,7 @@
 package devices
 
 import (
+	"maps"
 	"net"
 	"strings"
 	"sync"
@@ -17,6 +18,10 @@ const (
 	// mdnsResolveTTL keeps an answer; mdnsResolveMissTTL keeps a miss.
 	mdnsResolveTTL     = 2 * time.Minute
 	mdnsResolveMissTTL = 30 * time.Second
+	// Answers are unsolicited: a host announcing endless names must not
+	// exhaust memory or sockets.
+	maxMDNSResolved  = 512
+	maxMDNSResolving = 32
 )
 
 var mdnsGroupV4 = &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
@@ -29,16 +34,31 @@ type mdnsResolved struct {
 	at time.Time
 }
 
+func (r mdnsResolved) expired() bool {
+	ttl := mdnsResolveTTL
+	if r.ip == nil {
+		ttl = mdnsResolveMissTTL
+	}
+	return time.Since(r.at) > ttl
+}
+
 var (
 	mdnsResolveMu    sync.Mutex
 	mdnsResolveCache = map[string]mdnsResolved{}
+	// mdnsResolving holds a slot per A query in flight.
+	mdnsResolving = make(chan struct{}, maxMDNSResolving)
 )
 
 // fillMDNSv4 sets a missing IPv4 address from an A query for the entry's
 // host. Some speakers (avahi, e.g. shairport-sync) answer a service query
-// with only their IPv6 link-local address.
+// with only their IPv6 link-local address. Beyond maxMDNSResolving queries in
+// flight the entry stays incomplete until a later poll.
 func fillMDNSv4(iface *net.Interface, entry *mdns.ServiceEntry) {
 	if entry == nil || entry.AddrV4 != nil || entry.Host == "" {
+		return
+	}
+	// The client emits any service it hears; only AirPlay entries are listed.
+	if _, ok := airplayInstanceLabel(entry.Name); !ok {
 		return
 	}
 	host := strings.ToLower(dns.Fqdn(entry.Host))
@@ -50,18 +70,29 @@ func fillMDNSv4(iface *net.Interface, entry *mdns.ServiceEntry) {
 	mdnsResolveMu.Lock()
 	cached, ok := mdnsResolveCache[key]
 	mdnsResolveMu.Unlock()
-	ttl := mdnsResolveTTL
-	if ok && cached.ip == nil {
-		ttl = mdnsResolveMissTTL
-	}
-	if !ok || time.Since(cached.at) > ttl {
+	if !ok || cached.expired() {
+		select {
+		case mdnsResolving <- struct{}{}:
+		default:
+			return
+		}
 		cached = mdnsResolved{ip: resolveA(iface, host), at: time.Now()}
-		mdnsResolveMu.Lock()
-		mdnsResolveCache[key] = cached
-		mdnsResolveMu.Unlock()
+		<-mdnsResolving
+		cacheMDNSResolved(key, cached)
 	}
 	if cached.ip != nil {
 		entry.AddrV4 = cached.ip
+	}
+}
+
+// cacheMDNSResolved stores r, dropping expired entries. A full cache keeps
+// what it has.
+func cacheMDNSResolved(key string, r mdnsResolved) {
+	mdnsResolveMu.Lock()
+	defer mdnsResolveMu.Unlock()
+	maps.DeleteFunc(mdnsResolveCache, func(_ string, old mdnsResolved) bool { return old.expired() })
+	if _, ok := mdnsResolveCache[key]; ok || len(mdnsResolveCache) < maxMDNSResolved {
+		mdnsResolveCache[key] = r
 	}
 }
 
