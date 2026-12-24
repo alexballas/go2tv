@@ -2078,6 +2078,7 @@ func desktopChromecastTranscode(screen *FyneScreen, server *httphandlers.HTTPser
 	return tcOpts, hlsURL, stop
 }
 
+// chromecastTranscodedSeek performs a seek on transcoded Chromecast streams
 // by restarting the HTTP server with new seek position while keeping the connection open.
 // This is much faster than stopAction+playAction which closes/reopens the connection.
 // Runs fully async to prevent UI freeze during buffering.
