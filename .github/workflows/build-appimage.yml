@@ -23,6 +23,17 @@ jobs:
     - uses: actions/setup-go@v6
       with:
         go-version-file: go.mod
+        # setup-go's key is shared with build-linux, whose objects don't match
+        # this -trimpath build; keep our own.
+        cache: false
+
+    - uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: go-appimage-${{ hashFiles('go.mod', 'go.sum') }}
+        restore-keys: go-appimage-
 
     - name: Get dependencies
       run: sudo apt update && sudo apt install -y xorg-dev libwayland-dev libxkbcommon-dev libegl-dev libpipewire-0.3-dev pkg-config curl wget tar xz-utils libfuse2 zsync file

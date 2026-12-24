@@ -31,6 +31,7 @@ import (
 	"go2tv.app/go2tv/v2/internal/cliartwork"
 	"go2tv.app/go2tv/v2/internal/crashlog"
 	"go2tv.app/go2tv/v2/internal/devicecolors"
+	"go2tv.app/go2tv/v2/internal/devicelist"
 	"go2tv.app/go2tv/v2/internal/playback"
 	"go2tv.app/go2tv/v2/internal/servermode"
 	"go2tv.app/go2tv/v2/internal/torrentstream"
@@ -52,11 +53,15 @@ var (
 	burnSubtitlesPtr      = flag.Bool("burn-subtitles", false, "Burn Chromecast subtitles when transcoding (compatibility fallback).")
 	noTorrentSubtitlesPtr = flag.Bool("no-torrent-subtitles", false, "Disable automatic embedded torrent subtitles.")
 	listPtr               = flag.Bool("l", false, "List available devices (Smart TVs and Chromecasts).")
+	jsonPtr               = flag.Bool("json", false, "With -l: scan once, print devices as JSON and exit.")
+	audioTrackPtr         = flag.Int("a", 0, "Audio track number to cast (from -la output). Non-default tracks stream through ffmpeg.")
+	listAudioPtr          = flag.Bool("la", false, "List the audio tracks of the -v media file.")
 
 	versionPtr    = flag.Bool("version", false, "Print version.")
 	serverOptions = servermode.RegisterCLIFlags(flag.CommandLine)
 
-	errNoCombi = errors.New("can't combine -l with other flags")
+	errNoCombi       = errors.New("can't combine -l with other flags")
+	errJSONNeedsList = errors.New("-json requires -l and no other list flag")
 )
 
 type dummyScreen struct {
@@ -111,11 +116,16 @@ func run(crash *crashlog.Session) error {
 	if err := serverOptions.Validate(flag.CommandLine); err != nil {
 		return err
 	}
+	relaxedSet := false
+	flag.Visit(func(f *flag.Flag) { relaxedSet = relaxedSet || f.Name == "relaxed-discovery" })
+	if relaxedSet {
+		devices.SetRelaxedDiscovery(serverOptions.RelaxedDiscovery)
+	}
 	if serverOptions.Server {
 		return servermode.Run(exitCTX, serverOptions.Config(version), os.Stdout)
 	}
 
-	flagRes, err := processflags()
+	flagRes, err := processflags(exitCTX)
 	if err != nil {
 		return err
 	}
@@ -247,41 +257,50 @@ func run(crash *crashlog.Session) error {
 
 	// Get ffmpeg path for transcoding
 	ffmpegPath, ffmpegErr := utils.ResolveFFmpegPath(serverOptions.FFmpegPath)
+	audio, err := playback.ResolveCLIAudioTrack(exitCTX, *audioTrackPtr, ffmpegPath, ffmpegErr, absMediaFile, mediaType, localMedia)
+	if err != nil {
+		return err
+	}
+	if audio.Track > 0 {
+		transcode, isSeek = true, false
+	}
 	if transcode {
 		if ffmpegErr != nil {
 			return fmt.Errorf("resolve ffmpeg: %w", ffmpegErr)
 		}
-		if err := utils.CheckFFmpeg(ffmpegPath); err != nil {
+		if err := utils.CheckFFmpegContext(exitCTX, ffmpegPath); err != nil {
 			return fmt.Errorf("check ffmpeg: %w", err)
 		}
 	}
 
 	// Branch based on device type
 	if isChromecastTarget {
-		return runChromecastCLI(exitCTX, cancel, flagRes.targetURL, absMediaFile, mediaFile, mediaType, absSubtitlesFile, ffmpegPath, transcode, *mediaArg == "" && *urlArg != "" && !torrentInput)
+		return runChromecastCLI(exitCTX, cancel, flagRes.targetURL, absMediaFile, mediaFile, mediaType, absSubtitlesFile, ffmpegPath, transcode, *mediaArg == "" && *urlArg != "" && !torrentInput, audio)
 	}
 
 	scr := &dummyScreen{ctxCancel: cancel}
 
 	tvdata, err := soapcalls.NewTVPayload(&soapcalls.Options{
-		Ctx:            exitCTX,
-		DMR:            flagRes.targetURL,
-		Media:          absMediaFile,
-		Subs:           absSubtitlesFile,
-		Mtype:          mediaType,
-		Transcode:      transcode,
-		Seek:           isSeek,
-		FFmpegPath:     ffmpegPath,
-		FFmpegSubsPath: absSubtitlesFile,
-		TorrentSource:  castsubtitles.TorrentSource(absMediaFile, !*noTorrentSubtitlesPtr),
-		FFmpegSeek:     0,
-		LogOutput:      nil,
+		Ctx:              exitCTX,
+		DMR:              flagRes.targetURL,
+		Media:            absMediaFile,
+		Subs:             absSubtitlesFile,
+		Mtype:            mediaType,
+		Transcode:        transcode,
+		Seek:             isSeek,
+		FFmpegPath:       ffmpegPath,
+		FFmpegSubsPath:   absSubtitlesFile,
+		TorrentSource:    castsubtitles.TorrentSource(absMediaFile, !*noTorrentSubtitlesPtr),
+		FFmpegSeek:       0,
+		LogOutput:        nil,
+		FFmpegAudioTrack: audio.Track,
 	})
 	if err != nil {
 		return err
 	}
 
 	s = httphandlers.NewServer(tvdata.ListenAddress())
+	defer s.StopServer()
 	tvdata.Metadata.Artwork = cliartwork.Prepare(s, absMediaFile, tvdata.ListenAddress(), localMedia)
 	serverStarted := make(chan error)
 
@@ -313,7 +332,7 @@ func run(crash *crashlog.Session) error {
 	return nil
 }
 
-func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL, mediaPath string, mediaFile any, mediaType, subsPath, ffmpegPath string, transcode, externalURL bool) error {
+func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL, mediaPath string, mediaFile any, mediaType, subsPath, ffmpegPath string, transcode, externalURL bool, audio playback.AudioChoice) error {
 	if externalURL {
 		transcode = playback.ChromecastExternalURLPolicy(mediaPath, mediaType, transcode, subsPath).Transcode
 	} else {
@@ -339,7 +358,7 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 		// Get actual media duration from ffprobe (Chromecast can't detect it for transcoded streams)
 		// Only works for file paths, not streams
 		if _, isStream := mediaFile.(io.ReadCloser); !isStream && !externalURL {
-			if duration, err := utils.DurationForMediaSeconds(ffmpegPath, mediaPath); err == nil {
+			if duration, err := utils.DurationForMediaSecondsContext(ctx, ffmpegPath, mediaPath); err == nil {
 				mediaDuration = duration
 			}
 		}
@@ -349,6 +368,7 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 			SeekSeconds:  0,
 			SubtitleSize: utils.SubtitleSizeMedium,
 			LogOutput:    nil, // CLI uses stdout
+			AudioTrack:   audio.Track,
 		}
 		// Update content type for transcoded output
 		mediaType = "video/mp4"
@@ -598,23 +618,34 @@ func (m listDevicesModel) View() string {
 	return s.String()
 }
 
-func listFlagFunction() error {
+func listFlagFunction(ctx context.Context) error {
 	flagsEnabled := 0
-	flag.Visit(func(*flag.Flag) {
-		flagsEnabled++
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name != "relaxed-discovery" && f.Name != "json" {
+			flagsEnabled++
+		}
 	})
 
 	if flagsEnabled > 1 {
 		return errNoCombi
 	}
 
+	if *jsonPtr {
+		hidden, err := devicelist.WriteJSON(ctx, os.Stdout)
+		devicelist.WriteHiddenNotice(os.Stderr, hidden)
+		return err
+	}
+
 	p := tea.NewProgram(listDevicesModel{})
 	_, err := p.Run()
+
+	// Printed after the full-screen list exits so it cannot garble it.
+	devicelist.WriteHiddenNotice(os.Stderr, devices.HiddenSSDPLocations())
 
 	return err
 }
 
-func processflags() (*flagResults, error) {
+func processflags(ctx context.Context) (*flagResults, error) {
 	res := &flagResults{}
 
 	if checkVerflag() {
@@ -622,8 +653,17 @@ func processflags() (*flagResults, error) {
 		return res, nil
 	}
 
+	if *jsonPtr && (!*listPtr || *listAudioPtr) {
+		return nil, fmt.Errorf("checkflags error: %w", errJSONNeedsList)
+	}
+
 	if *mediaArg == "" && !*listPtr && *urlArg == "" && !checkStdin() {
 		return nil, fmt.Errorf("checkflags error: %w", errNoflag)
+	}
+
+	if *listAudioPtr {
+		res.exit = true
+		return res, listAudioTracks()
 	}
 
 	if err := checkTCflag(); err != nil {
@@ -634,7 +674,7 @@ func processflags() (*flagResults, error) {
 		return nil, fmt.Errorf("checkflags error: %w", err)
 	}
 
-	list, err := checkLflag()
+	list, err := checkLflag(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("checkflags error: %w", err)
 	}
@@ -719,9 +759,9 @@ func checkTflag(res *flagResults) error {
 	return nil
 }
 
-func checkLflag() (bool, error) {
+func checkLflag(ctx context.Context) (bool, error) {
 	if *listPtr {
-		if err := listFlagFunction(); err != nil {
+		if err := listFlagFunction(ctx); err != nil {
 			return false, fmt.Errorf("checkLflag error: %w", err)
 		}
 		return true, nil
@@ -757,4 +797,12 @@ func (s *dummyScreen) SetMediaType(mediaType string) {
 func checkStdin() bool {
 	stat, _ := os.Stdin.Stat()
 	return (stat.Mode() & os.ModeCharDevice) == 0
+}
+
+func listAudioTracks() error {
+	ffmpegPath, err := utils.ResolveFFmpegPath(serverOptions.FFmpegPath)
+	if err != nil {
+		return fmt.Errorf("listAudioTracks: %w", err)
+	}
+	return playback.PrintAudioTracks(context.Background(), os.Stdout, ffmpegPath, *mediaArg)
 }

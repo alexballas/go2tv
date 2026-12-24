@@ -11,12 +11,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/canvas"
 	"github.com/alexballas/refyne/v2/container"
 	fynedialog "github.com/alexballas/refyne/v2/dialog"
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/layout"
+	"github.com/alexballas/refyne/v2/storage"
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
 	xfilepicker "github.com/alexballas/xfilepicker/dialog"
@@ -44,6 +45,10 @@ const (
 // before RTMP/screencast teardown completes.
 func (s *FyneScreen) beginGUIShutdown() <-chan struct{} {
 	s.shutdownOnce.Do(func() {
+		if s.shutdownDone == nil {
+			s.shutdownDone = make(chan struct{})
+		}
+		s.workers.stop()
 		s.cancelPendingTorrentPlayback()
 		if s.remoteSessionUpdatesDone != nil {
 			s.remoteSessionUpdatesDone()
@@ -52,14 +57,21 @@ func (s *FyneScreen) beginGUIShutdown() <-chan struct{} {
 			defer close(s.shutdownDone)
 			defer s.shutdownTorrents()
 			ctx, cancel := context.WithTimeout(context.Background(), remoteShutdownGrace)
-			_ = s.remoteSession.Shutdown(ctx)
-			cancel()
-			s.rtmpMu.Lock()
-			if s.rtmpServer != nil {
-				s.rtmpServer.Stop()
+			if s.remoteSession != nil {
+				_ = s.remoteSession.Shutdown(ctx)
 			}
+			cancel()
+			s.stopPlaybackForShutdown()
+			s.rtmpMu.Lock()
+			if server := s.rtmpServer; server != nil {
+				s.rtmpServer = nil
+				server.Stop()
+			}
+			rtmpStopped := s.rtmpStopDone
 			s.rtmpMu.Unlock()
-			stopScreencastSession(s)
+			if rtmpStopped != nil {
+				<-rtmpStopped
+			}
 		}()
 	})
 	return s.shutdownDone
@@ -359,7 +371,7 @@ func (s *FyneScreen) buildRemoteWebSessionDialog() {
 			if lu == nil {
 				return
 			}
-			path := lu.Path()
+			path := storage.LocalPath(lu)
 			if !slices.Contains(roots, path) {
 				roots = append(roots, path)
 				saveRoots()

@@ -69,8 +69,19 @@ func newRuntime(cfg Config, log *serverLogger, discovery playback.Discovery) (*r
 			return utils.DurationForMediaReaderSeconds(ctx, ffmpeg, media)
 		}
 	}
-	control := controller.New(controller.NewRuntimeConfig(controller.RuntimeConfig{MediaServer: media, Callbacks: callbacks, LogOutput: log.protocolOutput(), Logger: log, Artwork: artwork, DurationProbe: durationProbe, Discovery: discovery}))
-	web, err := webui.New(webui.Config{Version: cfg.Version, Controller: control, Library: lib, Artwork: artwork, FFmpegPath: ffmpeg, TranscodeAvailable: ffmpeg != "", Logger: log, ManagedByGUI: cfg.ManagedChild, RadioStorePath: radioStorePath()})
+	var audioTracksProbe func(context.Context, playback.SourceOpener) ([]utils.AudioTrack, error)
+	if ffmpeg != "" {
+		audioTracksProbe = func(ctx context.Context, open playback.SourceOpener) ([]utils.AudioTrack, error) {
+			media, _, err := open(ctx)
+			if err != nil {
+				return nil, err
+			}
+			defer media.Close()
+			return utils.AudioTracksReaderContext(ctx, ffmpeg, media)
+		}
+	}
+	control := controller.New(controller.NewRuntimeConfig(controller.RuntimeConfig{MediaServer: media, Callbacks: callbacks, LogOutput: log.protocolOutput(), Logger: log, Artwork: artwork, DurationProbe: durationProbe, AudioTracksProbe: audioTracksProbe, Discovery: discovery}))
+	web, err := webui.New(webui.Config{Version: cfg.Version, Controller: control, Library: lib, Artwork: artwork, FFmpegPath: ffmpeg, TranscodeAvailable: ffmpeg != "", Logger: log, ManagedByGUI: cfg.ManagedChild, RelaxedDiscovery: cfg.RelaxedDiscovery, RadioStorePath: radioStorePath()})
 	if err != nil {
 		control.Close()
 		callbacks.Close()
@@ -158,7 +169,8 @@ func (s *runtimeMediaServer) prepareRequest(request playback.ServerRequest) play
 	}
 	if request.Subtitle != nil && request.Target.Protocol == "DLNA" && !request.Transcode {
 		extension := strings.ToLower(request.SubtitleExt)
-		if extension == ".ass" || extension == ".ssa" || extension == ".vtt" {
+		switch extension {
+		case ".srt", ".ass", ".ssa", ".vtt":
 			original := request.Subtitle
 			request.Subtitle = func(ctx context.Context) (io.ReadSeekCloser, time.Time, error) {
 				source, mod, err := original(ctx)
@@ -228,6 +240,7 @@ func transcode(ctx context.Context, w http.ResponseWriter, input io.ReadCloser, 
 		FFmpegPath: ffmpeg, SubsPath: subtitlePath,
 		SubtitleFontsDir: fontsDir,
 		SeekSeconds:      request.SeekOffset, SubtitleSize: utils.SubtitleSizeMedium,
+		AudioTrack: request.AudioTrack,
 	}
 	if request.BurnSubtitle && request.Subtitle == nil {
 		opts.TorrentSource = request.TorrentSource

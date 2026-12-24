@@ -23,6 +23,18 @@ export function startClient(env) {
     clearTimeout,
   } = env;
   const byID = (id) => document.querySelector(`#${id}`);
+  // Discovery policy is read-only here: a standalone server shows its startup
+  // relaxed mode; a GUI-managed session defers to the desktop app, whose
+  // setting can change while this page is open.
+  const showDiscoveryNotice = (bootstrap) => {
+    const notice = byID("relaxed-discovery");
+    notice.textContent = bootstrap.managed_by_gui
+      ? "Discovery policy is set in the desktop app."
+      : "Relaxed DLNA discovery is on (set at startup).";
+    notice.hidden = !(
+      bootstrap.managed_by_gui || bootstrap.features?.relaxed_discovery
+    );
+  };
   const status = byID("status"),
     connectionDot = byID("connection-dot"),
     devicePicker = byID("device-picker"),
@@ -71,7 +83,14 @@ export function startClient(env) {
     stream_title: "",
     selected_station: "",
     active_station: "",
+    audio_tracks: [],
+    audio_track: 0,
   };
+  // Seek steps for the skip buttons and ←/→ keys. Rapid presses accumulate
+  // into one seek, so transcoded streams restart only once.
+  const skipBackSeconds = 10,
+    skipForwardSeconds = 30,
+    skipSettleMs = 450;
   let ws,
     serial = 0,
     reconnectTimer,
@@ -83,11 +102,16 @@ export function startClient(env) {
     libraryEntries = [],
     libraryParent = "",
     libraryCursor = "",
+    libraryRequest = 0,
+    libraryLoading = false,
+    libraryRetry = null,
     queueLimit = 1000,
     queueRenderKey = "",
     queueFocus = null,
     queueDrag = null,
     seekPreview = null,
+    skipTarget = null,
+    skipTimer,
     assetsHash = "",
     instanceID = "",
     transcodeAvailable = false,
@@ -106,6 +130,7 @@ export function startClient(env) {
     playbackPendingTypes = new Set([
       ...queuePendingTypes,
       "library.clear_subtitle",
+      "library.select_audio",
       "player.seek",
       "player.volume",
       "player.mute",
@@ -689,13 +714,84 @@ export function startClient(env) {
     text("time", `${format(elapsedPosition)} / ${format(state.duration)}`);
     seek.max = String(Math.max(0, state.duration || 0));
     seek.value = String(sliderPosition);
-    seek.disabled =
+    seek.disabled = !canSeek();
+    // Live streams never seek; keep the controls out of the way.
+    for (const id of ["skip-back", "skip-forward"]) {
+      byID(id).disabled = seek.disabled;
+      byID(id).hidden = live;
+    }
+  }
+  function canSeek() {
+    return (
+      connected &&
+      state.has_session &&
+      !!state.duration &&
+      playbackState() !== "LOADING" &&
+      playbackState() !== "STOPPING" &&
+      !hasPending("player.seek")
+    );
+  }
+  function skip(delta) {
+    if (!canSeek() || shownLive()) return;
+    const base = skipTarget ?? seekPreview ?? state.position ?? 0,
+      // Stay short of the end so a forward skip never finishes the media.
+      last = Math.max(0, (state.duration || 0) - 1);
+    skipTarget = Math.min(Math.max(0, base + delta), last);
+    seekPreview = skipTarget;
+    renderProgress();
+    clearTimeout(skipTimer);
+    skipTimer = setTimeout(commitSkip, skipSettleMs);
+  }
+  function commitSkip() {
+    if (skipTarget === null) return;
+    const seconds = skipTarget;
+    skipTarget = null;
+    seekPreview = null;
+    if (!canSeek() || !send("player.seek", { seconds })) renderProgress();
+  }
+  function renderAudioTracks() {
+    const tracks = state.audio_tracks || [],
+      section = byID("audio-selection"),
+      select = byID("audio-track"),
+      available =
+        tracks.length > 1 && !!state.selected_media && !state.selected_live;
+    section.hidden = !available;
+    if (!available) return false;
+    const defaultTrack = (tracks.find((track) => track.default) || tracks[0])
+        .number,
+      key = tracks
+        .map((track) => `${track.number}:${track.default}:${track.label}`)
+        .join("|");
+    if (select.dataset.tracks !== key) {
+      select.replaceChildren(
+        ...tracks.map((track) =>
+          option(
+            String(track.number),
+            track.number === defaultTrack
+              ? `${track.label} (default)`
+              : track.label,
+          ),
+        ),
+      );
+      select.dataset.tracks = key;
+    }
+    select.value = String(state.audio_track || defaultTrack);
+    // The choice applies when casting starts; it cannot switch a live session.
+    const locked =
+      state.has_session &&
+      playbackState() !== "STOPPED" &&
+      state.active_media_name === state.selected_media_name;
+    select.disabled =
       !connected ||
-      !state.has_session ||
-      !state.duration ||
-      playbackState() === "LOADING" ||
-      playbackState() === "STOPPING" ||
-      hasPending("player.seek");
+      shuttingDown ||
+      locked ||
+      hasPending("library.select_audio");
+    select.title = locked
+      ? "Stop playback to change the audio track"
+      : !transcodeAvailable
+        ? "FFmpeg unavailable"
+        : "Other tracks are transcoded with FFmpeg";
+    return true;
   }
   function renderPlayback() {
     const current = playbackState(),
@@ -740,8 +836,9 @@ export function startClient(env) {
     clearSubtitle.hidden = !state.selected_subtitle;
     clearSubtitle.disabled = !connected || hasPending("library.clear_subtitle");
     subtitleSelection.hidden = !hasSubtitle;
-    selectionStatus.dataset.hasDetails = String(hasSubtitle);
-    selectionStatus.open = hasSubtitle;
+    const hasDetails = renderAudioTracks() || hasSubtitle;
+    selectionStatus.dataset.hasDetails = String(hasDetails);
+    selectionStatus.open = hasDetails;
     const play = byID("play-toggle"),
       stop = byID("stop-button");
     let command = "player.play",
@@ -855,12 +952,6 @@ export function startClient(env) {
   function playLibraryMedia(item) {
     const previousCurrentID =
       state.queue.find((queued) => queued.selected)?.id || "";
-    state.selected_media = true;
-    state.selected_media_name = item.name;
-    state.media_type = item.media_kind;
-    state.artwork_id = "";
-    renderPlayback();
-    renderLibrary();
     const requestID = send("library.play", {
       root_id: selectedRoot,
       entry_id: item.id,
@@ -971,6 +1062,8 @@ export function startClient(env) {
           artwork_id: p.artwork_id ?? state.artwork_id,
           selected_live: p.live ?? state.selected_live,
           selected_station: p.station ?? state.selected_station,
+          audio_tracks: p.audio_tracks ?? state.audio_tracks,
+          audio_track: p.audio_track ?? state.audio_track,
         });
         renderDevices();
         renderPlayback();
@@ -1041,6 +1134,19 @@ export function startClient(env) {
         connected = false;
         torrents.connection(false);
         pending.clear();
+        clearTimeout(skipTimer);
+        skipTarget = seekPreview = null;
+        Object.assign(state, {
+          playback_state: "STOPPED",
+          has_session: false,
+          position: 0,
+          duration: 0,
+          active_device_id: "",
+          active_media_name: "",
+          active_live: false,
+          active_station: "",
+          stream_title: "",
+        });
         connection("Server stopped", "error");
         renderPending();
         break;
@@ -1098,6 +1204,7 @@ export function startClient(env) {
         return;
       }
       transcodeAvailable = !!bootstrap.features?.transcode;
+      showDiscoveryNotice(bootstrap);
       torrents.configure(
         bootstrap.features,
         bootstrap.torrent,
@@ -1208,6 +1315,21 @@ export function startClient(env) {
   }
   function renderLibrary() {
     library.replaceChildren();
+    if (libraryLoading || libraryRetry) {
+      renderAddVisible(0);
+      const status = document.createElement("li");
+      status.className = "empty-state";
+      if (libraryLoading) {
+        status.className += " loading-state";
+        status.textContent = "Loading folder…";
+      } else {
+        const message = document.createElement("p");
+        message.textContent = "Could not load this folder.";
+        status.append(message, button("Retry", libraryRetry));
+      }
+      library.append(status);
+      return;
+    }
     const entries = filteredEntries();
     renderAddVisible(playableEntries(entries).length);
     if (!entries.length) {
@@ -1326,21 +1448,21 @@ export function startClient(env) {
     library.append(nav);
   }
   async function browse(parentID = "", cursor = "", append = false) {
+    const request = ++libraryRequest;
     const query = new URLSearchParams({ root_id: selectedRoot, limit: "200" });
     if (parentID) query.set("parent_id", parentID);
     if (cursor) query.set("cursor", cursor);
     if (!append) {
-      library.replaceChildren();
-      const loading = document.createElement("li");
-      loading.className = "empty-state loading-state";
-      loading.textContent = "Loading folder…";
-      library.append(loading);
+      libraryLoading = true;
+      libraryRetry = null;
+      renderLibrary();
     }
     try {
       const response = await fetch(`/api/library?${query}`, {
           headers: { Accept: "application/json" },
         }),
         data = await response.json();
+      if (request !== libraryRequest) return;
       if (!response.ok) throw new Error(data.error || "Browse failed");
       libraryEntries = (
         append
@@ -1349,11 +1471,15 @@ export function startClient(env) {
       ).sort(byName);
       libraryParent = parentID;
       libraryCursor = data.cursor || "";
+      libraryLoading = false;
       renderBreadcrumbs();
       renderLibrary();
     } catch (error) {
+      if (request !== libraryRequest) return;
       showToast(error.message, "error");
-      if (append) renderLibrary();
+      libraryLoading = false;
+      if (!append) libraryRetry = () => browse(parentID);
+      renderLibrary();
     }
   }
   function sendPolicy(changed = "") {
@@ -1392,6 +1518,7 @@ export function startClient(env) {
     assetsHash = bootstrap.assets_hash || "";
     instanceID = bootstrap.instance_id || "";
     transcodeAvailable = !!bootstrap.features?.transcode;
+    showDiscoveryNotice(bootstrap);
     torrents.configure(
       bootstrap.features,
       bootstrap.torrent,
@@ -1460,7 +1587,30 @@ export function startClient(env) {
       renderDevices();
       deviceTrigger.focus();
     }
+    const tag = String(event.target?.tagName || "").toUpperCase(),
+      typing =
+        ["INPUT", "SELECT", "TEXTAREA"].includes(tag) ||
+        !!event.target?.isContentEditable;
+    if (
+      typing ||
+      deviceMenuOpen ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      !["ArrowLeft", "ArrowRight"].includes(event.key) ||
+      !canSeek()
+    )
+      return;
+    event.preventDefault?.();
+    skip(event.key === "ArrowLeft" ? -skipBackSeconds : skipForwardSeconds);
   });
+  byID("skip-back").addEventListener("click", () => skip(-skipBackSeconds));
+  byID("skip-forward").addEventListener("click", () =>
+    skip(skipForwardSeconds),
+  );
+  byID("audio-track").addEventListener("change", (event) =>
+    send("library.select_audio", { track: Number(event.target.value) || 0 }),
+  );
   for (const node of document.querySelectorAll("[data-command]"))
     node.addEventListener("click", () => send(node.dataset.command));
   byID("seek").addEventListener("input", (event) => {
