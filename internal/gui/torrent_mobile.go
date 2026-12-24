@@ -9,20 +9,13 @@ import (
 
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/dialog"
-	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/storage"
-	"github.com/alexballas/refyne/v2/theme"
-	"github.com/alexballas/refyne/v2/widget"
 
 	"go2tv.app/go2tv/v2/internal/mediasource"
 	"go2tv.app/go2tv/v2/utils"
 )
 
 func torrentCacheDir() (string, error) { return mobileCacheDir() }
-
-func newTorrentButton(s *FyneScreen) *widget.Button {
-	return widget.NewButtonWithIcon(lang.L("Torrent…"), theme.DownloadIcon(), func() { showTorrentDialog(s) })
-}
 
 func showTorrentDocument(s *FyneScreen, reader io.ReadCloser) {
 	showTorrentInputDialog(s, reader)
@@ -68,7 +61,7 @@ func torrentMediaSelected(s *FyneScreen) bool {
 }
 
 func mobileTorrentSubtitleSource(s *FyneScreen) mediasource.Source {
-	if s.mediafile == nil || s.subsfile != nil ||
+	if s.mediafile == nil || s.subsfile != nil || !mobileAutomaticSubtitles(s) ||
 		(s.ExternalMediaURL != nil && s.ExternalMediaURL.Checked) {
 		return nil
 	}
@@ -80,7 +73,7 @@ func registerMobileTorrentSubtitles(s *FyneScreen, host string, offset int, tran
 	if s.mediafile != nil {
 		path = s.mediafile.Path()
 	}
-	automatic := s.subsfile == nil &&
+	automatic := mobileAutomaticSubtitles(s) && s.subsfile == nil &&
 		(s.ExternalMediaURL == nil || !s.ExternalMediaURL.Checked) && !(transcode && s.castBurnSubtitles)
 	return registerTorrentSubtitles(s.httpserver, host, path, automatic, offset, transcode)
 }

@@ -35,6 +35,11 @@ func (p *FyneScreen) notifyMPRISSeek(int) {}
 
 // FyneScreen .
 type FyneScreen struct {
+	workers                backgroundWork
+	shutdownOnce           sync.Once
+	shutdownDone           chan struct{}
+	shutdownWaitOnce       sync.Once
+	shutdownWaitCh         chan struct{}
 	radioSong              radioSongState
 	radio                  *radioView
 	radioArtworkCache      *radioArtworkCache
@@ -56,6 +61,7 @@ type FyneScreen struct {
 	playbackStarting       bool
 	playbackStartCtx       context.Context
 	playbackStartCancel    context.CancelFunc
+	playbackStartDone      func()
 	Stop                   *widget.Button
 	MuteUnmute             *widget.Button
 	CheckVersion           *widget.Button
@@ -103,19 +109,18 @@ type FyneScreen struct {
 	Transcode              bool
 	Medialoop              bool
 	sliderActive           bool
+	audio                  audioTrackState
+	audioPicker            audioPicker
+	tracks                 mobileTracks
+	skips                  skipState
 	dlnaSeekRestart        bool
 	castingMediaType       string // MIME type of currently casting media
 	resumeSession          resumePlaybackSession
 	hotkeysSuspendCount    int32
 	Crash                  *crashlog.Session
 	PendingCrashPath       string
-}
 
-type devType struct {
-	name        string
-	addr        string
-	deviceType  string
-	isAudioOnly bool
+	refreshDiscoverySetting func()
 }
 
 // Start .
@@ -129,6 +134,7 @@ func Start(ctx context.Context, s *FyneScreen) {
 	// Install the Android multicast hooks before the discovery goroutines run
 	// their immediate first scans.
 	prepareBackgroundSession(s)
+	applyRelaxedDiscoveryPref()
 	devices.StartDiscovery(ctx)
 
 	settingsContent, refreshMobileSettings := mobileSettingsWindow(s)
@@ -151,6 +157,9 @@ func Start(ctx context.Context, s *FyneScreen) {
 			fyne.Do(refreshMobileSettings)
 		})
 		app.Lifecycle().SetOnStopped(func() {
+			// Android also stops here when only the activity is destroyed
+			// (Back, "Don't keep activities"); the process, its background
+			// cast and this screen live on. Full teardown is for process exit.
 			go s.shutdownTorrents()
 			if s.Crash != nil {
 				_ = s.Crash.CloseClean()
@@ -165,7 +174,7 @@ func Start(ctx context.Context, s *FyneScreen) {
 
 	go func() {
 		<-ctx.Done()
-		s.shutdownTorrents()
+		<-s.shutdownWait()
 		if s.Crash != nil {
 			_ = s.Crash.CloseClean()
 		}
@@ -176,6 +185,7 @@ func Start(ctx context.Context, s *FyneScreen) {
 	showPendingCrashPopup(s)
 
 	w.ShowAndRun()
+	<-s.shutdownWait()
 }
 
 // EmitMsg Method to implement the screen interface
@@ -196,13 +206,6 @@ func (p *FyneScreen) EmitMsg(a string) {
 	default:
 		dialog.ShowInformation("?", "Unknown callback value", p.Current)
 	}
-}
-
-// SetMediaType Method to implement the screen interface
-func (p *FyneScreen) SetMediaType(mediaType string) {
-	p.mu.Lock()
-	p.castingMediaType = mediaType
-	p.mu.Unlock()
 }
 
 // Fini Method to implement the screen interface.
@@ -239,7 +242,10 @@ func (p *FyneScreen) updateScreenState(a string) {
 		if p.SlideBar != nil {
 			p.SlideBar.Enable()
 		}
+		p.clearHiddenDeviceSelection()
 		p.refreshPlaybackStatus()
+		p.refreshAudioPicker()
+		p.tracks.refresh(p)
 	})
 }
 
@@ -249,34 +255,10 @@ func (p *FyneScreen) setActiveDevice(device devType) {
 	p.mu.Unlock()
 }
 
-func (p *FyneScreen) clearActiveDevice() {
-	p.setActiveDevice(devType{})
-}
-
 func (p *FyneScreen) getActiveDevice() devType {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.activeDevice
-}
-
-// getScreenState returns the current screen state
-func (p *FyneScreen) getScreenState() string {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.State
-}
-
-func (p *FyneScreen) nextChromecastActionID() uint64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.chromecastActionID++
-	return p.chromecastActionID
-}
-
-func (p *FyneScreen) isChromecastActionCurrent(actionID uint64) bool {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.chromecastActionID == actionID
 }
 
 func setPlayPauseView(s string, screen *FyneScreen) {
@@ -314,6 +296,8 @@ func refreshPlaybackControls(s string, screen *FyneScreen) {
 		}
 		screen.PlayPause.Refresh()
 		screen.refreshPlaybackStatus()
+		screen.refreshAudioPicker()
+		screen.tracks.refresh(screen)
 	})
 }
 

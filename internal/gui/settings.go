@@ -147,6 +147,8 @@ func settingsWindow(s *FyneScreen) fyne.CanvasObject {
 		s.ffmpegPath, _ = utils.ResolveFFmpegPath("")
 		s.markFFmpegPathChanged()
 		s.updateChromecastSubtitleAvailability(s.ffmpegStatus())
+		// Drop tracks found with the previous binary and re-probe.
+		s.refreshAudioPicker()
 	})
 
 	ffmpegFolderSelect := widget.NewButtonWithIcon("", theme.FolderOpenIcon(), func() {
@@ -164,7 +166,7 @@ func settingsWindow(s *FyneScreen) fyne.CanvasObject {
 				return
 			}
 
-			p := filepath.ToSlash(lu.Path())
+			p := filepath.ToSlash(storage.LocalPath(lu))
 			ffmpegTextEntry.SetText(p)
 		}, w)
 
@@ -204,6 +206,8 @@ func settingsWindow(s *FyneScreen) fyne.CanvasObject {
 		fyne.CurrentApp().Preferences().SetString("ffmpeg", update)
 		s.markFFmpegPathChanged()
 		s.updateChromecastSubtitleAvailability(s.ffmpegStatus())
+		// Drop tracks found with the previous binary and re-probe.
+		s.refreshAudioPicker()
 	}
 
 	debugExport := widget.NewButton(lang.L("Export Diagnostics"), func() {
@@ -357,8 +361,12 @@ func settingsWindow(s *FyneScreen) fyne.CanvasObject {
 		newSettingsField(lang.L("RTMP Stream Key"), rtmpKeyContainer),
 	)
 
+	relaxedDiscovery, refreshRelaxedDiscovery := newRelaxedDiscoverySetting(s)
+	s.refreshDiscoverySetting = refreshRelaxedDiscovery
+
 	advancedSettings := container.NewVBox(
 		newSettingsField("ffmpeg "+lang.L("Path"), ffmpegPathControls),
+		relaxedDiscovery,
 		newSettingsField(lang.L("Diagnostics"), container.NewHBox(debugExport)),
 	)
 

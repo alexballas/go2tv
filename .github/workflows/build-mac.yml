@@ -16,6 +16,17 @@ jobs:
     - uses: actions/setup-go@v6
       with:
         go-version-file: go.mod
+        # setup-go's key is shared with build-mac-intel (amd64 objects); keep
+        # our own for arm64.
+        cache: false
+
+    - uses: actions/cache@v6
+      with:
+        path: |
+          ~/Library/Caches/go-build
+          ~/go/pkg/mod
+        key: go-mac-arm64-${{ hashFiles('go.mod', 'go.sum') }}
+        restore-keys: go-mac-arm64-
 
     - name: Install refyne
       run: go install github.com/alexballas/refyne/v2/cmd/fyne@latest

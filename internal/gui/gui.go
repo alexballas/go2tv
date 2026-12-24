@@ -66,6 +66,9 @@ func (p *FyneScreen) refreshMPRISProgress() {
 
 // FyneScreen .
 type FyneScreen struct {
+	// refreshDiscoverySetting updates the hint as discovery results change.
+	refreshDiscoverySetting  func()
+	workers                  backgroundWork
 	radioSong                radioSongState
 	radio                    *radioView
 	radioArtworkCache        *radioArtworkCache
@@ -163,6 +166,9 @@ type FyneScreen struct {
 	ffmpegCheckDirty         bool
 	Medialoop                bool
 	sliderActive             bool
+	audio                    audioTrackState
+	audioPicker              audioPicker
+	skips                    skipState
 	dlnaSeekRestart          bool
 	imageAutoSkipTimeout     int
 	Transcode                bool
@@ -222,6 +228,7 @@ type FyneScreen struct {
 	imageAutoSkipMediaPath   string
 	imageAutoSkipCancel      context.CancelFunc
 	rtmpMu                   sync.Mutex
+	rtmpStopDone             <-chan struct{}
 	resumeSession            resumePlaybackSession
 	Crash                    *crashlog.Session
 	PendingCrashPath         string
@@ -232,6 +239,8 @@ type FyneScreen struct {
 	remoteDialog             dialog.Dialog
 	shutdownOnce             sync.Once
 	shutdownDone             chan struct{}
+	shutdownWaitOnce         sync.Once
+	shutdownWaitCh           chan struct{}
 }
 
 type droppedMediaMode uint8
@@ -240,13 +249,6 @@ const (
 	droppedMediaModeReplace droppedMediaMode = iota
 	droppedMediaModeAppend
 )
-
-type devType struct {
-	name        string
-	addr        string
-	deviceType  string
-	isAudioOnly bool
-}
 
 func (s *FyneScreen) updateFFmpegDependentCheckTooltips() {
 	if s == nil {
@@ -337,6 +339,9 @@ func Start(ctx context.Context, s *FyneScreen) {
 	w.SetOnDropped(onDropFiles(s))
 
 	mainContent := container.NewScroll(container.NewPadded(mainWindow(s)))
+	// Before Settings is built, so the relaxed-discovery checkbox shows the
+	// session's real mode.
+	applyRelaxedDiscoveryPref()
 	settingsContent := container.NewScroll(container.NewPadded(settingsWindow(s)))
 	tabs := container.NewAppTabs(
 		container.NewTabItem("Go2TV", mainContent),
@@ -346,6 +351,9 @@ func Start(ctx context.Context, s *FyneScreen) {
 
 	s.Hotkeys = true
 	tabs.OnSelected = func(t *container.TabItem) {
+		if t.Text == lang.L("Settings") && s.refreshDiscoverySetting != nil {
+			s.refreshDiscoverySetting()
+		}
 		if t.Text == "Go2TV" {
 			if s.renderGate.remoteLeaseHeld() {
 				// Remote session owns the renderer; availability is recomputed
@@ -439,7 +447,7 @@ func Start(ctx context.Context, s *FyneScreen) {
 
 	go func() {
 		<-ctx.Done()
-		<-s.beginGUIShutdown()
+		<-s.shutdownWait()
 		if s.Crash != nil {
 			_ = s.Crash.CloseClean()
 		}
@@ -450,7 +458,7 @@ func Start(ctx context.Context, s *FyneScreen) {
 	// immediately; the window closes once the managed child is reaped and
 	// RTMP/screencast teardown finished.
 	w.SetCloseIntercept(func() {
-		done := s.beginGUIShutdown()
+		done := s.shutdownWait()
 		go func() {
 			<-done
 			fyne.Do(func() {
@@ -464,6 +472,13 @@ func Start(ctx context.Context, s *FyneScreen) {
 	showPendingCrashPopup(s)
 
 	w.ShowAndRun()
+	<-s.shutdownWait()
+}
+
+func (s *FyneScreen) currentHTTPServer() *httphandlers.HTTPserver {
+	s.dlnaQueueMu.Lock()
+	defer s.dlnaQueueMu.Unlock()
+	return s.httpserver
 }
 
 // EmitMsg Method to implement the screen interface
@@ -482,13 +497,6 @@ func (p *FyneScreen) EmitMsg(a string) {
 			dialog.ShowInformation("?", "Unknown callback value", p.Current)
 		}
 	})
-}
-
-// SetMediaType Method to implement the screen interface
-func (p *FyneScreen) SetMediaType(mediaType string) {
-	p.mu.Lock()
-	p.castingMediaType = mediaType
-	p.mu.Unlock()
 }
 
 // Fini Method to implement the screen interface.
@@ -772,7 +780,9 @@ func (p *FyneScreen) updateScreenState(a string) {
 		if p.DeviceList != nil {
 			p.DeviceList.Refresh()
 		}
+		p.refreshAudioPicker()
 		p.updateActiveDeviceView()
+		p.clearHiddenDeviceSelection()
 		p.refreshPlaybackReadiness()
 		p.refreshQueueStateUI()
 	})
@@ -792,10 +802,6 @@ func (p *FyneScreen) setActiveDevice(device devType) {
 		}
 		p.updateActiveDeviceView()
 	})
-}
-
-func (p *FyneScreen) clearActiveDevice() {
-	p.setActiveDevice(devType{})
 }
 
 // Playback identity survives playlist edits and changes only with the session.
@@ -859,26 +865,6 @@ func (p *FyneScreen) updateActiveDeviceView() {
 	} else {
 		p.ActiveDeviceCard.Hide()
 	}
-}
-
-// getScreenState returns the current screen state
-func (p *FyneScreen) getScreenState() string {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.State
-}
-
-func (p *FyneScreen) nextChromecastActionID() uint64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.chromecastActionID++
-	return p.chromecastActionID
-}
-
-func (p *FyneScreen) isChromecastActionCurrent(actionID uint64) bool {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.chromecastActionID == actionID
 }
 
 func chromecastDeviceHost(device devType) string {
@@ -1015,14 +1001,6 @@ func configuredFFmpegPath(pref string) string {
 
 	path, _ := utils.ResolveFFmpegPath("")
 	return path
-}
-
-func crashPath(crash *crashlog.Session) string {
-	if crash == nil {
-		return ""
-	}
-
-	return crash.PreviousCrashPath()
 }
 
 func onDropFiles(screen *FyneScreen) func(p fyne.Position, u []fyne.URI) {

@@ -121,6 +121,7 @@ function fixture() {
     "queue",
     "toast",
     "pending",
+    "relaxed-discovery",
     "playback-state",
     "now-playing-title",
     "time",
@@ -196,8 +197,13 @@ function fixture() {
     "radio-list",
     "radio-status",
     "radio-live-dot",
+    "skip-back",
+    "skip-forward",
+    "audio-selection",
+    "audio-track",
   ])
     ids[id] = new Node();
+  ids["audio-track"].tag = "select";
   ids["radio-country"].tag = "select";
   ids.roots.tag = "select";
   ids["torrent-files"].tag = "select";
@@ -361,6 +367,35 @@ test("disables transcoding when FFmpeg is unavailable", async () => {
   assert.equal(ids["burn-subtitles"].title, "FFmpeg unavailable");
 });
 
+test("shows the discovery notice from startup state only", async () => {
+  for (const [managed, relaxed, want] of [
+    [false, false, ""],
+    [false, true, "Relaxed DLNA discovery is on (set at startup)."],
+    [true, false, "Discovery policy is set in the desktop app."],
+  ]) {
+    const { ids, env } = fixture(),
+      bootstrapFetch = env.fetch;
+    env.fetch = async (url) => {
+      const response = await bootstrapFetch(url),
+        body = await response.json();
+      return url === "/api/bootstrap"
+        ? {
+            ok: true,
+            json: async () => ({
+              ...body,
+              managed_by_gui: managed,
+              features: { ...body.features, relaxed_discovery: relaxed },
+            }),
+          }
+        : response;
+    };
+    startClient(env);
+    await settle();
+    assert.equal(ids["relaxed-discovery"].hidden, want === "");
+    if (want) assert.equal(ids["relaxed-discovery"].textContent, want);
+  }
+});
+
 test("renders safe labels and sends playlist/play payloads", async () => {
   const { ids, document, env } = fixture();
   startClient(env);
@@ -439,6 +474,16 @@ test("renders safe labels and sends playlist/play payloads", async () => {
     root_id: "root-1",
     entry_id: "media-1",
     expected_revision: 4,
+  });
+  ws.message({
+    protocol_version: 1,
+    type: "state.selection",
+    payload: {
+      revision: 5,
+      media: true,
+      media_name: "<movie>.mp4",
+      media_type: "video",
+    },
   });
   assert.equal(ids.library.children[0].dataset.selected, "true");
   assert.equal(ids.library.children[0].ariaCurrent, "true");
@@ -581,8 +626,25 @@ test("reconnects after a server restart when assets are unchanged", async () => 
   await settle();
   const ws = FakeSocket.instances[0];
   ws.emit("open");
+  ws.message({
+    protocol_version: 1,
+    type: "state.snapshot",
+    payload: {
+      playback_state: "PLAYING",
+      has_session: true,
+      position: 25,
+      active_live: true,
+      stream_title: "Live song",
+    },
+  });
+  assert.equal(ids["playback-state"].textContent, "Playing");
+  assert.equal(ids["live-timeline"].dataset.active, "true");
+  assert.equal(ids["stream-title"].hidden, false);
   ws.message({ protocol_version: 1, type: "server.shutdown", payload: {} });
   assert.equal(ids.status.textContent, "Server stopped");
+  assert.equal(ids["playback-state"].textContent, "Stopped");
+  assert.equal(ids["live-timeline"].dataset.active, "false");
+  assert.equal(ids["stream-title"].hidden, true);
   ws.close();
   assert.equal(ids.status.textContent, "Server stopped");
   timers.at(-1)();
@@ -870,6 +932,16 @@ test("shows selected names and silently retries revision conflicts", async () =>
   await settle();
   const ws = FakeSocket.instances[0];
   ids.library.children[0].children[1].children[0].emit("click");
+  ws.message({
+    protocol_version: 1,
+    type: "state.selection",
+    payload: {
+      revision: 4,
+      media: true,
+      media_name: "<movie>.mp4",
+      media_type: "video",
+    },
+  });
   assert.equal(ids["media-selected"].textContent, "<movie>.mp4");
   ws.message({
     protocol_version: 1,
@@ -1582,6 +1654,45 @@ test("bulk add badge caps its display at 999+", async () => {
   ids["add-visible"].emit("click");
   assert.equal(ws.sent[0].payload.entry_ids.length, 1000);
   assert.equal(ws.sent[0].payload.entry_ids[0], "id-0");
+});
+
+test("a failed folder load can be retried without reloading the page", async () => {
+  const { ids, env } = fixture();
+  const fetch = env.fetch;
+  let fail = true;
+  env.fetch = async (url) => {
+    if (fail && url.startsWith("/api/library")) throw new Error("offline");
+    return fetch(url);
+  };
+  startClient(env);
+  await settle();
+  const [message, retry] = ids.library.children[0].children;
+  assert.equal(message.textContent, "Could not load this folder.");
+  assert.equal(retry.textContent, "Retry");
+  assert.equal(ids["add-visible"].disabled, true);
+
+  fail = false;
+  retry.emit("click");
+  await settle();
+  assert.equal(ids["add-visible"].disabled, false);
+  assert.equal(ids.library.children[0].className, "library-row");
+});
+
+test("a rejected library play leaves the selection and player unchanged", async () => {
+  const { ids, env } = fixture();
+  startClient(env);
+  await settle();
+  const ws = FakeSocket.instances[0];
+  ids.library.children[0].children[1].children[0].emit("click");
+  ws.message({
+    protocol_version: 1,
+    type: "error",
+    id: ws.sent.at(-1).id,
+    payload: { code: "invalid", message: "media file is empty" },
+  });
+  assert.equal(ids.toast.children.at(-1).textContent, "media file is empty");
+  assert.equal(ids["media-selected"].textContent, "No media");
+  assert.equal(ids["play-toggle"].disabled, true);
 });
 
 test("folder navigation exposes current location and one-level up", async () => {
@@ -2358,4 +2469,146 @@ test("radio directory failures explain the problem and retry", async () => {
   await settle();
   assert.equal(calls.length, 2);
   assert.equal(ids["radio-list"].children.length, 2);
+});
+
+function playingClient(position = 100, duration = 1000) {
+  const fixtureState = fixture();
+  const client = startClient(fixtureState.env);
+  return settle().then(() => {
+    FakeSocket.instances[0].emit("open");
+    client.handle({
+      protocol_version: 1,
+      type: "state.playback",
+      payload: {
+        revision: 4,
+        state: "PLAYING",
+        position,
+        duration,
+        has_session: true,
+      },
+    });
+    return { ...fixtureState, client, ws: FakeSocket.instances[0] };
+  });
+}
+
+test("skip buttons accumulate rapid presses into one seek", async () => {
+  const { ids, ws, timers } = await playingClient();
+  assert.equal(ids["skip-forward"].disabled, false);
+  const sent = ws.sent.length;
+  ids["skip-forward"].emit("click");
+  ids["skip-forward"].emit("click");
+  ids["skip-back"].emit("click");
+  assert.equal(ids.time.textContent, "2:30 / 16:40");
+  assert.equal(ws.sent.length, sent, "seek waits for presses to settle");
+  for (const run of timers.splice(0)) run();
+  const seeks = ws.sent.slice(sent).filter((m) => m.type === "player.seek");
+  assert.deepEqual(
+    seeks.map((m) => m.payload.seconds),
+    [150],
+  );
+});
+
+test("skips clamp to the media and follow arrow keys outside inputs", async () => {
+  const { ids, ws, timers, document } = await playingClient(985, 1000);
+  ids["skip-forward"].emit("click");
+  for (const run of timers.splice(0)) run();
+  assert.equal(ws.sent.at(-1).payload.seconds, 999);
+
+  const sent = ws.sent.length;
+  document.emit("keydown", { key: "ArrowLeft", target: { tagName: "INPUT" } });
+  for (const run of timers.splice(0)) run();
+  assert.equal(ws.sent.length, sent, "typing keeps arrow keys");
+
+  ws.message({
+    protocol_version: 1,
+    type: "ack",
+    id: ws.sent.at(-1).id,
+    payload: { revision: 6 },
+  });
+  let prevented = false;
+  document.emit("keydown", {
+    key: "ArrowLeft",
+    target: { tagName: "BODY" },
+    preventDefault: () => (prevented = true),
+  });
+  for (const run of timers.splice(0)) run();
+  assert.equal(prevented, true);
+  assert.equal(ws.sent.at(-1).type, "player.seek");
+  assert.equal(ws.sent.at(-1).payload.seconds, 975);
+});
+
+test("skip controls stay disabled without a seekable session", async () => {
+  const { ids, client } = await playingClient();
+  client.handle({
+    protocol_version: 1,
+    type: "state.playback",
+    payload: { revision: 5, state: "STOPPED", has_session: false },
+  });
+  assert.equal(ids["skip-back"].disabled, true);
+  assert.equal(ids["skip-forward"].disabled, true);
+});
+
+test("audio track picker lists tracks and locks during playback", async () => {
+  const { ids, ws, client } = await playingClient();
+  const selection = (payload) =>
+    client.handle({
+      protocol_version: 1,
+      type: "state.selection",
+      payload: {
+        revision: 7,
+        media: true,
+        media_name: "movie.mkv",
+        ...payload,
+      },
+    });
+  selection({ audio_tracks: [{ number: 1, label: "English · AAC Stereo" }] });
+  assert.equal(
+    ids["audio-selection"].hidden,
+    true,
+    "one track offers no choice",
+  );
+
+  selection({
+    audio_tracks: [
+      { number: 1, label: "Japanese · AC3 5.1", default: true },
+      { number: 2, label: "English · AAC Stereo" },
+    ],
+    audio_track: 0,
+  });
+  assert.equal(ids["audio-selection"].hidden, false);
+  assert.deepEqual(
+    ids["audio-track"].children.map((o) => o.textContent),
+    ["Japanese · AC3 5.1 (default)", "English · AAC Stereo"],
+  );
+  assert.equal(ids["audio-track"].value, "1");
+  assert.equal(ids["selection-status"].open, true);
+
+  ids["audio-track"].value = "2";
+  ids["audio-track"].emit("change");
+  assert.equal(ws.sent.at(-1).type, "library.select_audio");
+  assert.equal(ws.sent.at(-1).payload.track, 2);
+
+  client.handle({
+    protocol_version: 1,
+    type: "state.snapshot",
+    payload: {
+      revision: 8,
+      selected_media: true,
+      selected_media_name: "movie.mkv",
+      active_media_name: "movie.mkv",
+      has_session: true,
+      playback_state: "PLAYING",
+      audio_tracks: [
+        { number: 1, label: "Japanese · AC3 5.1", default: true },
+        { number: 2, label: "English · AAC Stereo" },
+      ],
+      audio_track: 2,
+    },
+  });
+  assert.equal(ids["audio-track"].value, "2");
+  assert.equal(
+    ids["audio-track"].disabled,
+    true,
+    "choice applies before casting",
+  );
 });

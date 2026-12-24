@@ -32,6 +32,8 @@ const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inl
 
 const maxArtworkRefs = controller.MaxQueueItems + 1
 
+var errEmptyMedia = errors.New("media file is empty")
+
 type Handler struct {
 	cfg          Config
 	hub          *hub
@@ -156,7 +158,7 @@ func (h *Handler) bootstrap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	roots := h.cfg.Library.Roots()
-	result := bootstrapDTO{ServerVersion: h.cfg.Version, ProtocolVersion: ProtocolVersion, AssetsHash: assetsHash, InstanceID: h.instanceID, ManagedByGUI: h.cfg.ManagedByGUI, Snapshot: safeSnapshot(snapshot), Limits: map[string]int{"ws_message_bytes": maxMessageBytes, "ws_clients": maxClients, "ws_clients_per_ip": maxClientsPerIP, "queue_items": controller.MaxQueueItems, "library_page": library.MaxLimit, "torrent_bytes": maxTorrentBytes}, Features: map[string]bool{"websocket": true, "artwork": true, "transcode": h.cfg.TranscodeAvailable, "gapless": true, "torrent": true, "radio": true}, Torrent: h.torrentSnapshot(), Radio: h.radio.library()}
+	result := bootstrapDTO{ServerVersion: h.cfg.Version, ProtocolVersion: ProtocolVersion, AssetsHash: assetsHash, InstanceID: h.instanceID, ManagedByGUI: h.cfg.ManagedByGUI, Snapshot: safeSnapshot(snapshot), Limits: map[string]int{"ws_message_bytes": maxMessageBytes, "ws_clients": maxClients, "ws_clients_per_ip": maxClientsPerIP, "queue_items": controller.MaxQueueItems, "library_page": library.MaxLimit, "torrent_bytes": maxTorrentBytes}, Features: map[string]bool{"websocket": true, "artwork": true, "transcode": h.cfg.TranscodeAvailable, "gapless": true, "torrent": true, "radio": true, "relaxed_discovery": h.cfg.RelaxedDiscovery}, Torrent: h.torrentSnapshot(), Radio: h.radio.library()}
 	for _, root := range roots {
 		result.Roots = append(result.Roots, rootDTO{ID: root.ID, Name: root.Name})
 	}
@@ -325,6 +327,10 @@ func (h *Handler) loadArtwork(ctx context.Context, id string) ([]byte, error) {
 
 func safeSnapshot(s controller.Snapshot) snapshotDTO {
 	result := snapshotDTO{Revision: s.Revision, SelectedDeviceID: s.SelectedDeviceID, ActiveDeviceID: s.ActiveDeviceID, SelectedMedia: s.SelectedMedia != "", SelectedMediaName: s.SelectedMedia, ActiveMediaName: s.ActiveMediaName, SelectedSubtitle: s.SelectedSubtitle != "", SelectedSubtitleName: s.SelectedSubtitle, Transcode: s.Transcode, HasSession: s.HasSession, PlaybackState: s.PlaybackState, Position: s.Position, Duration: s.Duration, Volume: s.Volume, Muted: s.Muted, MediaType: string(s.MediaType), ArtworkID: s.ArtworkID, Policy: s.Policy, SelectedLive: s.SelectedLive, ActiveLive: s.ActiveLive, StreamTitle: s.StreamTitle}
+	result.AudioTracks, result.AudioTrack = make([]audioTrackDTO, 0, len(s.AudioTracks)), s.SelectedAudioTrack
+	for _, track := range s.AudioTracks {
+		result.AudioTracks = append(result.AudioTracks, audioTrackDTO{Number: track.Number, Label: track.Label, Default: track.Default})
+	}
 	if s.SelectedMediaID.RootID == radioRootID {
 		result.SelectedStation = s.SelectedMediaID.ID
 	}
@@ -435,7 +441,7 @@ func (h *Handler) queueAddMany(ctx context.Context, message envelope) (controlle
 	refs := make([]controller.MediaRef, 0, len(p.EntryIDs))
 	failed := 0
 	for _, entryID := range p.EntryIDs {
-		ref, err := h.queuedMediaRef(p.RootID, entryID)
+		ref, err := h.mediaRef(p.RootID, entryID)
 		if err != nil || ref.Kind == mediamodel.MediaKindUnknown {
 			// Entries listed by the client can vanish or change before the
 			// bulk add arrives; skip them instead of failing the batch.
@@ -455,11 +461,6 @@ func (h *Handler) queueAddMany(ctx context.Context, message envelope) (controlle
 }
 
 func (h *Handler) executeCommand(ctx context.Context, message envelope) controller.Result {
-	var common struct {
-		ExpectedRevision *uint64 `json:"expected_revision"`
-	}
-	if len(message.Payload) > 0 && readStrict(message.Payload, &common) != nil { /* command-specific decoder follows */
-	}
 	switch message.Type {
 	case "devices.refresh":
 		var p struct {
@@ -488,9 +489,9 @@ func (h *Handler) executeCommand(ctx context.Context, message envelope) controll
 			return invalid(message.ID)
 		}
 		if message.Type == "library.play" || message.Type == "library.select_media" {
-			ref, err := h.mediaRef(ctx, p.RootID, p.EntryID)
+			ref, err := h.mediaRef(p.RootID, p.EntryID)
 			if err != nil {
-				return invalid(message.ID)
+				return mediaRefError(message.ID, err)
 			}
 			if message.Type == "library.play" {
 				return h.cfg.Controller.QueueAndPlay(ctx, expectedMutation(message.ID, p.ExpectedRevision), ref)
@@ -502,6 +503,15 @@ func (h *Handler) executeCommand(ctx context.Context, message envelope) controll
 			return invalid(message.ID)
 		}
 		return h.cfg.Controller.SelectSubtitle(ctx, expectedMutation(message.ID, p.ExpectedRevision), ref)
+	case "library.select_audio":
+		var p struct {
+			Track            *int    `json:"track"`
+			ExpectedRevision *uint64 `json:"expected_revision"`
+		}
+		if readStrict(message.Payload, &p) != nil || p.Track == nil {
+			return invalid(message.ID)
+		}
+		return h.cfg.Controller.SelectAudioTrack(ctx, expectedMutation(message.ID, p.ExpectedRevision), *p.Track)
 	case "library.clear_subtitle":
 		var p struct {
 			ExpectedRevision *uint64 `json:"expected_revision"`
@@ -519,9 +529,9 @@ func (h *Handler) executeCommand(ctx context.Context, message envelope) controll
 		if readStrict(message.Payload, &p) != nil {
 			return invalid(message.ID)
 		}
-		ref, err := h.mediaRef(ctx, p.RootID, p.EntryID)
+		ref, err := h.mediaRef(p.RootID, p.EntryID)
 		if err != nil {
-			return invalid(message.ID)
+			return mediaRefError(message.ID, err)
 		}
 		return h.cfg.Controller.AddQueueItem(ctx, controller.QueueAddRequest{Mutation: expectedMutation(message.ID, p.ExpectedRevision), Media: ref}).Result
 	case "queue.select":
@@ -644,7 +654,7 @@ func (h *Handler) executeCommand(ctx context.Context, message envelope) controll
 
 func knownAction(kind string) bool {
 	switch kind {
-	case "devices.refresh", "devices.select", "library.play", "library.select_media", "library.select_subtitle", "library.clear_subtitle",
+	case "devices.refresh", "devices.select", "library.play", "library.select_media", "library.select_subtitle", "library.clear_subtitle", "library.select_audio",
 		"torrent.select", "torrent.cancel", "radio.play", "radio.favorite",
 		"queue.add", "queue.add_many", "queue.select", "queue.remove", "queue.move", "queue.clear", "player.play", "player.resume",
 		"player.pause", "player.stop", "player.volume", "player.mute", "player.transcode", "playback.policy", "player.seek":
@@ -690,6 +700,8 @@ func (h *Handler) logAction(kind string, before, snapshot controller.Snapshot) {
 		message = "Subtitles selected: " + snapshot.SelectedSubtitle
 	case "library.clear_subtitle":
 		message = "Subtitles cleared"
+	case "library.select_audio":
+		message = "Audio track selected: " + audioTrackName(snapshot)
 	case "queue.add":
 		for _, item := range snapshot.Queue {
 			if !slices.ContainsFunc(before.Queue, func(previous controller.QueueItem) bool { return previous.ID == item.ID }) {
@@ -770,22 +782,24 @@ func invalid(id string) controller.Result {
 	return controller.Result{RequestID: id, Code: controller.CodeInvalid, Message: "invalid request"}
 }
 
-func (h *Handler) mediaRef(_ context.Context, rootID, entryID string) (controller.MediaRef, error) {
-	return h.buildMediaRef(rootID, entryID)
+func mediaRefError(id string, err error) controller.Result {
+	if errors.Is(err, errEmptyMedia) {
+		return controller.Result{RequestID: id, Code: controller.CodeInvalid, Message: errEmptyMedia.Error()}
+	}
+	return invalid(id)
 }
 
-func (h *Handler) queuedMediaRef(rootID, entryID string) (controller.MediaRef, error) {
-	return h.buildMediaRef(rootID, entryID)
-}
-
-func (h *Handler) buildMediaRef(rootID, entryID string) (controller.MediaRef, error) {
+func (h *Handler) mediaRef(rootID, entryID string) (controller.MediaRef, error) {
 	file, meta, err := h.cfg.Library.OpenMedia(rootID, entryID)
 	if err != nil {
 		return controller.MediaRef{}, err
 	}
+	defer file.Close()
+	if meta.Size == 0 {
+		return controller.MediaRef{}, errEmptyMedia
+	}
 	kind := mediamodel.KindForPath(meta.Name)
 	mediaType := detectMediaType(file)
-	_ = file.Close()
 	open := h.opener(rootID, entryID)
 	return controller.MediaRef{RootID: rootID, ID: entryID, AbsolutePath: meta.AbsolutePath(), Name: meta.Name, Kind: kind, MIMEType: mediaType, OpenDirect: open, OpenTranscode: open, LoadArtwork: h.mediaArtworkLoader(rootID, entryID, meta.Name, kind)}, nil
 }
@@ -950,4 +964,14 @@ func (h *Handler) rememberArtwork(id string, loader controller.ArtworkLoader) {
 		delete(h.artworkRefs, h.artworkOrder[0])
 		h.artworkOrder = h.artworkOrder[1:]
 	}
+}
+
+// audioTrackName names the chosen track for the action log.
+func audioTrackName(s controller.Snapshot) string {
+	for _, track := range s.AudioTracks {
+		if track.Number == s.SelectedAudioTrack || s.SelectedAudioTrack == 0 && track.Default {
+			return track.Label
+		}
+	}
+	return "Default"
 }

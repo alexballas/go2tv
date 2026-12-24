@@ -25,6 +25,13 @@ func escapeFFmpegPath(path string) string {
 	return path
 }
 
+// chromecastMinFragment (us): 8s validated on device; 4s still stalled.
+const chromecastMinFragment = "8000000"
+
+// chromecastFragInterleave: 8s fragments otherwise hold ~10MB video before
+// their audio (10M VBR); receiver then buffers whole file, plays at ~0.4x.
+var chromecastFragInterleave = []string{"-frag_interleave", "1"}
+
 // ServeChromecastTranscodedStream transcodes media to Chromecast-compatible format.
 // Output: fragmented MP4 with H.264 video and AAC audio for HTTP streaming.
 // The context is used to kill ffmpeg when the HTTP request is cancelled.
@@ -33,7 +40,7 @@ func escapeFFmpegPath(path string) string {
 //   - ctx: Context for cancellation (pass r.Context() from HTTP handler)
 //   - w: HTTP response writer to stream transcoded output
 //   - input: Media source - either string (filepath) or io.Reader
-//   - ff: Pointer to exec.Cmd for FFmpeg process management (cleanup)
+//   - ff: fresh exec.Cmd per call; receives the running FFmpeg command
 //   - opts: TranscodeOptions containing FFmpeg path, subtitles, seek position, and logger
 func ServeChromecastTranscodedStream(
 	ctx context.Context,
@@ -62,23 +69,22 @@ func ServeChromecastTranscodedStream(
 	}
 
 	var in string
+	// fileInput: bounded media FFmpeg reads faster than real time.
+	var fileInput bool
 	switch f := input.(type) {
 	case string:
 		in = mediasource.Input(f)
 		input = in
+		fileInput = true
 	case *os.File:
 		in = ffmpegInputForFile(opts.FFmpegPath, f)
+		// Seekable files still pipe on FFmpeg without the fd: protocol.
+		_, err := f.Seek(0, io.SeekCurrent)
+		fileInput = err == nil
 	case io.Reader:
 		in = "pipe:0"
 	default:
 		return ErrInvalidInput
-	}
-
-	if ff != nil && ff.Process != nil {
-		if isRawInput && ff.ProcessState == nil {
-			return ErrTranscodeBusy
-		}
-		_ = ff.Process.Kill()
 	}
 
 	// Build video filter chain.
@@ -101,7 +107,10 @@ func ServeChromecastTranscodedStream(
 	if isRawInput {
 		profile = videoEncoderProfileChromecastRaw
 	}
-	encoderPlan := selectTranscodeVideoEncoder(opts.FFmpegPath, profile)
+	encoderPlan, err := selectTranscodeVideoEncoder(opts.FFmpegPath, profile)
+	if err != nil {
+		return err
+	}
 	buildArgs := func(plan videoEncoderPlan, hw string) []string {
 		copyTS := (in != "pipe:0" && opts.SeekSeconds > 0) || burn.overlay != ""
 		var vf string
@@ -147,9 +156,10 @@ func ServeChromecastTranscodedStream(
 
 		args = append(args, "-i", in)
 		if burn.overlay != "" || burn.bitmap != nil {
-			args = append(args, burn.videoArgs(softwareTranscodeScaleFilter, plan.filterTail)...)
+			args = append(args, burn.videoArgs(softwareTranscodeScaleFilter, plan.filterTail, opts.AudioTrack)...)
 		} else {
 			args = append(args, "-vf", vf)
+			args = append(args, selectedStreamMaps(opts.AudioTrack)...)
 		}
 		args = append(args, plan.codecArgs...)
 
@@ -159,10 +169,21 @@ func ServeChromecastTranscodedStream(
 			// Screen capture stream contains video only.
 			args = append(args, "-an")
 		} else {
-			if opts.TorrentSource != nil {
-				// Flush playable fragments before the next keyframe, which may
+			switch {
+			case opts.TorrentSource != nil:
+				// Flush fragments without waiting for the next keyframe, which may
 				// otherwise require downloading the entire low-frame-rate file.
-				args = append(args, "-frag_duration", "1000000")
+				// Exactly 8s, not 1s: short fragments stall the receiver (below).
+				args = append(args, "-frag_duration", chromecastMinFragment, "-min_frag_duration", chromecastMinFragment)
+				args = append(args, chromecastFragInterleave...)
+			case fileInput && plan.codec != "libx264":
+				// Chromecast intermittently stalls for good at the first fragment
+				// boundary when it falls within ~5s of the start (1s GOP: stuck at
+				// 3.1s, any receiver). Keep 1s keyframes, cut fragments >= 8s.
+				// libx264 here keeps its long default GOP, which never stalled;
+				// a minimum would delay its first fragment to the second keyframe.
+				args = append(args, "-min_frag_duration", chromecastMinFragment)
+				args = append(args, chromecastFragInterleave...)
 			}
 			args = append(
 				args,
@@ -179,7 +200,7 @@ func ServeChromecastTranscodedStream(
 			"-f", "mp4",
 			"pipe:1",
 		)
-		return args
+		return append(args, burn.outputArgs()...)
 	}
 
 	if isRawInput && (opts.RawInput.Width == 0 || opts.RawInput.Height == 0) {
