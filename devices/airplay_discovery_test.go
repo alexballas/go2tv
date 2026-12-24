@@ -50,8 +50,8 @@ func withTXTField(base []string, key, value string) []string {
 func isolateAirPlayCache(t *testing.T) {
 	t.Helper()
 	apMu.Lock()
-	origDevices, origRound := airplayDevices, apRound
-	airplayDevices, apRound = make(map[string]airplayDevice), 0
+	origDevices := airplayDevices
+	airplayDevices = make(map[string]airplayDevice)
 	apMu.Unlock()
 	ownAddrsMu.Lock()
 	origIfaceAddrs := interfaceAddrs
@@ -62,7 +62,7 @@ func isolateAirPlayCache(t *testing.T) {
 	ownAddrsMu.Unlock()
 	t.Cleanup(func() {
 		apMu.Lock()
-		airplayDevices, apRound = origDevices, origRound
+		airplayDevices = origDevices
 		apMu.Unlock()
 		ownAddrsMu.Lock()
 		interfaceAddrs, ownAddrs = origIfaceAddrs, nil
@@ -71,7 +71,11 @@ func isolateAirPlayCache(t *testing.T) {
 }
 
 func announceAirPlay(label string, ip net.IP, port int, txt []string) {
-	upsertAirPlayFromMDNSEntry(&mdns.ServiceEntry{
+	announceAirPlayOn(1, label, ip, port, txt)
+}
+
+func announceAirPlayOn(iface int, label string, ip net.IP, port int, txt []string) {
+	upsertAirPlayFromMDNSEntry(iface, &mdns.ServiceEntry{
 		Name:       label + "._airplay._tcp.local.",
 		Host:       "host.local.",
 		AddrV4:     ip,
@@ -158,7 +162,7 @@ func TestAirPlayDiscoveryUpsert(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateAirPlayCache(t)
-			upsertAirPlayFromMDNSEntry(tc.entry)
+			upsertAirPlayFromMDNSEntry(1, tc.entry)
 			got := getAirPlayDevicesSnapshot()
 			switch {
 			case tc.skipped && len(got) != 0:
@@ -197,18 +201,18 @@ func TestAirPlayStickyAddress(t *testing.T) {
 		return d.Addr
 	}
 
-	for range airplayStickyRounds * 3 {
+	for range airplayStickyPolls * 3 {
 		announceAirPlay("Apple TV", wired, 7000, iMacTXT)
 		announceAirPlay("Apple TV", wifi, 7000, iMacTXT)
-		finishAirPlayRound()
+		finishAirPlayRound(1)
 		if got := addr(); got != "http://192.168.1.10:7000" {
 			t.Fatalf("addr = %q, want the first address while it keeps answering", got)
 		}
 	}
 
-	for range airplayStickyRounds + 1 {
+	for range airplayStickyPolls + 1 {
 		announceAirPlay("Apple TV", wifi, 7000, iMacTXT)
-		finishAirPlayRound()
+		finishAirPlayRound(1)
 	}
 	announceAirPlay("Apple TV", wifi, 7000, iMacTXT)
 	if got := addr(); got != "http://192.168.1.11:7000" {
@@ -240,9 +244,9 @@ func TestAirPlayCacheBounds(t *testing.T) {
 	}
 
 	// The real receiver keeps answering; everything else goes quiet.
-	for range airplayExpiryRounds + 1 {
+	for range airplayExpiryPolls + 1 {
 		announceAirPlay("Living Room", net.IPv4(192, 168, 1, 30), 7000, iMacTXT)
-		finishAirPlayRound()
+		finishAirPlayRound(1)
 	}
 	if n := airplayCount(); n != 1 {
 		t.Fatalf("cache size after expiry = %d, want only the answering receiver", n)
@@ -333,5 +337,133 @@ func TestAirPlayOwnAddressChange(t *testing.T) {
 				t.Fatal("receiver at another address dropped")
 			}
 		})
+	}
+}
+
+// Docker, VPN and VM adapters are polled too but never hear the receiver:
+// however often they are, they must not age it, nor delay its removal.
+func TestAirPlayOtherInterfaces(t *testing.T) {
+	isolateAirPlayCache(t)
+	const lan, docker, vpn = 1, 2, 3
+	listed := func() bool {
+		_, ok := airplaySnapshotByID(iMacPSI)
+		return ok
+	}
+	announceAirPlayOn(lan, "iMac", net.IPv4(192, 168, 1, 10), 7000, iMacTXT)
+	finishAirPlayRound(lan)
+	for range 3 * airplayExpiryPolls {
+		finishAirPlayRound(docker)
+		finishAirPlayRound(vpn)
+	}
+	if !listed() || len(silentAirPlay(1)) != 0 {
+		t.Fatal("polls on other interfaces aged an answering receiver")
+	}
+
+	// The LAN adapter goes away: not dialed, but not listed forever either.
+	keepAirPlayInterfaces(func(iface int) bool { return iface == docker })
+	finishAirPlayRound(docker)
+	if !listed() || len(silentAirPlay(1)) != 0 {
+		t.Fatal("receiver judged by an interface that never heard it")
+	}
+	for range airplayExpiryPolls {
+		finishAirPlayRound(docker)
+	}
+	if listed() {
+		t.Fatal("receiver of a removed interface listed forever")
+	}
+}
+
+// An unplugged receiver leaves the list right after its first missed poll,
+// but a lost reply, an outage or a suspend of this host must not drop it.
+func TestAirPlaySilentReceiver(t *testing.T) {
+	const wired, wifi = "192.168.1.10:7000", "192.168.1.11:7000"
+	announceWired := func() { announceAirPlay("Apple TV", net.IPv4(192, 168, 1, 10), 7000, iMacTXT) }
+	announceWifi := func() { announceAirPlay("Apple TV", net.IPv4(192, 168, 1, 11), 7000, iMacTXT) }
+	announceOther := func() {
+		announceAirPlay("Other TV", net.IPv4(192, 168, 1, 11), 7000, withTXTField(iMacTXT, "psi", "other"))
+	}
+
+	tt := []struct {
+		name      string
+		answered  bool   // answers the last poll
+		onQuery   func() // answers to the confirming query
+		queryFail bool
+		suspended bool // the host sleeps during the dial
+		alive     bool
+		wantAddr  string
+		wantDials int
+	}{
+		{name: "answering receiver not dialed", answered: true, wantAddr: wired},
+		{name: "lost reply not dialed", onQuery: announceWired, wantAddr: wired},
+		{name: "failed query is no evidence", queryFail: true, wantAddr: wired},
+		{name: "unplugged receiver dropped", wantDials: 1},
+		{name: "reachable receiver kept and dialed once", alive: true, wantAddr: wired, wantDials: 1},
+		{name: "dial across a suspend ignored", suspended: true, wantAddr: wired, wantDials: 1},
+		{name: "Ethernet unplugged moves to Wi-Fi", onQuery: announceWifi, wantAddr: wifi, wantDials: 1},
+		{name: "Wi-Fi address since taken by another receiver", onQuery: func() { announceWifi(); announceOther() }, wantDials: 1},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateAirPlayCache(t)
+			announceWired()
+			finishAirPlayRound(1)
+			if !tc.answered {
+				finishAirPlayRound(1)
+			}
+			query := func() {
+				if tc.onQuery != nil {
+					tc.onQuery()
+				}
+				if !tc.queryFail {
+					finishAirPlayRound(1)
+				}
+			}
+			now := time.Now()
+			dials := 0
+			alive := func(string) bool {
+				dials++
+				if tc.suspended {
+					now = now.Add(time.Hour)
+				}
+				return tc.alive
+			}
+			checks := 2
+			if tc.suspended {
+				checks = 1
+			}
+			for range checks {
+				checkSilentAirPlay(query, alive, func() time.Time { return now })
+			}
+
+			got, ok := airplaySnapshotByID(iMacPSI)
+			if ok != (tc.wantAddr != "") || (ok && got.Addr != "http://"+tc.wantAddr) {
+				t.Fatalf("listed = %v at %q, want %q", ok, got.Addr, tc.wantAddr)
+			}
+			if dials != tc.wantDials {
+				t.Fatalf("dials = %d, want %d", dials, tc.wantDials)
+			}
+		})
+	}
+}
+
+// Wi-Fi is still reconnecting right after a laptop or phone wakes: receivers
+// that seem silent then must not be dropped.
+func TestResumeGuard(t *testing.T) {
+	var g resumeGuard
+	now := time.Now()
+	if !g.settled(now) || !g.settled(now.Add(airplayCheckInterval)) {
+		t.Fatal("held back without a suspend")
+	}
+	resumed := now.Add(time.Hour)
+	if g.settled(resumed) {
+		t.Fatal("not held back on resume")
+	}
+	for at := time.Second; at < airplayResumeGrace; at += time.Second {
+		if g.settled(resumed.Add(at)) {
+			t.Fatalf("not held back %s after resume", at)
+		}
+	}
+	if !g.settled(resumed.Add(airplayResumeGrace)) {
+		t.Fatal("still held back after the grace period")
 	}
 }

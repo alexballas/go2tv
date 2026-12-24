@@ -22,6 +22,8 @@ const (
 	mdnsIfaceRefreshInterval = 20 * time.Second
 	// mdnsEntryBuffer holds one query's answers until it returns.
 	mdnsEntryBuffer = 256
+	// fallbackIface stands for the OS default interface (nil).
+	fallbackIface = -1
 )
 
 // mdnsBrowser polls one DNS-SD service on every active IPv4 multicast
@@ -32,11 +34,15 @@ type mdnsBrowser struct {
 	// label names the protocol in logs.
 	label   string
 	service string
-	upsert  func(*mdns.ServiceEntry)
+	upsert  func(iface int, entry *mdns.ServiceEntry)
 	// fill completes an entry before upsert (optional).
 	fill func(*net.Interface, *mdns.ServiceEntry)
-	// finishRound runs after each completed query (expiry bookkeeping).
-	finishRound func()
+	// finishRound runs after each completed query on iface (expiry
+	// bookkeeping).
+	finishRound func(iface int)
+	// keepIfaces runs after each interface refresh with a test for the
+	// interfaces still polled (optional).
+	keepIfaces func(polled func(iface int) bool)
 	// notify runs after each query attempt (RefreshDiscovery signal).
 	notify func()
 	// count is the cached device count; it picks the poll interval.
@@ -62,40 +68,66 @@ func (b *mdnsBrowser) warmup(ctx context.Context, timeout time.Duration) {
 	interfaces := getActiveNetworkInterfaces()
 
 	// One channel per interface: fill resolves on the interface that answered.
-	queryIface := func(iface *net.Interface) chan *mdns.ServiceEntry {
-		entriesCh := make(chan *mdns.ServiceEntry, mdnsEntryBuffer)
+	// As in startWorker, only completed queries count towards expiry.
+	type result struct {
+		entries   chan *mdns.ServiceEntry
+		completed bool
+	}
+	queryIface := func(iface *net.Interface) result {
+		r := result{entries: make(chan *mdns.ServiceEntry, mdnsEntryBuffer)}
 		if ctx.Err() != nil {
-			return entriesCh
+			return r
 		}
-		params := b.params(entriesCh, iface, timeout)
+		params := b.params(r.entries, iface, timeout)
 		withMulticastGuard(func() {
-			_ = mdns.Query(params)
+			r.completed = mdns.Query(params) == nil && linkUp(iface)
 		})
-		return entriesCh
+		return r
 	}
 
+	targets := []*net.Interface{nil}
 	if len(interfaces) > 0 {
-		results := make([]chan *mdns.ServiceEntry, len(interfaces))
-		var wg sync.WaitGroup
+		targets = targets[:0]
 		for i := range interfaces {
-			wg.Go(func() {
-				results[i] = queryIface(&interfaces[i])
-			})
+			targets = append(targets, &interfaces[i])
 		}
-		wg.Wait()
-		var answers []mdnsAnswer
-		for i, entriesCh := range results {
-			answers = collectAnswers(answers, entriesCh, &interfaces[i])
-		}
-		b.add(answers)
-	} else {
-		b.add(collectAnswers(nil, queryIface(nil), nil))
 	}
-
-	b.finishRound()
+	results := make([]result, len(targets))
+	var wg sync.WaitGroup
+	for i, iface := range targets {
+		wg.Go(func() { results[i] = queryIface(iface) })
+	}
+	wg.Wait()
+	var answers []mdnsAnswer
+	for i, r := range results {
+		answers = collectAnswers(answers, r.entries, targets[i])
+	}
+	b.add(answers)
+	for i, r := range results {
+		if r.completed {
+			b.finishRound(ifaceIndex(targets[i]))
+		}
+	}
 	b.notify()
 
 	discoveryDebugf("%s warmup interfaces=%d timeout=%s devices=%d", b.label, len(interfaces), timeout, b.count())
+}
+
+func ifaceIndex(iface *net.Interface) int {
+	if iface == nil {
+		return fallbackIface
+	}
+	return iface.Index
+}
+
+// linkUp reports whether iface still has a link. Without one a query is sent
+// into the void, so its silence means nothing.
+func linkUp(iface *net.Interface) bool {
+	if iface == nil {
+		return true
+	}
+	current, err := net.InterfaceByIndex(iface.Index)
+	return err != nil || current.Flags&net.FlagRunning != 0
 }
 
 // mdnsAnswer is an entry and the interface that heard it.
@@ -129,7 +161,7 @@ func (b *mdnsBrowser) add(answers []mdnsAnswer) {
 		wg.Wait()
 	}
 	for _, a := range answers {
-		b.upsert(a.entry)
+		b.upsert(ifaceIndex(a.iface), a.entry)
 	}
 }
 
@@ -164,8 +196,8 @@ func (b *mdnsBrowser) startWorker(parent context.Context, iface *net.Interface) 
 			b.add(collectAnswers(nil, entriesCh, iface))
 			// A failing interface must not age the cache: only completed
 			// queries count towards expiry.
-			if queryErr == nil {
-				b.finishRound()
+			if queryErr == nil && linkUp(iface) {
+				b.finishRound(ifaceIndex(iface))
 			}
 			b.notify()
 
@@ -186,6 +218,11 @@ func (b *mdnsBrowser) run(ctx context.Context) {
 	}
 	pollWorkers := make(map[int]context.CancelFunc)
 	refresh := func() {
+		if b.keepIfaces != nil {
+			defer func() {
+				b.keepIfaces(func(iface int) bool { _, ok := pollWorkers[iface]; return ok })
+			}()
+		}
 		interfaces := getActiveNetworkInterfaces()
 
 		active := make(map[int]net.Interface, len(interfaces))
@@ -202,7 +239,7 @@ func (b *mdnsBrowser) run(ctx context.Context) {
 		}
 
 		for idx, cancel := range pollWorkers {
-			if idx == -1 {
+			if idx == fallbackIface {
 				continue
 			}
 			if _, ok := active[idx]; !ok {
@@ -213,17 +250,17 @@ func (b *mdnsBrowser) run(ctx context.Context) {
 		}
 
 		if len(interfaces) == 0 {
-			if _, ok := pollWorkers[-1]; ok {
+			if _, ok := pollWorkers[fallbackIface]; ok {
 				return
 			}
-			pollWorkers[-1] = b.startWorker(ctx, nil)
+			pollWorkers[fallbackIface] = b.startWorker(ctx, nil)
 			discoveryDebugf("%s discovery fallback worker enabled", b.label)
 			return
 		}
-		if cancel, ok := pollWorkers[-1]; ok {
+		if cancel, ok := pollWorkers[fallbackIface]; ok {
 			discoveryDebugf("%s discovery fallback worker disabled", b.label)
 			cancel()
-			delete(pollWorkers, -1)
+			delete(pollWorkers, fallbackIface)
 		}
 	}
 

@@ -255,8 +255,8 @@ func TestDiscoveryFeedWiringAirPlayUpsertAndExpiry(t *testing.T) {
 	announceAirPlay(strings.ReplaceAll(planted, " ", `\ `), net.IPv4(192, 0, 2, 40), 7000, iMacTXT)
 	awaitSnapshotWithName(t, ch, planted, true)
 
-	for range airplayExpiryRounds + 1 {
-		finishAirPlayRound()
+	for range airplayExpiryPolls + 1 {
+		finishAirPlayRound(1)
 	}
 	awaitSnapshotWithName(t, ch, planted, false)
 }

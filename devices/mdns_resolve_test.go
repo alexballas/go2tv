@@ -51,7 +51,7 @@ func TestMDNSBrowserFillsInParallel(t *testing.T) {
 			case <-time.After(2 * time.Second):
 			}
 		},
-		upsert: func(e *mdns.ServiceEntry) {
+		upsert: func(_ int, e *mdns.ServiceEntry) {
 			if e.AddrV4 != nil {
 				upserted = append(upserted, e.Name)
 			}
