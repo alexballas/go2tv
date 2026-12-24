@@ -34,10 +34,10 @@ func TestBurnEmbeddedTorrentSubtitleTiming(t *testing.T) {
 	if err != nil || !bytes.Contains(filters, []byte(" subtitles ")) {
 		t.Skip("ffmpeg subtitles filter unavailable")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
 	for _, origin := range []int{0, 10} {
 		t.Run("origin "+strconv.Itoa(origin), func(t *testing.T) {
+			// Carries the session through every subtest; each has its own limit.
+			ctx := t.Context()
 			seedDir := t.TempDir()
 			captions := filepath.Join(seedDir, "captions.srt")
 			movie := filepath.Join(seedDir, "movie.mkv")
@@ -123,6 +123,8 @@ func TestBurnEmbeddedTorrentSubtitleTiming(t *testing.T) {
 				{name: "DLNA caption read failure", broken: true}, {name: "Chromecast caption read failure", chromecast: true, broken: true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+					defer cancel()
 					output.Reset()
 					var process exec.Cmd
 					opts := &utils.TranscodeOptions{FFmpegPath: ffmpeg, TorrentSource: source, SeekSeconds: tc.seek, SubtitleSize: utils.SubtitleSizeMedium}

@@ -64,46 +64,44 @@ func testReq() request {
 
 func TestRTSPConnPoisonsOnDesync(t *testing.T) {
 	tt := []struct {
-		name   string
-		handle func(i int, req *message, w net.Conn)
-		ctx    func() (context.Context, context.CancelFunc)
+		name string
+		// endRequest ends the request's ctx and waits until do returned.
+		handle func(req *message, w net.Conn, endRequest func())
 	}{
 		{
-			name: "deadline mid reply",
-			handle: func(i int, req *message, w net.Conn) {
+			name: "ctx ends mid reply",
+			handle: func(req *message, w net.Conn, endRequest func()) {
 				_, _ = fmt.Fprintf(w, "RTSP/1.0 200 OK\r\nCSe")
-				time.Sleep(150 * time.Millisecond)
+				endRequest()
 				_, _ = fmt.Fprintf(w, "q: %s\r\n\r\n", req.headers.Get("CSeq"))
-			},
-			ctx: func() (context.Context, context.CancelFunc) {
-				return context.WithTimeout(context.Background(), 30*time.Millisecond)
 			},
 		},
 		{
 			name:   "reply cseq mismatch",
-			handle: func(i int, req *message, w net.Conn) { replyOK(w, "99") },
-			ctx:    func() (context.Context, context.CancelFunc) { return context.Background(), func() {} },
+			handle: func(_ *message, w net.Conn, _ func()) { replyOK(w, "99") },
 		},
 		{
 			name: "reply cut mid header",
-			handle: func(i int, req *message, w net.Conn) {
+			handle: func(_ *message, w net.Conn, _ func()) {
 				_, _ = fmt.Fprintf(w, "RTSP/1.0 200 OK\r\nCSe")
 				w.Close()
 			},
-			ctx: func() (context.Context, context.CancelFunc) { return context.Background(), func() {} },
 		},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			c, f := newFakeReceiver(t, tc.handle)
-			ctx, cancel := tc.ctx()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			returned := make(chan struct{})
+			c, f := newFakeReceiver(t, func(_ int, req *message, w net.Conn) {
+				tc.handle(req, w, func() { cancel(); <-returned })
+			})
 			_, err := c.do(ctx, testReq())
-			cancel()
+			close(returned)
 			if !errors.Is(err, ErrConnectionLost) {
 				t.Fatalf("first do: err = %v, want ErrConnectionLost", err)
 			}
 			// A late reply must never be taken as the answer to the next request.
-			time.Sleep(200 * time.Millisecond)
 			resp, err := c.do(context.Background(), testReq())
 			if !errors.Is(err, ErrConnectionLost) {
 				t.Fatalf("next do: resp = %v, err = %v, want ErrConnectionLost", resp, err)

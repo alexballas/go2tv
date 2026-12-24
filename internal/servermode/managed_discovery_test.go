@@ -123,7 +123,19 @@ func TestManagedDiscoveryRefreshCoalesces(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	// Let the remaining callers join the outstanding request.
-	time.Sleep(50 * time.Millisecond)
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		d.mu.Lock()
+		joined := d.pending.waiters
+		d.mu.Unlock()
+		if joined == callers {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d callers joined the request, want %d", joined, callers)
+		}
+		time.Sleep(time.Millisecond)
+	}
 
 	d.ApplyRefreshResult(requestID, 9, []managedsession.Device{wireDevice("A", "http://192.168.1.20:1400/a.xml")}, "")
 	for range callers {

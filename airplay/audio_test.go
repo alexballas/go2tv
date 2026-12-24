@@ -178,6 +178,11 @@ func testAudioSession(t *testing.T, ntp bool) (*AudioSession, *fakeSpeaker) {
 			t.Fatal(err)
 		}
 	}
+	// Linux's default buffer holds 92 packets; a restart after the speaker ran
+	// dry sends 93 at once.
+	if err := f.data.SetReadBuffer(1 << 20); err != nil {
+		t.Fatal(err)
+	}
 	aead, _ := chacha20poly1305.New(testShk)
 	go f.serveData(aead)
 	go f.serveControl()
@@ -269,6 +274,7 @@ func TestAudioStreamReachesSpeakerIntact(t *testing.T) {
 	// A short last packet is padded with silence.
 	raw = raw[:len(raw)-100]
 	ctx := context.Background()
+	began := time.Now()
 	if err := a.Play(ctx, io.NopCloser(bytes.NewReader(raw)), AudioOptions{}); err != nil {
 		t.Fatalf("Play: %v", err)
 	}
@@ -310,8 +316,9 @@ func TestAudioStreamReachesSpeakerIntact(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("speaker samples differ from the source")
 	}
-	// Real time: 40 packets span 39 packet times (~311 ms).
-	if span, min := pkts[39].at.Sub(pkts[0].at), framesDuration(39*audioSPF)*8/10; span < min {
+	// Real time: 40 packets span 39 packet times (~311 ms). Timed from before
+	// Play: a first packet read late must not shorten the span.
+	if span, min := pkts[39].at.Sub(began), framesDuration(39*audioSPF)*8/10; span < min {
 		t.Fatalf("40 packets arrived within %s, faster than real time", span)
 	}
 	if pos := st.Position; pos != framesDuration(40*audioSPF) {
@@ -594,7 +601,9 @@ func TestAudioEndAfterItemEnded(t *testing.T) {
 			lastPlays := pkts[0].at.Add(framesDuration(10*audioSPF + a.delay))
 			_ = tc.end(a)
 			early := time.Until(lastPlays)
-			if tc.playsOut && early > 30*time.Millisecond {
+			// The fake may read the first packet late; not waiting at all
+			// would leave ~500 ms.
+			if tc.playsOut && early > 250*time.Millisecond {
 				t.Fatalf("returned %s before the last sample played", early)
 			}
 			if !tc.playsOut && early < 200*time.Millisecond {

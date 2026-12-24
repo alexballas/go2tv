@@ -439,8 +439,18 @@ func TestChromecastHLSTimeoutIsAFailure(t *testing.T) {
 	if _, err := h.segment(t.Context(), 0); !errors.Is(err, ErrChromecastHLSTimeout) {
 		t.Fatalf("segment(0) error = %v, want %v", err, ErrChromecastHLSTimeout)
 	}
-	if active, err := h.Status(); active || !errors.Is(err, ErrChromecastHLSTimeout) {
-		t.Fatalf("Status = %v, %v, want inactive and the timeout", active, err)
+	// The run started just after the request's wait did, so it stops
+	// counting as starting just after the request times out.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		active, err := h.Status()
+		if !active && errors.Is(err, ErrChromecastHLSTimeout) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Status = %v, %v, want inactive and the timeout", active, err)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

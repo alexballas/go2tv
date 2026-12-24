@@ -165,35 +165,48 @@ func TestChromecastAudioOnlyFlagPropagates(t *testing.T) {
 	}
 }
 
+// joinedContext reports when refresh waits on it: the caller has then joined
+// the in-flight operation.
+type joinedContext struct {
+	context.Context
+	joined func()
+}
+
+func (c joinedContext) Done() <-chan struct{} {
+	c.joined()
+	return c.Context.Done()
+}
+
+// startRefresh runs refresh in the background and returns once it waits for
+// scans, so scans reported from then on count for it.
+func startRefresh(t *testing.T, f *discoveryFeed) <-chan error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	joined := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- f.refresh(joinedContext{ctx, sync.OnceFunc(func() { close(joined) })})
+	}()
+	select {
+	case <-joined:
+	case <-time.After(5 * time.Second):
+		t.Fatal("refresh never waited for scans")
+	}
+	return done
+}
+
 func TestRefreshDiscoveryCoalescesAndCompletes(t *testing.T) {
 	t.Parallel()
 	f := newDiscoveryFeed(func() []Device { return nil })
-
-	results := make(chan error, 2)
-	for range 2 {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			results <- f.refresh(ctx)
-		}()
-	}
-
-	// Give both callers time to join the same in-flight operation, then signal
-	// completed scans from both existing planes.
-	time.Sleep(50 * time.Millisecond)
-	f.mu.Lock()
-	if f.inflight == nil {
-		f.mu.Unlock()
-		t.Fatal("no in-flight refresh operation")
-	}
-	f.mu.Unlock()
+	first, second := startRefresh(t, f), startRefresh(t, f)
 	f.notifyDLNAScan()
 	f.notifyChromecastScan()
 	f.notifyAirPlayScan()
 
-	for range 2 {
+	for _, done := range []<-chan error{first, second} {
 		select {
-		case err := <-results:
+		case err := <-done:
 			if err != nil {
 				t.Fatalf("refresh error: %v", err)
 			}
@@ -221,10 +234,7 @@ func TestRefreshDiscoveryHonorsCallerContext(t *testing.T) {
 func TestRefreshDiscoveryWaitsForAirPlayScan(t *testing.T) {
 	t.Parallel()
 	f := newDiscoveryFeed(func() []Device { return nil })
-	done := make(chan error, 1)
-	go func() { done <- f.refresh(context.Background()) }()
-
-	time.Sleep(50 * time.Millisecond)
+	done := startRefresh(t, f)
 	f.notifyDLNAScan()
 	f.notifyChromecastScan()
 	select {

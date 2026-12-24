@@ -48,7 +48,9 @@ func TestFFmpegSeeksBeforeTorrentCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const padding = 32 << 20
+	// Sized so the 1 MiB/s download outlasts a subtest's 45 s: a slow transcode
+	// cannot be mistaken for one that waited for the whole file.
+	const padding = 64 << 20
 	header := make([]byte, 8)
 	binary.BigEndian.PutUint32(header, padding)
 	copy(header[4:], "free")
@@ -97,6 +99,8 @@ func TestFFmpegSeeksBeforeTorrentCompletes(t *testing.T) {
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
 			cfg := localConfig()
 			cfg.DownloadRateLimiter = rate.NewLimiter(1<<20, 1<<20)
 			session, err := openWithConfig(ctx, "", mi, cfg)
