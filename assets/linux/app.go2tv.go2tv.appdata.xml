@@ -56,7 +56,7 @@
   </branding>
 
   <releases>
-      <release version="3.0.0" date="2026-12-15" type="stable">
+      <release version="3.0.0" date="2026-12-24" type="stable">
         <description>
           <ul>
             <li>New: AirPlay 2! Cast video, music, photos, radio and torrents to Apple TV, AirPlay 2 smart TVs, Macs and HomePod and other AirPlay 2 speakers, from Linux, Windows, macOS and Android.</li>
@@ -81,7 +81,7 @@
             <li>Desktop App: Fixed volume and mute controlling the DLNA device that was playing instead of the one selected in the device list.</li>
             <li>Desktop App: Fixed Next and Previous selecting a video without playing it when the selected Chromecast was idle.</li>
             <li>Desktop App: Fixed a subtitle file being ignored when dropped together with a video while another video was already selected.</li>
-            <li>Desktop App: Fixed the seek bar staying at the old position after a transcoded DLNA cast ended if you had skipped within it.</li>
+            <li>Desktop App: Fixed the seek bar staying at the old position after a transcoded DLNA cast ended if you had jumped to another point in the video.</li>
             <li>Desktop App: Fixed the file picker's list view going blank when scrolling with the arrow keys.</li>
             <li>macOS: Improved the Cast Desktop error to explain how to allow screen recording when the permission is missing.</li>
             <li>Android: Fixed the seek bar being squeezed to a small sliver next to the playback times.</li>
