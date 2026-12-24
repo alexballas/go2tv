@@ -74,7 +74,16 @@
             <li>Fixed devices jumping to different rows in the device list as new devices were found.</li>
             <li>Fixed file names containing hidden text-direction characters showing misleading, reversed titles.</li>
             <li>Desktop App: Choosing None for subtitles now stops DLNA TVs from showing a video's embedded subtitles.</li>
+            <li>Desktop App: Improved how quickly the file picker responds when selecting, searching and scrolling in large folders.</li>
             <li>Desktop App: Fixed Cast Desktop failing to start with FFmpeg 9.</li>
+            <li>Desktop App: Fixed the window freezing while opening or skipping to media on a slow network share or disk.</li>
+            <li>Desktop App: Fixed keyboard shortcuts not working after clicking the device list, a toggle, a dropdown or the seek bar.</li>
+            <li>Desktop App: Fixed volume and mute controlling the DLNA device that was playing instead of the one selected in the device list.</li>
+            <li>Desktop App: Fixed Next and Previous selecting a video without playing it when the selected Chromecast was idle.</li>
+            <li>Desktop App: Fixed a subtitle file being ignored when dropped together with a video while another video was already selected.</li>
+            <li>Desktop App: Fixed the seek bar staying at the old position after a transcoded DLNA cast ended if you had skipped within it.</li>
+            <li>Desktop App: Fixed the file picker's list view going blank when scrolling with the arrow keys.</li>
+            <li>macOS: Improved the Cast Desktop error to explain how to allow screen recording when the permission is missing.</li>
             <li>Android: Fixed the seek bar being squeezed to a small sliver next to the playback times.</li>
             <li>Android: Fixed the stop and volume buttons being pushed off the screen while casting an image.</li>
             <li>Web UI: Fixed pause, seek, volume and other controls failing with "operation busy" while a cast was still starting.</li>
