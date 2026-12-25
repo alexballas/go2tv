@@ -10,8 +10,8 @@ import (
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
-	"go2tv.app/go2tv/v2/rtmp"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/rtmp"
 )
 
 func TestRTMPFailedStartPreservesSelectedRadio(t *testing.T) {

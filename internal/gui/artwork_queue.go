@@ -3,8 +3,8 @@
 package gui
 
 import (
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/metadata"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 func sameGUIArtwork(a, b *metadata.ArtworkAsset) bool {

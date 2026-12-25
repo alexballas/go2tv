@@ -18,15 +18,15 @@ import (
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
 	"github.com/pkg/errors"
-	"go2tv.app/go2tv/v2/castprotocol"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/internal/crashlog"
-	"go2tv.app/go2tv/v2/internal/mediamodel"
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
-	"go2tv.app/go2tv/v2/metadata"
-	"go2tv.app/go2tv/v2/soapcalls"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/castprotocol"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/internal/crashlog"
+	"go2tv.app/go2tv/v3/internal/mediamodel"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/soapcalls"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 func (p *FyneScreen) refreshMPRISProgress() {}
@@ -57,7 +57,7 @@ type FyneScreen struct {
 	tvdata                 *soapcalls.TVPayload
 	torrent                torrentUIState
 	chromecastClient       *castprotocol.CastClient
-	chromecastActionID     uint64
+	chromecastActionID     uint64 // cast-action generation, Chromecast and AirPlay
 	playbackStarting       bool
 	playbackStartCtx       context.Context
 	playbackStartCancel    context.CancelFunc
@@ -121,6 +121,8 @@ type FyneScreen struct {
 	PendingCrashPath       string
 
 	refreshDiscoverySetting func()
+
+	airplaySession
 }
 
 // Start .
@@ -321,6 +323,7 @@ func NewFyneScreen(version string, crash *crashlog.Session) *FyneScreen {
 
 	w := go2tv.NewWindow("Go2TV")
 	dw := newDebugWriter(runtimeDebugRingSize)
+	mobileDebug = dw
 	discoveryDebug := newDebugWriter(discoveryDebugRingSize)
 	devices.SetDiscoveryLogOutput(discoveryDebug)
 	ffmpegPath, _ := utils.ResolveFFmpegPath("")
@@ -340,11 +343,15 @@ func NewFyneScreen(version string, crash *crashlog.Session) *FyneScreen {
 
 func (s *FyneScreen) showPlaybackError(err error) { check(s.Current, err) }
 
+// mobileDebug is the runtime debug log; check() only gets a window.
+var mobileDebug *debugWriter
+
 func check(win fyne.Window, err error) {
 	if err != nil {
-		cleanErr := strings.ReplaceAll(err.Error(), ": ", "\n")
+		logDialogError(mobileDebug, err)
+		msg := userErrorMessage(err)
 		fyne.Do(func() {
-			dialog.ShowError(errors.New(cleanErr), win)
+			dialog.ShowError(errors.New(msg), win)
 		})
 	}
 }

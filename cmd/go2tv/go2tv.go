@@ -16,29 +16,32 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	buildinfo "go2tv.app/go2tv/v2"
-	"go2tv.app/go2tv/v2/castprotocol"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/internal/castsubtitles"
-	"go2tv.app/go2tv/v2/internal/cliartwork"
-	"go2tv.app/go2tv/v2/internal/crashlog"
-	"go2tv.app/go2tv/v2/internal/devicecolors"
-	"go2tv.app/go2tv/v2/internal/devicelist"
-	"go2tv.app/go2tv/v2/internal/gui"
-	"go2tv.app/go2tv/v2/internal/interactive"
-	"go2tv.app/go2tv/v2/internal/playback"
-	"go2tv.app/go2tv/v2/internal/servermode"
-	"go2tv.app/go2tv/v2/internal/torrentstream"
-	"go2tv.app/go2tv/v2/metadata"
-	"go2tv.app/go2tv/v2/soapcalls"
-	"go2tv.app/go2tv/v2/utils"
+	buildinfo "go2tv.app/go2tv/v3"
+	"go2tv.app/go2tv/v3/airplaycreds"
+	"go2tv.app/go2tv/v3/castprotocol"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/internal/airplaycli"
+	"go2tv.app/go2tv/v3/internal/castsubtitles"
+	"go2tv.app/go2tv/v3/internal/cliartwork"
+	"go2tv.app/go2tv/v3/internal/crashlog"
+	"go2tv.app/go2tv/v3/internal/devicecolors"
+	"go2tv.app/go2tv/v3/internal/devicelist"
+	"go2tv.app/go2tv/v3/internal/gui"
+	"go2tv.app/go2tv/v3/internal/interactive"
+	"go2tv.app/go2tv/v3/internal/playback"
+	"go2tv.app/go2tv/v3/internal/servermode"
+	"go2tv.app/go2tv/v3/internal/torrentstream"
+	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/soapcalls"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 var (
@@ -49,9 +52,10 @@ var (
 	subsArg               = flag.String("s", "", "Path to subtitles file (.srt, .vtt, .ass or .ssa).")
 	targetPtr             = flag.String("t", "", "Device URL to cast to (from -l output).")
 	transcodePtr          = flag.Bool("tc", false, "Force transcoding with ffmpeg.")
-	burnSubtitlesPtr      = flag.Bool("burn-subtitles", false, "Burn Chromecast subtitles when transcoding (compatibility fallback).")
+	burnSubtitlesPtr      = flag.Bool("burn-subtitles", false, "Burn subtitles into the video when transcoding for Chromecast or AirPlay (compatibility fallback).")
 	noTorrentSubtitlesPtr = flag.Bool("no-torrent-subtitles", false, "Disable automatic embedded torrent subtitles.")
-	listPtr               = flag.Bool("l", false, "List available devices (Smart TVs and Chromecasts).")
+	listPtr               = flag.Bool("l", false, "List available devices (Smart TVs, Chromecasts and AirPlay).")
+	pairPtr               = flag.Bool("pair", false, "Pair with the AirPlay device given by -t (or save its AirPlay password), then exit.")
 	jsonPtr               = flag.Bool("json", false, "With -l: scan once, print devices as JSON and exit.")
 	audioTrackPtr         = flag.Int("a", 0, "Audio track number to cast (from -la output). Non-default tracks stream through ffmpeg.")
 	listAudioPtr          = flag.Bool("la", false, "List the audio tracks of the -v media file.")
@@ -61,10 +65,12 @@ var (
 
 	errNoCombi       = errors.New("can't combine -l with other flags")
 	errJSONNeedsList = errors.New("-json requires -l and no other list flag")
+	errPairTarget    = errors.New("-pair needs -t airplay://host:port")
+	errPairCombi     = errors.New("can't combine -pair with -v, -u or -l")
 )
 
 type flagResults struct {
-	targetURL string // Device URL (DLNA renderer or Chromecast)
+	targetURL string // Device URL (DLNA renderer, Chromecast or airplay://)
 	exit      bool
 	gui       bool
 }
@@ -125,7 +131,7 @@ func run(crash *crashlog.Session) error {
 		fmt.Fprintf(os.Stderr, "Previous crash report: %s\n", crash.PreviousCrashPath())
 	}
 
-	isChromecastTarget := devices.IsChromecastURL(flagRes.targetURL)
+	proto := targetProtocol(flagRes.targetURL)
 	transcode = *transcodePtr
 	torrentInput := strings.EqualFold(filepath.Ext(*mediaArg), ".torrent") || strings.HasPrefix(strings.ToLower(*urlArg), "magnet:")
 
@@ -133,7 +139,7 @@ func run(crash *crashlog.Session) error {
 		mediaFile = *mediaArg
 	}
 
-	if checkStdin() && *mediaArg == "" {
+	if stdinMedia() {
 		*mediaArg = "-"
 	}
 
@@ -180,7 +186,9 @@ func run(crash *crashlog.Session) error {
 	}
 
 	if *mediaArg == "" && *urlArg != "" && !torrentInput {
-		if isChromecastTarget {
+		switch proto {
+		case protoChromecast, protoAirPlay:
+			// The receiver fetches the URL itself; no local proxy.
 			mediaURL, inferredMediaType, err := utils.StreamURLWithMime(context.Background(), *urlArg)
 			if err != nil {
 				return err
@@ -192,7 +200,7 @@ func run(crash *crashlog.Session) error {
 			if utils.IsHLSStream(*urlArg, mediaType) {
 				transcode = false
 			}
-		} else {
+		default:
 			preparedMedia, inferredMediaType, err := utils.PrepareURLMedia(context.Background(), *urlArg)
 			if err != nil {
 				return err
@@ -207,7 +215,7 @@ func run(crash *crashlog.Session) error {
 		}
 	}
 
-	if isChromecastTarget && *mediaArg == "" && *urlArg != "" && !torrentInput {
+	if proto == protoChromecast && *mediaArg == "" && *urlArg != "" && !torrentInput {
 		transcode = playback.ChromecastTranscodeEnabled(transcode, *urlArg, mediaType)
 	}
 
@@ -258,6 +266,8 @@ func run(crash *crashlog.Session) error {
 	if err != nil {
 		return err
 	}
+	// AirPlay remuxes a chosen audio track; only -tc forces its transcode.
+	airplayTranscode := transcode
 	if audio.Track > 0 {
 		transcode, isSeek = true, false
 	}
@@ -270,9 +280,17 @@ func run(crash *crashlog.Session) error {
 		}
 	}
 
-	// Branch based on device type
-	if isChromecastTarget {
-		return runChromecastCLI(exitCTX, cancel, flagRes.targetURL, absMediaFile, mediaFile, mediaType, absSubtitlesFile, ffmpegPath, transcode, *mediaArg == "" && *urlArg != "" && !torrentInput, audio)
+	externalURL := *mediaArg == "" && *urlArg != "" && !torrentInput
+	switch proto {
+	case protoChromecast:
+		return runChromecastCLI(exitCTX, cancel, flagRes.targetURL, absMediaFile, mediaFile, mediaType, absSubtitlesFile, ffmpegPath, transcode, externalURL, audio)
+	case protoAirPlay:
+		scr, err := interactive.InitAirPlayScreen(cancel)
+		if err != nil {
+			return err
+		}
+		cfg := airplayConfig(exitCTX, flagRes.targetURL, absMediaFile, mediaFile, mediaType, absSubtitlesFile, cmp.Or(ffmpegPath, serverOptions.FFmpegPath), airplayTranscode, externalURL, audio)
+		return airplaycli.Run(exitCTX, cfg, scr)
 	}
 
 	scr, err := interactive.InitTcellNewScreen(cancel)
@@ -355,6 +373,8 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 	// Create TranscodeOptions if transcoding enabled
 	var tcOpts *utils.TranscodeOptions
 	var mediaDuration float64
+	sourceType := mediaType
+	var hlsURL string
 	if transcode {
 		// Get actual media duration from ffprobe (Chromecast can't detect it for transcoded streams)
 		// Only works for file paths, not streams
@@ -446,6 +466,12 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 		if err := <-serverStarted; err != nil {
 			return fmt.Errorf("chromecast server: %w", err)
 		}
+
+		// Seekable video transcodes are VOD HLS: the receiver reads the
+		// duration from the playlist and seeks natively.
+		hlsURL = httpServer.StartChromecastHLS(utils.ChromecastHLSCandidate{
+			Media: mediaFile, MediaType: sourceType, Transcode: transcode, External: externalURL, Duration: mediaDuration,
+		}, tcOpts, 0)
 	}
 
 	// Init interactive screen
@@ -455,8 +481,9 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 	}
 	scr.Client = client
 	scr.AudioLabel = audio.Label
-	// Local transcodes restart at the target; the receiver cannot seek them.
-	if _, local := mediaFile.(string); local && transcode && httpServer != nil && mediaDuration > 0 {
+	// Progressive local transcodes restart at the target; the receiver
+	// cannot seek them. It seeks HLS natively.
+	if _, local := mediaFile.(string); hlsURL == "" && local && transcode && httpServer != nil && mediaDuration > 0 {
 		scr.Duration = mediaDuration
 		scr.Restart = func(seconds int) error {
 			// Reuse the serving address; a fresh pick skips our own busy port.
@@ -484,10 +511,11 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 	// Load media (async)
 	// Status from a session this LOAD replaces must not count as playback.
 	scr.LoadStarted()
+	loadErr := make(chan error, 1)
 	go func() {
 		// Use LIVE stream type for URL/stdin streams to avoid ~30s buffering delay
 		_, isStream := mediaFile.(io.ReadCloser)
-		err := client.LoadMedia(castprotocol.LoadRequest{
+		req := castprotocol.LoadRequest{
 			MediaURL:           mediaURL,
 			ContentType:        mediaType,
 			Metadata:           mediaMetadata,
@@ -496,10 +524,14 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 			SubtitleURL:        subtitleURL,
 			TorrentSubtitleURL: torrentSubtitleURL,
 			Live:               externalURL || isStream,
-		})
+		}
+		req = req.WithHLS(hlsURL)
+		err := client.LoadMedia(req)
 		scr.LoadSent(err == nil)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "chromecast load: %v\n", err)
+			// Exit instead of waiting on a status that never comes.
+			loadErr <- fmt.Errorf("chromecast load: %w", err)
+			scr.Abort()
 		}
 	}()
 
@@ -512,13 +544,106 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 	case <-ctx.Done():
 	}
 
+	select {
+	case err := <-loadErr:
+		return err
+	default:
+	}
+	// A receiver going idle on an encoder failure is not a clean stop.
+	if httpServer != nil {
+		if err := httpServer.TranscodeStatus("").Err; err != nil {
+			return fmt.Errorf("chromecast transcode: %w", err)
+		}
+	}
 	return nil
+}
+
+// castProtocol is the stack a -t target is cast with.
+type castProtocol int
+
+const (
+	protoDLNA castProtocol = iota
+	protoChromecast
+	protoAirPlay
+)
+
+// targetProtocol picks the stack by scheme (airplay://) before port
+// (Chromecast :8009); everything else is a DLNA renderer.
+func targetProtocol(target string) castProtocol {
+	switch {
+	case devices.IsAirPlayURL(target):
+		return protoAirPlay
+	case devices.IsChromecastURL(target):
+		return protoChromecast
+	default:
+		return protoDLNA
+	}
+}
+
+// airplayConfig builds the AirPlay cast of the resolved CLI media.
+func airplayConfig(ctx context.Context, target, mediaPath string, mediaFile any, mediaType, subsPath, ffmpegPath string, transcode, externalURL bool, audio playback.AudioChoice) airplaycli.Config {
+	cfg := airplaycli.Config{
+		Target:       target,
+		Name:         airplaycli.Discover(ctx, target),
+		MediaPath:    mediaPath,
+		MediaType:    mediaType,
+		SubtitlePath: subsPath,
+		Transcode:    transcode,
+		Burn:         *burnSubtitlesPtr,
+		AudioTrack:   audio.Track,
+		AudioLabel:   audio.Label,
+		FFmpegPath:   ffmpegPath,
+		Store:        devicelist.DefaultAirPlayStore(),
+		Out:          os.Stdout,
+	}
+	switch {
+	case externalURL:
+		cfg.MediaPath, cfg.MediaURL = "", mediaPath
+		cfg.Live = utils.IsEndlessStream(ctx, mediaPath, mediaType)
+	default:
+		cfg.TorrentSource = castsubtitles.TorrentSource(mediaPath, !*noTorrentSubtitlesPtr)
+	}
+	if stream, ok := mediaFile.(io.ReadCloser); ok {
+		cfg.Stdin = stream // airplaycli.Run closes it
+	}
+	return cfg
+}
+
+// checkPairFlags validates -pair: an airplay://host:port target and no
+// media or list flags.
+func checkPairFlags() error {
+	switch {
+	case *mediaArg != "" || *urlArg != "" || *listPtr:
+		return errPairCombi
+	case !devices.IsAirPlayURL(*targetPtr):
+		return errPairTarget
+	}
+	if _, err := devices.AirPlayHTTPAddr(*targetPtr); err != nil {
+		return fmt.Errorf("checkPairFlags: %w", err)
+	}
+	return nil
+}
+
+// pairFlagFunction pairs with the -t receiver and saves the credentials
+// where the CLI, GUI and server mode find them.
+func pairFlagFunction(ctx context.Context) error {
+	if err := checkPairFlags(); err != nil {
+		return fmt.Errorf("checkflags error: %w", err)
+	}
+	path, err := airplaycreds.DefaultPath()
+	if err != nil {
+		return fmt.Errorf("pairFlagFunction: %w", err)
+	}
+	airplaycli.Discover(ctx, *targetPtr) // primes the mDNS cache Pair takes the name and pairing mode from
+	return airplaycli.Pair(ctx, *targetPtr, airplaycreds.NewFileStore(path), os.Stdout)
 }
 
 type Device struct {
 	Model string
 	URL   string
 	Type  string
+	// Note follows the URL, e.g. the pairing hint of AirPlay receivers.
+	Note string
 }
 
 type refreshMsg []Device
@@ -527,42 +652,50 @@ type listDevicesModel struct {
 	devices []Device
 }
 
-var previousList []Device
+var (
+	previousList []Device
+	// listStore is read on every refresh, so a pairing made meanwhile shows.
+	listStore = sync.OnceValue(devicelist.DefaultAirPlayStore)
+)
+
+// listDevice is how -l shows dev; AirPlay gets the airplay:// URL -t takes.
+func listDevice(dev devices.Device) Device {
+	d := Device{Model: dev.Name, URL: dev.Addr, Type: dev.Type}
+	if dev.Type == devices.DeviceTypeAirPlay {
+		d.URL = devices.AirPlayTargetURL(dev.Addr)
+		d.Note = devicelist.AirPlayNote(listStore(), dev, "go2tv")
+	}
+	return d
+}
 
 func checkDevices() tea.Cmd {
 	return func() tea.Msg {
 		deviceList, _ := devices.LoadAllDevices()
 
 		var rMsg refreshMsg
-
-	outer:
-		for _, old := range previousList {
-			oldAddress, _ := url.Parse(old.URL)
-			for _, dev := range deviceList {
-				if dev.Addr == old.URL {
-					continue outer
-				}
-			}
-
-			if utils.HostPortIsAlive(oldAddress.Host) {
-				rMsg = append(rMsg, old)
-			}
-
+		for _, dev := range deviceList {
+			rMsg = append(rMsg, listDevice(dev))
 		}
 
-		for _, dev := range deviceList {
-			rMsg = append(rMsg, Device{
-				Model: dev.Name,
-				URL:   dev.Addr,
-				Type:  dev.Type,
-			})
+		for _, old := range previousList {
+			if slices.ContainsFunc(rMsg, func(d Device) bool { return d.URL == old.URL }) {
+				continue
+			}
+			// AirPlay expiry is discovery's; a TCP check could wake a
+			// receiver asleep behind the Bonjour Sleep Proxy.
+			if old.Type == devices.DeviceTypeAirPlay {
+				continue
+			}
+			if oldAddress, err := url.Parse(old.URL); err == nil && utils.HostPortIsAlive(oldAddress.Host) {
+				rMsg = append(rMsg, old)
+			}
 		}
 
 		slices.SortFunc(rMsg, func(a, b Device) int {
-			if a.Type != b.Type {
-				return cmp.Compare(a.Type, b.Type)
-			}
-			return strings.Compare(a.Model, b.Model)
+			return cmp.Or(
+				cmp.Compare(devices.TypeRank(a.Type), devices.TypeRank(b.Type)), cmp.Compare(a.Type, b.Type),
+				strings.Compare(a.Model, b.Model),
+			)
 		})
 
 		previousList = rMsg
@@ -595,6 +728,7 @@ func (m listDevicesModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 var (
 	chromecastTag = deviceTagStyle(devices.DeviceTypeChromecast)
 	dlnaTag       = deviceTagStyle(devices.DeviceTypeDLNA)
+	airplayTag    = deviceTagStyle(devices.DeviceTypeAirPlay)
 )
 
 func deviceTagStyle(deviceType string) lipgloss.Style {
@@ -611,6 +745,8 @@ func typeTag(t string) string {
 		return chromecastTag.Render("Chromecast")
 	case "dlna":
 		return dlnaTag.Render("DLNA")
+	case "airplay":
+		return airplayTag.Render("AirPlay")
 	default:
 		return t
 	}
@@ -620,7 +756,7 @@ func (m listDevicesModel) View() string {
 	var s strings.Builder
 	s.WriteString("Scanning devices... (q to quit)\n\n")
 	for _, dev := range m.devices {
-		s.WriteString("• " + dev.Model + " " + typeTag(dev.Type) + " [" + dev.URL + "]\n")
+		s.WriteString("• " + dev.Model + " " + typeTag(dev.Type) + " [" + dev.URL + "]" + dev.Note + "\n")
 	}
 	return s.String()
 }
@@ -661,6 +797,11 @@ func processflags(ctx context.Context) (*flagResults, error) {
 
 	if *jsonPtr && (!*listPtr || *listAudioPtr) {
 		return nil, fmt.Errorf("checkflags error: %w", errJSONNeedsList)
+	}
+
+	if *pairPtr {
+		res.exit = true
+		return res, pairFlagFunction(ctx)
 	}
 
 	if checkGUI() {
@@ -704,7 +845,7 @@ func processflags(ctx context.Context) (*flagResults, error) {
 
 func checkVflag() error {
 	if !*listPtr && *urlArg == "" {
-		if _, err := os.Stat(*mediaArg); os.IsNotExist(err) && !checkStdin() && *mediaArg != "-" {
+		if _, err := os.Stat(*mediaArg); os.IsNotExist(err) && !stdinMedia() {
 			return fmt.Errorf("checkVflags error: %w", err)
 		}
 
@@ -758,6 +899,11 @@ func checkTflag(res *flagResults) error {
 		if err != nil {
 			return fmt.Errorf("checkTflag parse error: %w", err)
 		}
+		if devices.IsAirPlayURL(*targetPtr) {
+			if _, err := devices.AirPlayHTTPAddr(*targetPtr); err != nil {
+				return fmt.Errorf("checkTflag: %w", err)
+			}
+		}
 
 		res.targetURL = *targetPtr
 	}
@@ -786,6 +932,19 @@ func checkVerflag() bool {
 
 func checkGUI() bool {
 	return *mediaArg == "" && !*listPtr && *urlArg == "" && !checkStdin()
+}
+
+// stdinMedia reports whether stdin is the media: -v -, or piped stdin with no
+// -v or -u. A non-TTY stdin under a pipe or service manager must not shadow
+// -u or a -v file.
+func stdinMedia() bool {
+	switch {
+	case *mediaArg == "-":
+		return true
+	case *mediaArg != "" || *urlArg != "":
+		return false
+	}
+	return checkStdin()
 }
 
 func checkStdin() bool {

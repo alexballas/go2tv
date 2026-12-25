@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/internal/logging"
+	"go2tv.app/go2tv/v3/internal/logging"
 )
 
 // Re-execute this test binary as FFmpeg: no shell or installed GPU required,
@@ -64,6 +64,33 @@ func init() {
 			fmt.Fprintln(os.Stderr, "decoder unavailable")
 			os.Exit(1)
 		}
+	case "decoder_hang":
+		// FFmpeg 6.0 with an explicit -hwaccel the GPU cannot use for AV1:
+		// errors for every frame, never exits, writes nothing.
+		if hw {
+			fmt.Fprint(os.Stderr, "[av1 @ 0x1] Failed setup for format d3d11: hwaccel initialisation returned error.\n[av1 @ 0x1] Your platform doesn't support hardware accelerated AV1 decoding.\n[av1 @ 0x1] Failed to get pixel format.\n")
+			for {
+				fmt.Fprintln(os.Stderr, "Error while decoding stream #0:0: Resource temporarily unavailable")
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+	case "internal_fallback":
+		// FFmpeg drops the failed hwaccel format and decodes in software.
+		if hw {
+			fmt.Fprintln(os.Stderr, "[h264 @ 0x1] Failed setup for format d3d11: hwaccel initialisation returned error.")
+			time.Sleep(100 * time.Millisecond)
+		}
+	case "late_decoder_error":
+		// The fatal error arrives only after the receiver got output.
+		fmt.Print("media")
+		sentinel := os.Getenv("GO2TV_TEST_FFMPEG_SENTINEL")
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			if _, err := os.Stat(sentinel); err == nil {
+				break
+			}
+		}
+		fmt.Fprintln(os.Stderr, "[av1 @ 0x1] Failed to get pixel format.")
+		os.Exit(0)
 	case "encoder_failure":
 		if !software {
 			fmt.Fprintln(os.Stderr, "GPU unavailable")
@@ -146,6 +173,9 @@ func TestTranscodeStartupFallback(t *testing.T) {
 			}{
 				{"success", "", "movie.mkv", 1, false, "media"},
 				{"decoder fails", "decoder_failure", "movie.mkv", 2, false, "media"},
+				{"decoder hangs", "decoder_hang", "movie.mkv", 2, false, "media"},
+				{"decoder falls back internally", "internal_fallback", "movie.mkv", 1, false, "media"},
+				{"decoder error after output", "late_decoder_error", "movie.mkv", 1, false, "media"},
 				{"encoder also fails", "encoder_failure", "movie.mkv", 3, false, "media"},
 				{"partial output", "partial", "movie.mkv", 1, true, "header"},
 				{"all fail", "failure", "movie.mkv", 3, true, ""},
@@ -159,6 +189,8 @@ func TestTranscodeStartupFallback(t *testing.T) {
 					t.Setenv("GO2TV_TEST_FFMPEG_HELPER", "1")
 					t.Setenv("GO2TV_TEST_FFMPEG_CALLS", callsPath)
 					t.Setenv("GO2TV_TEST_FFMPEG_MODE", tc.mode)
+					sentinel := filepath.Join(t.TempDir(), "received")
+					t.Setenv("GO2TV_TEST_FFMPEG_SENTINEL", sentinel)
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
 					if tc.mode == "pre_cancel" {
@@ -209,7 +241,14 @@ func TestTranscodeStartupFallback(t *testing.T) {
 					if tc.input == "pipe:0" {
 						input = strings.NewReader("input")
 					}
-					err := runTranscodeWithFallback(ctx, &command, input, tc.input, &out, plan, profile, decoder, build, logging.NewJSON(&logs))
+					// Tell the helper once output reached the receiver.
+					receiver := writerFunc(func(p []byte) (int, error) {
+						if err := os.WriteFile(sentinel, nil, 0o600); err != nil {
+							return 0, err
+						}
+						return out.Write(p)
+					})
+					err := runTranscodeWithFallback(ctx, &command, input, tc.input, receiver, plan, profile, decoder, build, logging.NewJSON(&logs))
 					if (err != nil) != tc.wantErr {
 						t.Fatalf("error = %v, want error %v", err, tc.wantErr)
 					}

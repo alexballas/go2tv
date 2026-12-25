@@ -10,8 +10,8 @@ import (
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/internal/devicecolors"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/internal/devicecolors"
 )
 
 type badgePalette struct {

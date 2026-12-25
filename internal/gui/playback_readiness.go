@@ -11,6 +11,10 @@ import (
 	"github.com/alexballas/refyne/v2/driver/desktop"
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/theme"
+	"github.com/alexballas/refyne/v2/widget"
+
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 // Keep the status on one line; reveal the filename only when truncated.
@@ -48,7 +52,13 @@ func (s *FyneScreen) refreshPlaybackReadiness() {
 	active := state == "Playing" || state == "Paused"
 	status := lang.L("Ready to cast")
 	toolTip := ""
+	airplayHint := s.airplayStatusText()
 	switch {
+	case airplayHint != "":
+		// Connecting, approval on the receiver, pairing or loading an item;
+		// each hint already names the device.
+		status = airplayHint
+		toolTip = status
 	case active:
 		status = lang.L(state)
 	case s.playbackStartupPending() || s.torrentPlaybackPending() || s.dlnaPlaybackPending():
@@ -61,10 +71,19 @@ func (s *FyneScreen) refreshPlaybackReadiness() {
 	case s.chromecastCompatibilityPending():
 		status = lang.L("Checking media compatibility…")
 		toolTip = status
+	case s.airplayCompatibilityPending():
+		// Cast waits for the AirPlay decision (it may tick Transcode).
+		status = lang.L("Checking media compatibility…")
+		toolTip = status
+		s.PlayPause.Disable()
 	case s.mediafile == "" && s.MediaText.Text == "" && !s.Screencast && !(s.rtmpServerCheck != nil && s.rtmpServerCheck.Checked):
 		status = lang.L("Choose media to cast")
 		toolTip = status
 		s.PlayPause.Disable()
+	default:
+		if note := airplayCompatibilityNote(s); note != "" {
+			status = note
+		}
 	}
 	if s.playPauseToolTip != nil {
 		s.playPauseToolTip.SetToolTip(toolTip)
@@ -75,13 +94,13 @@ func (s *FyneScreen) refreshPlaybackReadiness() {
 			device = playingDevice
 		}
 	}
-	if device.addr != "" {
+	if device.addr != "" && airplayHint == "" {
 		status += " · " + device.name
 	}
 	s.playbackStatus.filename = ""
 	s.playbackStatus.SetToolTip("")
 	if mediaPath := s.nowPlayingPath(); mediaPath != "" {
-		s.playbackStatus.filename = filepath.Base(mediaPath)
+		s.playbackStatus.filename = metadata.StripBidiControls(filepath.Base(mediaPath))
 		if station, song, _, selected := s.radioNowPlaying(mediaPath); selected {
 			s.playbackStatus.filename = station.Name
 			if song != "" {
@@ -92,10 +111,24 @@ func (s *FyneScreen) refreshPlaybackReadiness() {
 	}
 	s.playbackStatus.SetText(status)
 	if !s.renderGate.remoteLeaseHeld() && s.Stop != nil {
-		if active || s.getActiveDevice().addr != "" || s.playbackStartupPending() || s.torrentPlaybackPending() || strings.HasPrefix(s.castingMediaType, "image/") || s.Screencast || s.rtmpServer != nil {
+		if active || s.getActiveDevice().addr != "" || s.playbackStartupPending() || s.torrentPlaybackPending() || strings.HasPrefix(s.castingMediaType, "image/") || s.Screencast || s.rtmpServer != nil ||
+			s.airplayOwnsProgress() {
 			s.Stop.Enable()
 		} else {
 			s.Stop.Disable()
+		}
+	}
+	if !s.renderGate.remoteLeaseHeld() {
+		// A receiver without AirPlay volume control keeps its buttons off.
+		volume := s.selectedDeviceType != devices.DeviceTypeAirPlay || !s.airplayVolumeIsUnsupported()
+		for _, button := range []*widget.Button{s.VolumeUp, s.VolumeDown, s.MuteUnmute} {
+			switch {
+			case button == nil:
+			case volume:
+				button.Enable()
+			default:
+				button.Disable()
+			}
 		}
 	}
 	if s.mpris != nil {

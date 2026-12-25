@@ -23,11 +23,11 @@ import (
 	"github.com/alexballas/refyne/v2/data/binding"
 	"github.com/alexballas/tunetag/id3v1"
 	"github.com/godbus/dbus/v5"
-	"go2tv.app/go2tv/v2/internal/mediaartwork"
-	"go2tv.app/go2tv/v2/internal/mediamodel"
-	"go2tv.app/go2tv/v2/internal/mpris"
-	"go2tv.app/go2tv/v2/metadata"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/internal/mediaartwork"
+	"go2tv.app/go2tv/v3/internal/mediamodel"
+	"go2tv.app/go2tv/v3/internal/mpris"
+	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 func TestMPRISVolumeHonorsRemoteLease(t *testing.T) {
@@ -125,7 +125,8 @@ func TestMPRISSliderSeekSignal(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer client.Close()
-			if err := client.AddMatchSignal(dbus.WithMatchObjectPath(mpris.Path), dbus.WithMatchInterface(mpris.PlayerIface), dbus.WithMatchMember("Seeked")); err != nil {
+			// Only this service: media players on the desktop session emit Seeked too.
+			if err := client.AddMatchSignal(dbus.WithMatchSender(service.Name()), dbus.WithMatchObjectPath(mpris.Path), dbus.WithMatchInterface(mpris.PlayerIface), dbus.WithMatchMember("Seeked")); err != nil {
 				t.Fatal(err)
 			}
 			signals := make(chan *dbus.Signal, 10)
@@ -161,10 +162,11 @@ func TestFlatpakMPRISArtworkUsesHostVisibleCache(t *testing.T) {
 	t.Setenv("FLATPAK_ID", mpris.AppID)
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
-	dir, err := mprisArtworkDir()
+	dir, lock, err := mprisArtworkDir()
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer lock.Close()
 	defer os.RemoveAll(dir)
 	asset := &metadata.ArtworkAsset{ID: "cover", Extension: ".png", Data: []byte("artwork")}
 	artURL := (&guiMPRIS{dir: dir}).artURL(asset)
@@ -177,6 +179,69 @@ func TestFlatpakMPRISArtworkUsesHostVisibleCache(t *testing.T) {
 	}
 	if data, err := os.ReadFile(parsed.Path); err != nil || !bytes.Equal(data, asset.Data) {
 		t.Fatalf("artwork file = %q, %v", data, err)
+	}
+}
+
+// Instances killed by a signal or crash must not leave artwork dirs forever,
+// and startup must never delete a running instance's artwork.
+func TestMPRISArtworkDirRemovesOnlyStaleDirs(t *testing.T) {
+	t.Setenv("FLATPAK_ID", "")
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	old := time.Now().Add(-2 * mprisStaleGrace)
+	tt := []struct {
+		name      string
+		setup     func(t *testing.T, dir string)
+		wantExist bool
+	}{
+		{"dead instance", func(t *testing.T, dir string) {
+			lock, err := lockMPRISArtworkDir(dir, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lock.Close()
+		}, false},
+		{"running instance", func(t *testing.T, dir string) {
+			lock, err := lockMPRISArtworkDir(dir, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { lock.Close() })
+		}, true},
+		{"old unlocked legacy dir", func(t *testing.T, dir string) {
+			if err := os.Chtimes(dir, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"new dir not yet locked", func(*testing.T, string) {}, true},
+	}
+	dirs := make([]string, len(tt))
+	for i, tc := range tt {
+		dir, err := os.MkdirTemp(tmp, "go2tv-mpris-art-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "cover.jpg"), []byte("art"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tc.setup(t, dir)
+		dirs[i] = dir
+	}
+	own, lock, err := mprisArtworkDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if _, err := os.Stat(own); err != nil {
+		t.Fatalf("own dir: %v", err)
+	}
+	for i, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := os.Stat(dirs[i])
+			if exists := err == nil; exists != tc.wantExist {
+				t.Fatalf("exists = %v, want %v (%v)", exists, tc.wantExist, err)
+			}
+		})
 	}
 }
 
@@ -201,7 +266,7 @@ func TestMPRISSelectedTrackBeforeCast(t *testing.T) {
 	defer service.Close()
 	bridge := &guiMPRIS{screen: screen, service: service, dir: t.TempDir(), ctx: context.Background(), last: mpris.Snapshot{Volume: 1}}
 	screen.mpris = bridge
-	if err := setCurrentMediaPath(screen, path); err != nil {
+	if err := selectTestMedia(screen, path); err != nil {
 		t.Fatal(err)
 	}
 	fyne.DoAndWait(func() {})

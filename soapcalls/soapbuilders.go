@@ -11,8 +11,8 @@ import (
 
 	"github.com/pkg/errors"
 
-	"go2tv.app/go2tv/v2/metadata"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 var ErrSetMuteInput = errors.New("setMuteSoapBuild input error. Was expecting 0 or 1.")
@@ -478,9 +478,10 @@ func buildDIDLLiteContext(ctx context.Context, tvdata *TVPayload, mediaURL strin
 		return nil, fmt.Errorf("parse media URL: %w", err)
 	}
 
+	mediaMetadata = mediaMetadata.Sanitized()
 	mediaTitle := mediaMetadata.Title
 	if mediaTitle == "" {
-		mediaTitle = strings.TrimLeft(parsedMediaURL.Path, "/")
+		mediaTitle = metadata.StripBidiControls(strings.TrimLeft(parsedMediaURL.Path, "/"))
 	}
 
 	resNodeData := []resNode{{

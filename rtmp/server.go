@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"go2tv.app/go2tv/v2/internal/processutil"
+	"go2tv.app/go2tv/v3/internal/processutil"
 )
 
 const stopReapTimeout = 5 * time.Second

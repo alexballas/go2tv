@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/soapcalls"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/soapcalls"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 func TestRadioAudioRelaySurvivesReceiverProbes(t *testing.T) {

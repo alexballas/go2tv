@@ -19,10 +19,10 @@ import (
 	"github.com/alexballas/refyne/v2/test"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/castprotocol"
-	"go2tv.app/go2tv/v2/castprotocol/v2/cast"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/httphandlers"
+	"go2tv.app/go2tv/v3/castprotocol"
+	"go2tv.app/go2tv/v3/castprotocol/v2/cast"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/httphandlers"
 )
 
 func TestChromecastStartupReconnectsBeforeReportingFailure(t *testing.T) {

@@ -4,10 +4,9 @@ import (
 	"fmt"
 
 	"github.com/alexballas/refyne/v2"
-	"github.com/alexballas/refyne/v2/dialog"
 
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 // Receivers can report IDLE until FFmpeg has prepared captions and buffered
@@ -38,7 +37,7 @@ func stopFailedTranscode(screen *FyneScreen, server *httphandlers.HTTPserver, pa
 			return
 		}
 		stopAction(screen)
-		dialog.ShowError(fmt.Errorf("video transcode: %w", status.Err), screen.Current)
+		screen.showPlaybackError(fmt.Errorf("video transcode: %w", status.Err))
 	})
 	return true
 }

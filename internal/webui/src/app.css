@@ -362,6 +362,20 @@
       color: #e1c092;
     }
   }
+  .device-badge[data-kind="airplay"] {
+    background: #f7e3e6;
+    color: #8a4652;
+    @variant dark {
+      background: #4a3439;
+      color: #e5bfc6;
+    }
+  }
+  .device-badge[data-kind="pairing"] {
+    @apply bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300;
+  }
+  .pair-device {
+    @apply mt-2 w-full;
+  }
 
   .player-card {
     @apply grid min-h-[12rem] gap-5 overflow-hidden p-4 sm:grid-cols-[9.5rem_minmax(0,1fr)];
@@ -999,6 +1013,34 @@
   }
   #artwork-modal-close {
     @apply absolute right-5 top-5 z-10 grid size-10 min-h-10 place-items-center rounded-full border-white/20 bg-[#0b0a0f]/75 p-0 text-xl text-white shadow-lg backdrop-blur hover:translate-y-0 hover:bg-[#231e30];
+  }
+
+  #pair-modal {
+    @apply m-auto w-[min(92vw,24rem)] rounded-[18px] border border-[#e6e2ee] bg-white p-0 text-[#231e30] shadow-2xl outline-none dark:border-[#221f2c] dark:bg-[#131118] dark:text-[#eae7f2];
+  }
+  #pair-modal::backdrop {
+    @apply bg-[#0b0a0f]/70 backdrop-blur-sm;
+  }
+  .pair-card {
+    @apply grid gap-4 p-5;
+  }
+  #pair-message {
+    @apply text-sm text-[#6d6782] dark:text-[#c6c1d1];
+  }
+  .pair-pin-field {
+    @apply grid gap-1 text-sm font-semibold;
+  }
+  .pair-pin-field input {
+    @apply min-h-12 text-center text-2xl font-bold tracking-[0.5em] tabular-nums;
+  }
+  .pair-error {
+    @apply text-sm text-red-700 dark:text-red-400;
+  }
+  .pair-actions {
+    @apply flex justify-end gap-2;
+  }
+  .pair-submit {
+    @apply border-brand-500 bg-brand-500 text-white hover:border-brand-400 hover:bg-brand-400 dark:border-brand-500 dark:bg-brand-500 dark:hover:border-brand-400 dark:hover:bg-brand-400;
   }
 
   @media (min-width: 768px) and (max-width: 1023px) {

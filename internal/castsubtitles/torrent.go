@@ -4,9 +4,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/internal/mediasource"
-	"go2tv.app/go2tv/v2/internal/mkvsubs"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/mkvsubs"
 )
 
 // RegisterTorrent exposes progressive embedded text only for registered torrent

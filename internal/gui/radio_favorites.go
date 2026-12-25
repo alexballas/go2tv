@@ -9,7 +9,7 @@ import (
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/lang"
 
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
 )
 
 const maxRadioRecent = 20

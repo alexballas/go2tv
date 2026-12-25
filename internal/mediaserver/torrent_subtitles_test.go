@@ -9,8 +9,8 @@ import (
 	"os"
 	"testing"
 
-	"go2tv.app/go2tv/v2/internal/mkvsubs"
-	"go2tv.app/go2tv/v2/internal/playback"
+	"go2tv.app/go2tv/v3/internal/mkvsubs"
+	"go2tv.app/go2tv/v3/internal/playback"
 )
 
 type captionSource struct{ data []byte }

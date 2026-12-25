@@ -4,7 +4,7 @@
 
   <name>Go2TV</name>
   <developer_name>Alexandros Ballas</developer_name>
-  <summary>Cast media files to Smart TVs and Chromecast devices</summary>
+  <summary>Cast media files to Smart TVs, Chromecast and AirPlay devices</summary>
 
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
@@ -20,26 +20,26 @@
   </supports>
 
   <description>
-   <p>Go2TV lets you play video, audio, and image files on your Smart TV or Chromecast device directly from your computer. It works with Smart TVs (Samsung, LG, Sony via DLNA/UPnP), Chromecast devices, BubbleUPnP, and GMediaRender. No need to copy files to a USB drive or set up a media server. Just select your file, pick your device, and play. Supports auto-discovery, transcoding for incompatible formats, external and embedded subtitles, seek support, and both GUI and CLI modes.</p>
+   <p>Go2TV lets you play video, audio, and image files on your Smart TV, Chromecast or AirPlay device directly from your computer. It works with Smart TVs (Samsung, LG, Sony via DLNA/UPnP), Chromecast devices, Apple TV, AirPlay 2 smart TVs, Macs and AirPlay 2 speakers such as HomePod, BubbleUPnP, and GMediaRender. No need to copy files to a USB drive or set up a media server. Just select your file, pick your device, and play. Supports auto-discovery, transcoding for incompatible formats, external and embedded subtitles, seek support, and both GUI and CLI modes.</p>
   </description>
 
   <launchable type="desktop-id">app.go2tv.go2tv.desktop</launchable>
   <screenshots>
     <screenshot type="default">
-      <image>https://i.imgur.com/z2Lg3Pv.png</image>
-      <caption>Main window (light mode)</caption>
+      <image>https://raw.githubusercontent.com/alexballas/go2tv/v3.0.0/assets/screenshots/gui-airplay-light.png</image>
+      <caption>Main window casting to an AirPlay device (light mode)</caption>
     </screenshot>
     <screenshot>
-      <image>https://i.imgur.com/fwOGRZL.png</image>
-      <caption>Main window (dark mode)</caption>
+      <image>https://raw.githubusercontent.com/alexballas/go2tv/v3.0.0/assets/screenshots/gui-airplay-dark.png</image>
+      <caption>Main window casting to an AirPlay device (dark mode)</caption>
     </screenshot>
     <screenshot>
-      <image>https://i.imgur.com/YGHhMP2.png</image>
-      <caption>Settings window (light mode)</caption>
+      <image>https://raw.githubusercontent.com/alexballas/go2tv/v3.0.0/assets/screenshots/gui-settings-light.png</image>
+      <caption>Settings (light mode)</caption>
     </screenshot>
     <screenshot>
-      <image>https://i.imgur.com/WQljXP5.png</image>
-      <caption>Settings window (dark mode)</caption>
+      <image>https://raw.githubusercontent.com/alexballas/go2tv/v3.0.0/assets/screenshots/gui-settings-dark.png</image>
+      <caption>Settings (dark mode)</caption>
     </screenshot>
   </screenshots>
 
@@ -56,6 +56,41 @@
   </branding>
 
   <releases>
+      <release version="3.0.0" date="2026-12-25" type="stable">
+        <description>
+          <ul>
+            <li>New: AirPlay 2! Cast video, music, photos, radio and torrents to Apple TV, AirPlay 2 smart TVs, Macs and HomePod and other AirPlay 2 speakers, from Linux, Windows, macOS and Android.</li>
+            <li>Improved transcoded Chromecast casts of local files and torrents: the TV now shows the full duration and seeks straight to the chosen point instead of restarting the stream.</li>
+            <li>Improved error messages to explain what went wrong in plain words instead of showing raw technical errors.</li>
+            <li>Fixed transcoded casts never starting when the graphics card can't decode the video's format, such as AV1 on older GPUs.</li>
+            <li>Fixed the remaining case of the 2.10.0 regression fixed in 2.10.1: transcoded Chromecast casts of videos with chapters still took a long time to start and then played in slow motion.</li>
+            <li>Fixed transcoded DLNA casts showing a video's embedded image subtitles, such as Blu-ray PGS, when no subtitles were selected.</li>
+            <li>Fixed -u casts hanging when Go2TV was started from a script, pipe or service instead of a terminal.</li>
+            <li>Fixed the Play button staying stuck on Image Casting after an image cast failed to start, such as on an audio-only Chromecast.</li>
+            <li>Fixed transcoded Chromecast casts playing in slow motion when encoding in software or casting piped video.</li>
+            <li>Fixed transcoded Chromecast casts of 60fps video stalling when encoding in software.</li>
+            <li>Fixed Chromecast casts of files whose type can't be detected, such as some .m2ts videos, doing nothing; they now play with transcoding on or show an error.</li>
+            <li>Fixed the CLI waiting forever after a Chromecast cast failed to load instead of exiting with the error.</li>
+            <li>Fixed devices jumping to different rows in the device list as new devices were found.</li>
+            <li>Fixed file names containing hidden text-direction characters showing misleading, reversed titles.</li>
+            <li>Desktop App: Choosing None for subtitles now stops DLNA TVs from showing a video's embedded subtitles.</li>
+            <li>Desktop App: Improved how quickly the file picker responds when selecting, searching and scrolling in large folders.</li>
+            <li>Desktop App: Fixed Cast Desktop failing to start with FFmpeg 9.</li>
+            <li>Desktop App: Fixed the window freezing while opening or skipping to media on a slow network share or disk.</li>
+            <li>Desktop App: Fixed keyboard shortcuts not working after clicking the device list, a toggle, a dropdown or the seek bar.</li>
+            <li>Desktop App: Fixed volume and mute controlling the DLNA device that was playing instead of the one selected in the device list.</li>
+            <li>Desktop App: Fixed Next and Previous selecting a video without playing it when the selected Chromecast was idle.</li>
+            <li>Desktop App: Fixed a subtitle file being ignored when dropped together with a video while another video was already selected.</li>
+            <li>Desktop App: Fixed the seek bar staying at the old position after a transcoded DLNA cast ended if you had jumped to another point in the video.</li>
+            <li>Desktop App: Fixed the file picker's list view going blank when scrolling with the arrow keys.</li>
+            <li>macOS: Improved the Cast Desktop error to explain how to allow screen recording when the permission is missing.</li>
+            <li>Android: Fixed the seek bar being squeezed to a small sliver next to the playback times.</li>
+            <li>Android: Fixed the stop and volume buttons being pushed off the screen while casting an image.</li>
+            <li>Web UI: Fixed pause, seek, volume and other controls failing with "operation busy" while a cast was still starting.</li>
+          </ul>
+        </description>
+        <url type="details">https://github.com/alexballas/go2tv/releases/tag/v3.0.0</url>
+      </release>
       <release version="2.10.1" date="2026-12-08" type="stable">
         <description>
           <ul>

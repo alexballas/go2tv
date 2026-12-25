@@ -88,39 +88,7 @@ func SubtitlesReaderForPlaybackContext(ctx context.Context, source io.Reader, ex
 		return nil, err
 	}
 	// Strip ASS overrides and map {\anN} before seek so settings survive retime.
-	data = sanitizeReceiverWebVTT(data)
-	if seekSeconds <= 0 {
-		return data, nil
-	}
-
-	text := strings.ReplaceAll(string(data), "\r\n", "\n")
-	trailing := strings.HasSuffix(text, "\n")
-	blocks := splitWebVTTBlocks(text)
-	kept := make([]string, 0, len(blocks))
-	offset := int64(seekSeconds) * 1000
-	for _, block := range blocks {
-		// Comments and style blocks may contain text resembling cue timings.
-		if isWebVTTMetadataFirstLine(block) {
-			kept = append(kept, block)
-			continue
-		}
-		match := webVTTCueTiming.FindStringSubmatchIndex(block)
-		if match != nil {
-			start := webVTTMilliseconds(block[match[2]:match[3]]) - offset
-			end := webVTTMilliseconds(block[match[4]:match[5]]) - offset
-			if end <= 0 {
-				continue
-			}
-			timing := webVTTTimestamp(max(start, 0)) + " --> " + webVTTTimestamp(end) + block[match[6]:match[7]]
-			block = block[:match[0]] + timing + block[match[1]:]
-		}
-		kept = append(kept, block)
-	}
-	out := strings.Join(kept, "\n\n")
-	if trailing && !strings.HasSuffix(out, "\n") {
-		out += "\n"
-	}
-	return []byte(out), nil
+	return shiftWebVTT(sanitizeReceiverWebVTT(data), int64(seekSeconds)*1000), nil
 }
 
 // ConvertASSReaderToSRT converts ASS/SSA captions for DLNA renderers.

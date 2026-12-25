@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/internal/mediamodel"
-	"go2tv.app/go2tv/v2/internal/playback"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/internal/mediamodel"
+	"go2tv.app/go2tv/v3/internal/playback"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 func newAudioTrackController(t *testing.T, protocol string) (*Controller, *fakeServer) {

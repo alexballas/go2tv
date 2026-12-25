@@ -4,8 +4,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/metadata"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 type artworkCacheEntry struct {

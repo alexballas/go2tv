@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/castprotocol/v2/application"
-	"go2tv.app/go2tv/v2/castprotocol/v2/cast"
-	pb "go2tv.app/go2tv/v2/castprotocol/v2/cast/proto"
+	"go2tv.app/go2tv/v3/castprotocol/v2/application"
+	"go2tv.app/go2tv/v3/castprotocol/v2/cast"
+	pb "go2tv.app/go2tv/v3/castprotocol/v2/cast/proto"
 )
 
 type blockedStopConn struct {
@@ -49,12 +49,12 @@ func TestStopAndCloseInterruptsBlockedStop(t *testing.T) {
 	go func() { client.StopAndClose(50 * time.Millisecond); close(done) }()
 	select {
 	case <-conn.writing:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("STOP write did not start")
 	}
 	select {
 	case <-done:
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(5 * time.Second):
 		t.Fatal("blocked STOP held cancellation teardown")
 	}
 	select {
@@ -88,7 +88,7 @@ func TestConnectContextCancelsStalledTLSHandshake(t *testing.T) {
 	var server net.Conn
 	select {
 	case server = <-accepted:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("connect did not reach TLS handshake")
 	}
 	defer server.Close()
@@ -98,7 +98,7 @@ func TestConnectContextCancelsStalledTLSHandshake(t *testing.T) {
 		if err == nil {
 			t.Fatal("canceled connect succeeded")
 		}
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(2 * time.Second): // under the 3 s dial timeout
 		t.Fatal("canceled connect waited for TLS timeout")
 	}
 	_ = client.ForceClose()

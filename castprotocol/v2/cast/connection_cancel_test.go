@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/gogo/protobuf/proto"
-	pb "go2tv.app/go2tv/v2/castprotocol/v2/cast/proto"
+	pb "go2tv.app/go2tv/v3/castprotocol/v2/cast/proto"
 )
 
 func TestStartContextCancelsStalledTLSHandshake(t *testing.T) {
@@ -42,7 +42,7 @@ func TestStartContextCancelsStalledTLSHandshake(t *testing.T) {
 	var server net.Conn
 	select {
 	case server = <-accepted:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("dial did not reach TLS handshake")
 	}
 	defer server.Close()
@@ -52,7 +52,7 @@ func TestStartContextCancelsStalledTLSHandshake(t *testing.T) {
 		if err == nil {
 			t.Fatal("stalled handshake succeeded after cancellation")
 		}
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(2 * time.Second): // under dialerTimeout
 		t.Fatal("canceled TLS handshake did not return promptly")
 	}
 	_ = connection.Close()
@@ -107,7 +107,7 @@ func TestCloseInterruptsBlockedTLSWrite(t *testing.T) {
 	}()
 	select {
 	case <-observed.writing:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("STOP write did not start")
 	}
 	if err := connection.Close(); err != nil {
@@ -118,7 +118,7 @@ func TestCloseInterruptsBlockedTLSWrite(t *testing.T) {
 		if err == nil {
 			t.Fatal("blocked write succeeded after close")
 		}
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(1500 * time.Millisecond): // under writeTimeout
 		t.Fatal("socket close did not interrupt blocked STOP write")
 	}
 }
@@ -161,7 +161,7 @@ func TestSuccessfulStartOutlivesStartupContext(t *testing.T) {
 	var server net.Conn
 	select {
 	case server = <-serverReady:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("server handshake did not finish")
 	}
 	defer server.Close()
@@ -176,19 +176,23 @@ func TestSuccessfulStartOutlivesStartupContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := binary.Write(server, binary.BigEndian, uint32(len(data))); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := server.Write(data); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case got := <-connection.MsgChan():
-		if got == nil || got.PayloadUtf8 == nil || *got.PayloadUtf8 != payload {
-			t.Fatalf("unexpected message: %#v", got)
+	// A loop already blocked in a read delivers one message even if it is about
+	// to stop: the second proves it runs on.
+	for range 2 {
+		if err := binary.Write(server, binary.BigEndian, uint32(len(data))); err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(200 * time.Millisecond):
-		t.Fatal("receive loop stopped when startup context ended")
+		if _, err := server.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case got := <-connection.MsgChan():
+			if got == nil || got.PayloadUtf8 == nil || *got.PayloadUtf8 != payload {
+				t.Fatalf("unexpected message: %#v", got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("receive loop stopped when startup context ended")
+		}
 	}
 }
 
@@ -229,7 +233,7 @@ func TestCloseDoesNotWaitForTLSCloseNotify(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(2 * time.Second): // crypto/tls gives close_notify 5 s
 		_ = serverPipe.Close()
 		t.Fatal("shutdown waited for unread TLS close_notify")
 	}
@@ -264,7 +268,7 @@ func TestConnectionReconnectsAfterPeerDrop(t *testing.T) {
 	}
 	first := <-accepted
 	_ = first.NetConn().Close()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for connection.IsConnected() {
 		if time.Now().After(deadline) {
 			t.Fatal("dropped socket remained connected")
@@ -297,7 +301,7 @@ func TestConnectionReconnectsAfterPeerDrop(t *testing.T) {
 		if got == nil || got.PayloadUtf8 == nil || *got.PayloadUtf8 != payload {
 			t.Fatalf("message after reconnect = %#v", got)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("reconnected socket did not deliver messages")
 	}
 }

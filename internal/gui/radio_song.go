@@ -8,10 +8,10 @@ import (
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
-	"go2tv.app/go2tv/v2/internal/radiometadata"
-	"go2tv.app/go2tv/v2/metadata"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/internal/radiometadata"
+	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 type radioSongState struct {
@@ -186,6 +186,7 @@ func (s *FyneScreen) applyRadioSongTitle(generation uint64, mediaURL, title stri
 	s.mu.Unlock()
 	s.refreshRadioSongView()
 	// DLNA renderers read titles from the relayed stream's ICY metadata.
+	// AirPlay has no title channel: the title stays in go2tv's display.
 	if client := s.chromecastSessionClient(); client != nil {
 		go func() { s.logRadioError("track title", client.SetTrackTitle(title)) }()
 	}

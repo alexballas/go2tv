@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // Relative skip steps shared by every surface: back 10s, forward 30s.

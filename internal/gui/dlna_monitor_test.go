@@ -19,10 +19,10 @@ import (
 
 	"github.com/alexballas/refyne/v2"
 
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/internal/playback"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/internal/playback"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 func newDLNARecoveryScreen(t *testing.T) *FyneScreen {
@@ -332,7 +332,7 @@ func TestDLNAUIHandoffCanLeaveURLSource(t *testing.T) {
 	next, _ := queue.Item(1)
 	fyne.DoAndWait(func() {
 		s.ExternalMediaURL.SetChecked(true)
-		if err := setCurrentMediaPathOnUI(s, next.Path()); err != nil {
+		if err := setCurrentMediaPathNoProbe(s, next.Path()); err != nil {
 			t.Fatal(err)
 		}
 		if s.ExternalMediaURL.Checked || s.mediafile != next.Path() {
@@ -416,5 +416,36 @@ func TestDLNAPlayingQueuesMissingGaplessSuccessorOnce(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if got := queued.Load(); got != 1 {
 		t.Fatalf("SetNextAVTransportURI sent %d times, want once", got)
+	}
+}
+
+func TestDLNAFinishedTranscodeResetsTimeline(t *testing.T) {
+	s := newDLNARecoveryScreen(t)
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+	}))
+	t.Cleanup(renderer.Close)
+	s.tvdata.ControlURL, s.tvdata.EventURL = renderer.URL, renderer.URL
+	s.tvdata.Transcode = true
+	s.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
+	s.setActiveDevice(s.selectedDevice)
+	// A transcode seek leaves the restart offset behind once playback runs.
+	s.ffmpegSeek = 600
+	fyne.DoAndWait(func() {
+		s.SlideBar.SetValue(90)
+		_ = s.CurrentPos.Set("00:54:00")
+		_ = s.EndPos.Set("01:00:00")
+	})
+	session := s.prepareDLNAMonitor(s.serverStopCTX, s.tvdata)
+	session.handleMonitorEvent(playback.MonitorEvent{Terminal: playback.TerminalFinished, DLNAStopped: true}, 0)
+	fyne.DoAndWait(func() {})
+	if err := s.waitDLNATeardown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fyne.DoAndWait(func() {})
+	current, _ := s.CurrentPos.Get()
+	end, _ := s.EndPos.Get()
+	if s.SlideBar.Value != 0 || current != "00:00:00" || end != "00:00:00" || s.ffmpegSeek != 0 {
+		t.Fatalf("finished media left timeline at value=%v %s/%s ffmpegSeek=%d", s.SlideBar.Value, current, end, s.ffmpegSeek)
 	}
 }

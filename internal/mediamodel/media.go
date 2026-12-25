@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 type MediaKind string
@@ -81,6 +83,13 @@ type QueueItem struct {
 	mediaKind    MediaKind
 }
 
+// QueueDisplayPath returns the path to show for a local file: the host path
+// behind a Flatpak document-portal mount, with bidi controls stripped so a
+// crafted name cannot spoof how it renders.
+func QueueDisplayPath(path string) string {
+	return metadata.StripBidiControls(queueHostPath(path))
+}
+
 func NewQueueItem(source string) (QueueItem, bool) {
 	path, err := filepath.Abs(source)
 	if err != nil {
@@ -108,6 +117,7 @@ func NewQueueReference(name, parent string, kind MediaKind) (QueueItem, bool) {
 	if name == "" || kind == MediaKindUnknown {
 		return QueueItem{}, false
 	}
+	name, parent = metadata.StripBidiControls(name), metadata.StripBidiControls(parent)
 	return QueueItem{id: randomID(), displayPath: name, baseName: name, parentFolder: parent, mediaKind: kind}, true
 }
 

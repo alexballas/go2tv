@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/internal/mediamodel"
-	"go2tv.app/go2tv/v2/internal/playback"
-	"go2tv.app/go2tv/v2/metadata"
+	"go2tv.app/go2tv/v3/internal/mediamodel"
+	"go2tv.app/go2tv/v3/internal/playback"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 type autoplayTimer struct {
@@ -443,15 +443,57 @@ func TestAutoplayKeepsActiveRenderer(t *testing.T) {
 	}
 }
 
-func TestChromecastAutoplayLostStatusOpensFreshConnection(t *testing.T) {
-	device := playback.Device{ID: "cast", Protocol: "Chromecast"}
+func TestReceiverAutoplayLostStatusOpensFreshConnection(t *testing.T) {
+	tt := []string{"Chromecast", "AirPlay"}
+	for _, protocol := range tt {
+		t.Run(protocol, func(t *testing.T) {
+			device := playback.Device{ID: "cast", Protocol: protocol}
+			c, log, factory := newTestController(device)
+			defer c.Close()
+			awaitDevices(t, c, 1)
+			c.SelectDevice(context.Background(), Mutation{}, device.ID)
+			addTestQueue(t, c,
+				testMedia("a.mp3", mediamodel.MediaKindAudio),
+				testMedia("b.mp3", mediamodel.MediaKindAudio),
+			)
+			queued, _ := c.Snapshot(context.Background())
+			if result := c.SetPolicy(context.Background(), PolicyRequest{Policy: Policy{AutoPlayNext: true, ImageDurationSeconds: 10}}); !result.OK() {
+				t.Fatal(result)
+			}
+			if result := c.Play(context.Background(), PlayRequest{QueueItemID: queued.Queue[0].ID}); !result.OK() {
+				t.Fatal(result)
+			}
+			factory.mu.Lock()
+			factory.opened[0].closeErr = errors.New("connection lost")
+			factory.mu.Unlock()
+			playing, _ := c.Snapshot(context.Background())
+			c.HandleMonitorEvent(context.Background(), playback.MonitorEvent{
+				Generation: playing.Generation,
+				Terminal:   playback.TerminalFinished,
+				Err:        errors.New("status lost"),
+			})
+			awaitAutoplaySnapshot(t, c, func(snapshot Snapshot) bool {
+				return snapshot.Generation > playing.Generation && snapshot.HasSession && snapshot.Queue[1].IsActive
+			})
+			events := log.snapshot()
+			if count(events, "open:cast") != 2 || count(events, "load-existing:cast") != 0 || count(events, "stop:cast") != 0 {
+				t.Fatalf("dead connection reused: %v", events)
+			}
+		})
+	}
+}
+
+// AirPlay prepares media per item, so the session is kept but the media
+// server restarts rather than adding a route.
+func TestAirPlayAutoplayLoadsOnExistingSession(t *testing.T) {
+	device := playback.Device{ID: "ap", Protocol: "AirPlay"}
 	c, log, factory := newTestController(device)
 	defer c.Close()
 	awaitDevices(t, c, 1)
 	c.SelectDevice(context.Background(), Mutation{}, device.ID)
 	addTestQueue(t, c,
-		testMedia("a.mp3", mediamodel.MediaKindAudio),
-		testMedia("b.mp3", mediamodel.MediaKindAudio),
+		testMedia("a.jpg", mediamodel.MediaKindImage),
+		testMedia("b.mp4", mediamodel.MediaKindVideo),
 	)
 	queued, _ := c.Snapshot(context.Background())
 	if result := c.SetPolicy(context.Background(), PolicyRequest{Policy: Policy{AutoPlayNext: true, ImageDurationSeconds: 10}}); !result.OK() {
@@ -460,21 +502,21 @@ func TestChromecastAutoplayLostStatusOpensFreshConnection(t *testing.T) {
 	if result := c.Play(context.Background(), PlayRequest{QueueItemID: queued.Queue[0].ID}); !result.OK() {
 		t.Fatal(result)
 	}
-	factory.mu.Lock()
-	factory.opened[0].closeErr = errors.New("connection lost")
-	factory.mu.Unlock()
 	playing, _ := c.Snapshot(context.Background())
-	c.HandleMonitorEvent(context.Background(), playback.MonitorEvent{
-		Generation: playing.Generation,
-		Terminal:   playback.TerminalFinished,
-		Err:        errors.New("status lost"),
-	})
+	c.HandleMonitorEvent(context.Background(), playback.MonitorEvent{Generation: playing.Generation, Terminal: playback.TerminalFinished})
 	awaitAutoplaySnapshot(t, c, func(snapshot Snapshot) bool {
 		return snapshot.Generation > playing.Generation && snapshot.HasSession && snapshot.Queue[1].IsActive
 	})
+	factory.mu.Lock()
+	opened, title := len(factory.opened), factory.opened[0].load.Metadata.Title
+	factory.mu.Unlock()
 	events := log.snapshot()
-	if count(events, "open:cast") != 2 || count(events, "load-existing:cast") != 0 {
-		t.Fatalf("dead connection reused: %v", events)
+	if opened != 1 || count(events, "load-existing:ap") != 1 || count(events, "close:ap") != 0 || title != "b.mp4" {
+		t.Fatalf("session not reused: opened=%d title=%q events=%v", opened, title, events)
+	}
+	stopIndex, loadIndex := slices.Index(events, "server:stop"), slices.Index(events, "load-existing:ap")
+	if count(events, "server:start:ap") != 2 || count(events, "server:add-media:ap") != 0 || stopIndex < 0 || stopIndex > loadIndex {
+		t.Fatalf("media server not restarted per item: %v", events)
 	}
 }
 
@@ -695,19 +737,39 @@ func TestTerminalCleanupFencesReplay(t *testing.T) {
 	if stopping.PlaybackState != "STOPPING" || stopping.HasSession {
 		t.Fatalf("cleanup state = %#v", stopping)
 	}
-	if result := c.Stop(context.Background(), Mutation{}); result.Code != CodeBusy {
-		t.Fatalf("stop during cleanup = %#v", result)
-	}
-	if result := c.Play(context.Background(), PlayRequest{}); result.Code != CodeBusy {
-		t.Fatalf("replay during cleanup = %#v", result)
+	// Commands during cleanup wait for it, then run in order.
+	stopped, replayed := make(chan Result, 1), make(chan Result, 1)
+	go func() { stopped <- c.Stop(context.Background(), Mutation{}) }()
+	awaitParked(t, c, 1)
+	go func() { replayed <- c.Play(context.Background(), PlayRequest{}) }()
+	awaitParked(t, c, 2)
+	if snapshot, _ := c.Snapshot(context.Background()); snapshot.PlaybackState != "STOPPING" || snapshot.HasSession {
+		t.Fatalf("replay started during cleanup: %#v", snapshot)
 	}
 	close(factory.stopBlock)
-	awaitAutoplaySnapshot(t, c, func(snapshot Snapshot) bool {
-		return snapshot.PlaybackState == "STOPPED"
-	})
-	if result := c.Play(context.Background(), PlayRequest{}); !result.OK() {
-		t.Fatal(result)
+	if result := <-stopped; !result.OK() {
+		t.Fatalf("stop after cleanup = %#v", result)
 	}
+	if result := <-replayed; !result.OK() {
+		t.Fatalf("replay after cleanup = %#v", result)
+	}
+	if snapshot, _ := c.Snapshot(context.Background()); snapshot.PlaybackState != "PLAYING" {
+		t.Fatalf("state after replay = %q", snapshot.PlaybackState)
+	}
+}
+
+// awaitParked waits until n commands wait for the running mutation.
+func awaitParked(t *testing.T, c *Controller, n int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var got int
+		if _, err := c.callActor(context.Background(), nil, func(s *actorState) { got = len(s.parked) }); err == nil && got >= n {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("%d commands did not park", n)
 }
 
 func TestReplacementIgnoresCanceledSessionTerminal(t *testing.T) {
@@ -1020,40 +1082,45 @@ func TestImageAutoplayTimerFollowsPolicy(t *testing.T) {
 	}
 }
 
-func TestChromecastImageTimerWaitsForRenderer(t *testing.T) {
-	device := playback.Device{ID: "image", Protocol: "Chromecast"}
-	log := &eventLog{}
-	clock := newAutoplayClock()
-	c := New(Config{
-		Discovery:        newFakeDiscovery(device),
-		TransportFactory: &fakeFactory{log: log},
-		MediaServer:      &fakeServer{log: log},
-		Clock:            clock,
-		OperationTimeout: time.Second,
-	})
-	defer c.Close()
-	awaitDevices(t, c, 1)
-	c.SelectDevice(context.Background(), Mutation{}, device.ID)
-	addTestQueue(t, c,
-		testMedia("a.jpg", mediamodel.MediaKindImage),
-		testMedia("b.mp3", mediamodel.MediaKindAudio),
-	)
-	queued, _ := c.Snapshot(context.Background())
-	c.SetPolicy(context.Background(), PolicyRequest{Policy: Policy{AutoPlayNext: true, ImageDurationSeconds: 5}})
-	if result := c.Play(context.Background(), PlayRequest{QueueItemID: queued.Queue[0].ID}); !result.OK() {
-		t.Fatal(result)
+func TestReceiverImageTimerWaitsForRenderer(t *testing.T) {
+	tt := []string{"Chromecast", "AirPlay"}
+	for _, protocol := range tt {
+		t.Run(protocol, func(t *testing.T) {
+			device := playback.Device{ID: "image", Protocol: protocol}
+			log := &eventLog{}
+			clock := newAutoplayClock()
+			c := New(Config{
+				Discovery:        newFakeDiscovery(device),
+				TransportFactory: &fakeFactory{log: log},
+				MediaServer:      &fakeServer{log: log},
+				Clock:            clock,
+				OperationTimeout: time.Second,
+			})
+			defer c.Close()
+			awaitDevices(t, c, 1)
+			c.SelectDevice(context.Background(), Mutation{}, device.ID)
+			addTestQueue(t, c,
+				testMedia("a.jpg", mediamodel.MediaKindImage),
+				testMedia("b.mp3", mediamodel.MediaKindAudio),
+			)
+			queued, _ := c.Snapshot(context.Background())
+			c.SetPolicy(context.Background(), PolicyRequest{Policy: Policy{AutoPlayNext: true, ImageDurationSeconds: 5}})
+			if result := c.Play(context.Background(), PlayRequest{QueueItemID: queued.Queue[0].ID}); !result.OK() {
+				t.Fatal(result)
+			}
+			playing, _ := c.Snapshot(context.Background())
+			if controllerImageTimerArmed(t, c) {
+				t.Fatal("image timer armed before renderer status")
+			}
+			handleControllerMonitor(t, c, playback.MonitorEvent{Generation: playing.Generation, State: "BUFFERING"})
+			if controllerImageTimerArmed(t, c) {
+				t.Fatal("bare buffering armed image timer")
+			}
+			handleControllerMonitor(t, c, playback.MonitorEvent{Generation: playing.Generation, State: "BUFFERING", ImageReady: true})
+			if !controllerImageTimerArmed(t, c) {
+				t.Fatal("ready image timer not armed")
+			}
+			_ = waitAutoplayTimer(t, clock)
+		})
 	}
-	playing, _ := c.Snapshot(context.Background())
-	if controllerImageTimerArmed(t, c) {
-		t.Fatal("image timer armed before renderer status")
-	}
-	handleControllerMonitor(t, c, playback.MonitorEvent{Generation: playing.Generation, State: "BUFFERING"})
-	if controllerImageTimerArmed(t, c) {
-		t.Fatal("bare buffering armed image timer")
-	}
-	handleControllerMonitor(t, c, playback.MonitorEvent{Generation: playing.Generation, State: "BUFFERING", ImageReady: true})
-	if !controllerImageTimerArmed(t, c) {
-		t.Fatal("ready image timer not armed")
-	}
-	_ = waitAutoplayTimer(t, clock)
 }

@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/castprotocol/v2/application"
-	"go2tv.app/go2tv/v2/castprotocol/v2/cast"
-	pb "go2tv.app/go2tv/v2/castprotocol/v2/cast/proto"
-	"go2tv.app/go2tv/v2/metadata"
+	"go2tv.app/go2tv/v3/castprotocol/v2/application"
+	"go2tv.app/go2tv/v3/castprotocol/v2/cast"
+	pb "go2tv.app/go2tv/v3/castprotocol/v2/cast/proto"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 // replacingReceiverConn plays session 1 and keeps reporting it for a few

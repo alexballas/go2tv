@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 type ChromecastURLPolicy struct {
@@ -38,7 +38,10 @@ func ChromecastTranscodeEnabled(requested bool, mediaURL, mediaType string) bool
 		return false
 	}
 
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(mediaType)), "video/")
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	// "/" is an undetected sniff (m2ts, raw AC-3...): the receiver can't take
+	// it as-is, but FFmpeg can.
+	return mediaType == "/" || strings.HasPrefix(mediaType, "video/")
 }
 
 func ChromecastSubtitlePath(subtitlesPath string) (string, bool) {

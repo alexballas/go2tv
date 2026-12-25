@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/internal/managedsession"
+	"go2tv.app/go2tv/v3/internal/managedsession"
 )
 
 func wireDevice(name, endpoint string) managedsession.Device {
@@ -123,7 +123,19 @@ func TestManagedDiscoveryRefreshCoalesces(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	// Let the remaining callers join the outstanding request.
-	time.Sleep(50 * time.Millisecond)
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		d.mu.Lock()
+		joined := d.pending.waiters
+		d.mu.Unlock()
+		if joined == callers {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d callers joined the request, want %d", joined, callers)
+		}
+		time.Sleep(time.Millisecond)
+	}
 
 	d.ApplyRefreshResult(requestID, 9, []managedsession.Device{wireDevice("A", "http://192.168.1.20:1400/a.xml")}, "")
 	for range callers {
@@ -243,6 +255,20 @@ func TestManagedDiscoveryCloseDuringRefreshSend(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Refresh did not return")
+	}
+}
+
+// The child runs no discovery: the pairing id, announced mode, deviceid and
+// model from the parent are all it knows about an AirPlay receiver.
+func TestManagedDiscoveryCarriesAirPlayPairing(t *testing.T) {
+	t.Parallel()
+	d := newManagedDiscovery(func(string) error { return nil })
+	d.ApplySnapshot(1, []managedsession.Device{{Name: "Mac", Protocol: "AirPlay", Endpoint: "http://192.168.1.30:7000", PairingID: "PSI-1", PairingMode: "transient",
+		DeviceID: "AA:BB:CC:DD:EE:FF", Model: "ShairportSync"}})
+	snapshot := d.Snapshot()
+	if len(snapshot) != 1 || snapshot[0].PairingID != "PSI-1" || snapshot[0].PairingMode != "transient" ||
+		snapshot[0].DeviceID != "AA:BB:CC:DD:EE:FF" || snapshot[0].Model != "ShairportSync" {
+		t.Fatalf("snapshot = %+v, want the parent's pairing id, mode, deviceid and model", snapshot)
 	}
 }
 

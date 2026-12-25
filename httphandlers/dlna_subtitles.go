@@ -6,10 +6,11 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // PrepareDLNASubtitles makes direct-play receiver captions available as SRT.
@@ -65,4 +66,30 @@ func PrepareDLNASubtitles(ctx context.Context, subtitleURL string, subtitles any
 	parsed.Path = strings.TrimSuffix(parsed.Path, filepath.Ext(parsed.Path)) + ".srt"
 	parsed.RawPath = ""
 	return parsed.String(), converted, nil
+}
+
+// noSubtitlesSRT is a valid SRT whose only cue starts after any real media
+// ends. DLNA has no "subtitles off" flag, so a direct-play TV shows the
+// file's default embedded track unless an external one is advertised.
+const noSubtitlesSRT = "1\n99:00:00,000 --> 99:00:01,000\n.\n\n"
+
+// DLNANoSubtitles swaps the no-caption URL (path "/.") of a direct-play video
+// for a route next to the media serving a never-shown SRT, so the TV hides
+// its embedded tracks. ok is false when the URL stays: not video, or already
+// captioned.
+func DLNANoSubtitles(mediaURL, subtitleURL, mediaType string) (string, []byte, bool) {
+	if !strings.HasPrefix(mediaType, "video/") {
+		return subtitleURL, nil, false
+	}
+	subs, err := url.Parse(subtitleURL)
+	if err != nil || subs.Path != "/." {
+		return subtitleURL, nil, false
+	}
+	media, err := url.Parse(mediaURL)
+	if err != nil {
+		return subtitleURL, nil, false
+	}
+	subs.Path = path.Join(path.Dir(media.Path), "go2tv-no-subtitles.srt")
+	subs.RawPath = ""
+	return subs.String(), []byte(noSubtitlesSRT), true
 }

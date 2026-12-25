@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/internal/managedsession"
+	"go2tv.app/go2tv/v3/internal/managedsession"
 )
 
 type managedHarness struct {

@@ -18,10 +18,11 @@ import (
 	"time"
 	"unicode"
 
-	"go2tv.app/go2tv/v2/internal/mkvsubs"
-	"go2tv.app/go2tv/v2/internal/playback"
-	"go2tv.app/go2tv/v2/internal/radiometadata"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/internal/mkvsubs"
+	"go2tv.app/go2tv/v3/internal/playback"
+	"go2tv.app/go2tv/v3/internal/radiometadata"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 const tokenBytes = 32
@@ -31,7 +32,11 @@ var (
 	ErrNotStarted     = errors.New("media server not started")
 	ErrOpenRequired   = errors.New("media opener required")
 	ErrTargetRequired = errors.New("renderer target required")
+	ErrDirRequired    = errors.New("media directory required")
 )
+
+// protocolAirPlay targets get true MIME types, Range and no DLNA headers.
+const protocolAirPlay = "AirPlay"
 
 // TranscodeFunc streams transcoded output. It must stop when ctx is canceled.
 type TranscodeFunc func(context.Context, http.ResponseWriter, io.ReadCloser, playback.ServerRequest) error
@@ -46,6 +51,14 @@ type Config struct {
 type activeRequest struct {
 	cancel context.CancelFunc
 	closer io.Closer
+	path   string
+}
+
+func (a activeRequest) stop() {
+	a.cancel()
+	if a.closer != nil {
+		_ = a.closer.Close()
+	}
 }
 
 type route struct {
@@ -59,6 +72,21 @@ type route struct {
 	artwork   bool
 	handler   http.Handler
 	live      *playback.LiveSource
+	// dir serves an AirPlay HLS work dir under path (a prefix).
+	dir string
+	// hls serves a Chromecast HLS job under path (a prefix).
+	hls *utils.ChromecastHLS
+}
+
+// prefixed reports a route serving named files under path.
+func (r route) prefixed() bool {
+	return r.dir != "" || r.hls != nil
+}
+
+// produced reports server-produced output, which is deleted right after
+// removal: AirPlay's, or a Chromecast HLS job's.
+func (r route) produced() bool {
+	return r.prefixed() || r.request.Target.Protocol == protocolAirPlay
 }
 
 // Server owns one renderer-facing listener and one playback session at a time.
@@ -104,6 +132,17 @@ func (s *Server) Start(ctx context.Context, request playback.ServerRequest) (pla
 	if request.Media == nil && request.Live == nil {
 		return playback.MediaRoute{}, ErrOpenRequired
 	}
+	return s.start(ctx, request, true)
+}
+
+// Listen starts the listener for target without a media route. AirPlay
+// media is produced first and added with AddMedia or AddDirectory.
+func (s *Server) Listen(ctx context.Context, target playback.Device) error {
+	_, err := s.start(ctx, playback.ServerRequest{Target: target}, false)
+	return err
+}
+
+func (s *Server) start(ctx context.Context, request playback.ServerRequest, withMedia bool) (playback.MediaRoute, error) {
 	listenAddr := s.cfg.ListenAddr
 	if listenAddr == "" {
 		var err error
@@ -136,12 +175,15 @@ func (s *Server) Start(ctx context.Context, request playback.ServerRequest) (pla
 	s.routes = make(map[string]route)
 	s.byID = make(map[string]string)
 	s.active = make(map[uint64]activeRequest)
-	mediaRoute, err := s.newMediaRouteLocked(request)
-	if err != nil {
-		s.resetLocked()
-		_ = listener.Close()
-		s.mu.Unlock()
-		return playback.MediaRoute{}, err
+	var mediaRoute route
+	if withMedia {
+		mediaRoute, err = s.newMediaRouteLocked(request)
+		if err != nil {
+			s.resetLocked()
+			_ = listener.Close()
+			s.mu.Unlock()
+			return playback.MediaRoute{}, err
+		}
 	}
 	var subtitleRoute route
 	if request.Subtitle != nil && !request.BurnSubtitle {
@@ -206,6 +248,9 @@ func (s *Server) Start(ctx context.Context, request playback.ServerRequest) (pla
 
 	select {
 	case <-ready:
+		if !withMedia {
+			return playback.MediaRoute{}, nil
+		}
 		result := playback.MediaRoute{URL: base + mediaRoute.path, ID: mediaRoute.id}
 		if subtitleRoute.path != "" {
 			result.SubtitleURL = base + subtitleRoute.path
@@ -338,6 +383,66 @@ func (s *Server) AddArtwork(ctx context.Context, mediaType string, contents []by
 	return s.Add(ctx, playback.RouteRequest{MediaType: mediaType, Contents: contents})
 }
 
+// AddDirectory serves the files of an AirPlay HLS work dir under one
+// revocable prefix. The returned URL ends in "/"; append a file name.
+func (s *Server) AddDirectory(_ context.Context, dir string) (playback.MediaRoute, error) {
+	if dir == "" {
+		return playback.MediaRoute{}, ErrDirRequired
+	}
+	return s.addPrefixRoute(route{dir: dir})
+}
+
+// AddChromecastHLS serves an on-demand Chromecast HLS job under one
+// revocable prefix. The returned URL ends in "/"; append the playlist name.
+// The caller closes the job after removing the route.
+func (s *Server) AddChromecastHLS(_ context.Context, job *utils.ChromecastHLS) (playback.MediaRoute, error) {
+	return s.addPrefixRoute(route{hls: job})
+}
+
+// addPrefixRoute mounts r under a fresh token below the HLS prefix.
+func (s *Server) addPrefixRoute(r route) (playback.MediaRoute, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.listener == nil {
+		return playback.MediaRoute{}, ErrNotStarted
+	}
+	token, err := randomToken(s.cfg.Rand)
+	if err != nil {
+		return playback.MediaRoute{}, fmt.Errorf("hls token: %w", err)
+	}
+	r.id, err = randomToken(s.cfg.Rand)
+	if err != nil {
+		return playback.MediaRoute{}, fmt.Errorf("route id: %w", err)
+	}
+	r.path = s.hlsPrefixLocked() + token + "/"
+	s.routes[r.path] = r
+	s.byID[r.id] = r.path
+	return playback.MediaRoute{URL: "http://" + s.listener.Addr().String() + r.path, ID: r.id}, nil
+}
+
+func (s *Server) hlsPrefixLocked() string {
+	return "/renderer/" + s.session + "/hls/"
+}
+
+// lookupLocked finds the route of urlPath; name is the file inside an HLS
+// directory route.
+func (s *Server) lookupLocked(urlPath string) (r route, name string, ok bool) {
+	if r, ok = s.routes[urlPath]; ok {
+		return r, "", !r.prefixed()
+	}
+	prefix := s.hlsPrefixLocked()
+	rest, found := strings.CutPrefix(urlPath, prefix)
+	if s.session == "" || !found {
+		return route{}, "", false
+	}
+	token, name, found := strings.Cut(rest, "/")
+	if !found {
+		return route{}, "", false
+	}
+	r, ok = s.routes[prefix+token+"/"]
+	return r, name, ok && r.prefixed()
+}
+
 func (s *Server) Remove(_ context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -351,7 +456,16 @@ func (s *Server) Remove(_ context.Context, id string) error {
 			return nil
 		}
 	}
+	removed := s.routes[path]
 	delete(s.routes, path)
+	// Produced output is deleted right after removal: release its files.
+	if removed.produced() {
+		for _, active := range s.active {
+			if active.path == path {
+				active.stop()
+			}
+		}
+	}
 	return nil
 }
 
@@ -364,10 +478,7 @@ func (s *Server) Stop(_ context.Context) error {
 	listener := s.listener
 	httpServer := s.http
 	for _, active := range s.active {
-		active.cancel()
-		if active.closer != nil {
-			_ = active.closer.Close()
-		}
+		active.stop()
 	}
 	s.routes = make(map[string]route)
 	s.byID = make(map[string]string)
@@ -459,7 +570,7 @@ func (s *Server) newBytesRouteLocked(purpose, mediaType string, contents []byte)
 
 func (s *Server) serveHTTP(w http.ResponseWriter, request *http.Request) {
 	s.mu.Lock()
-	r, ok := s.routes[request.URL.Path]
+	r, name, ok := s.lookupLocked(request.URL.Path)
 	if !ok {
 		s.mu.Unlock()
 		http.NotFound(w, request)
@@ -468,7 +579,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, request *http.Request) {
 	ctx, cancel := context.WithCancel(request.Context())
 	s.next++
 	requestID := s.next
-	s.active[requestID] = activeRequest{cancel: cancel}
+	s.active[requestID] = activeRequest{cancel: cancel, path: r.path}
 	s.mu.Unlock()
 	defer func() {
 		cancel()
@@ -477,8 +588,21 @@ func (s *Server) serveHTTP(w http.ResponseWriter, request *http.Request) {
 		s.mu.Unlock()
 	}()
 
+	if r.produced() {
+		// Remove deletes produced output: fail writes stalled on the receiver.
+		defer httphandlers.FailWritesOnCancel(ctx, w)()
+	}
+
 	if r.handler != nil {
 		r.handler.ServeHTTP(w, request.WithContext(ctx))
+		return
+	}
+	if r.dir != "" {
+		httphandlers.ServeAirPlayHLSFile(w, request.WithContext(ctx), r.dir, name)
+		return
+	}
+	if r.hls != nil {
+		httphandlers.ServeChromecastHLS(w, request.WithContext(ctx), r.hls, name)
 		return
 	}
 	switch request.Method {
@@ -488,19 +612,22 @@ func (s *Server) serveHTTP(w http.ResponseWriter, request *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	airplay := r.request.Target.Protocol == protocolAirPlay
 	wireMediaType := r.mediaType
-	if r.request.Target.Protocol != "Chromecast" {
+	if r.request.Target.Protocol != "Chromecast" && !airplay {
 		wireMediaType = utils.DLNAResourceMediaType(r.mediaType, r.request.Transcode)
 	}
 	if wireMediaType != "" {
 		w.Header().Set("Content-Type", wireMediaType)
-		w.Header().Set("transferMode.dlna.org", utils.DLNATransferMode(wireMediaType))
-		w.Header().Set("realTimeInfo.dlna.org", "DLNA.ORG_TLAG=*")
+		if !airplay {
+			w.Header().Set("transferMode.dlna.org", utils.DLNATransferMode(wireMediaType))
+			w.Header().Set("realTimeInfo.dlna.org", "DLNA.ORG_TLAG=*")
+		}
 	}
 	if r.request.Target.Protocol == "Chromecast" {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 	}
-	if request.Header.Get("getcontentFeatures.dlna.org") == "1" {
+	if request.Header.Get("getcontentFeatures.dlna.org") == "1" && !airplay {
 		w.Header().Set("contentFeatures.dlna.org", utils.BuildDLNAContentFeatures(utils.DLNAContentFeaturesOptions{
 			ByteSeek:  !r.request.Transcode && (r.open != nil || r.contents != nil),
 			Converted: r.request.Transcode,
@@ -534,7 +661,8 @@ func (s *Server) serveHTTP(w http.ResponseWriter, request *http.Request) {
 		s.active[requestID] = active
 	}
 	s.mu.Unlock()
-	if r.request.Transcode && strings.Contains(r.mediaType, "video") {
+	// AirPlay output is produced before it is served.
+	if r.request.Transcode && !airplay && strings.Contains(r.mediaType, "video") {
 		if s.cfg.Transcode == nil {
 			http.Error(w, "transcoding unavailable", http.StatusServiceUnavailable)
 			return

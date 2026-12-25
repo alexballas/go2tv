@@ -244,7 +244,7 @@ func exifOrientation(segment []byte) int {
 		return 0
 	}
 	ifd := int(order.Uint32(tiff[4:8]))
-	if ifd < 8 || ifd+2 > len(tiff) {
+	if ifd < 8 || ifd > len(tiff)-2 { // no ifd+2: wraps negative on 32-bit int
 		return 0
 	}
 	count := int(order.Uint16(tiff[ifd : ifd+2]))

@@ -8,7 +8,7 @@ import (
 	"net"
 	"time"
 
-	"go2tv.app/go2tv/v2/castprotocol"
+	"go2tv.app/go2tv/v3/castprotocol"
 )
 
 const chromecastConnectAttempts = 2

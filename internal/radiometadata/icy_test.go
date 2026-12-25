@@ -36,6 +36,13 @@ func TestICYTitlesRespectIntervalsAndMetadataBlocks(t *testing.T) {
 	}
 }
 
+func TestICYTitleStripsBidiControls(t *testing.T) {
+	got, ok := streamTitle([]byte("StreamTitle='\u202Eevil\u202C \u2067שלום\u2069';"))
+	if !ok || got != "evil שלום" {
+		t.Fatalf("streamTitle = %q, %v; want %q", got, ok, "evil שלום")
+	}
+}
+
 func TestICYTruncatedAndOversizedIntervals(t *testing.T) {
 	tt := []struct {
 		name     string

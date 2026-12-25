@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"go2tv.app/go2tv/v2/metadata"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 func TestSetAVTransportSoapBuild(t *testing.T) {
@@ -102,6 +102,41 @@ func TestBuildDIDLLiteMetadataExact(t *testing.T) {
 	}
 	if string(got) != want {
 		t.Fatalf("DIDL = %s, want %s", got, want)
+	}
+}
+
+func TestBuildDIDLLiteStripsBidiControls(t *testing.T) {
+	tt := []struct {
+		name     string
+		mediaURL string
+		meta     metadata.Media
+		want     []string
+	}{
+		{
+			name:     "tag metadata",
+			mediaURL: "http://host/track.mp3",
+			meta:     metadata.Media{Title: "song\u202Egpj.exe", Artist: "\u2067שלום\u2069", Album: "a\u200Fb"},
+			want:     []string{"<dc:title>songgpj.exe</dc:title>", "<upnp:artist>שלום</upnp:artist>", "<upnp:album>ab</upnp:album>"},
+		},
+		{
+			name:     "title from URL path",
+			mediaURL: "http://host/clip%E2%80%AE4pm.exe",
+			want:     []string{"<dc:title>clip4pm.exe</dc:title>"},
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			tv := &TVPayload{MediaURL: tc.mediaURL, MediaType: "audio/mpeg"}
+			got, err := buildDIDLLite(tv, tv.MediaURL, tc.meta)
+			if err != nil {
+				t.Fatalf("buildDIDLLite() error = %v", err)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(string(got), w) {
+					t.Fatalf("DIDL = %s, want it to contain %s", got, w)
+				}
+			}
+		})
 	}
 }
 

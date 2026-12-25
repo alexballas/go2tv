@@ -1,6 +1,6 @@
 package gui
 
-import "go2tv.app/go2tv/v2/devices"
+import "go2tv.app/go2tv/v3/devices"
 
 type playbackPreflightFailure uint8
 
@@ -26,7 +26,8 @@ func playbackPreflight(
 	if !hasMedia {
 		return playbackPreflightMissingMedia
 	}
-	if deviceType == devices.DeviceTypeChromecast {
+	// Only DLNA needs its AVTransport control URL; casts need an address.
+	if deviceType != devices.DeviceTypeDLNA {
 		if deviceAddress == "" {
 			return playbackPreflightMissingDevice
 		}
