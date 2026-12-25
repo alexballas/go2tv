@@ -56,7 +56,7 @@
   </branding>
 
   <releases>
-      <release version="3.0.0" date="2026-12-24" type="stable">
+      <release version="3.0.0" date="2026-12-25" type="stable">
         <description>
           <ul>
             <li>New: AirPlay 2! Cast video, music, photos, radio and torrents to Apple TV, AirPlay 2 smart TVs, Macs and HomePod and other AirPlay 2 speakers, from Linux, Windows, macOS and Android.</li>
