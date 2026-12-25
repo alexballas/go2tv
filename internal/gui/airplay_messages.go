@@ -16,6 +16,32 @@ import (
 	"go2tv.app/go2tv/v3/airplaymedia"
 )
 
+// errAirPlayTranscodeTried marks media refused although transcoded, or with
+// Transcode on: enabling it cannot help.
+var errAirPlayTranscodeTried = errors.New("transcode already tried")
+
+// airplayRefusedError marks err with errAirPlayTranscodeTried when the
+// receiver refused media with tried set.
+func airplayRefusedError(err error, tried bool) error {
+	if tried && (errors.Is(err, airplay.ErrCouldNotPlay) || errors.Is(err, airplay.ErrRefused)) {
+		return fmt.Errorf("%w: %w", errAirPlayTranscodeTried, err)
+	}
+	return err
+}
+
+// airplayRefusedMessage is the message for media the receiver refused, with
+// the receiver's own error code if it gave one.
+func airplayRefusedMessage(err error) string {
+	msg := lang.L("The receiver could not play this media. Enable Transcode and try again.")
+	if errors.Is(err, errAirPlayTranscodeTried) {
+		msg = lang.L("The receiver could not play this media. Restart the receiver and try again, or try another file.")
+	}
+	if re, ok := errors.AsType[*airplay.ReceiverError](err); ok {
+		msg += " " + fmt.Sprintf(lang.L("Receiver error: %d."), re.Code)
+	}
+	return msg
+}
+
 // airplayErrorMessage turns an AirPlay error into what the user can act on.
 // Unknown errors keep their own text.
 func airplayErrorMessage(err error) string {
@@ -63,7 +89,7 @@ func airplayErrorMessage(err error) string {
 	case errors.Is(err, airplaymedia.ErrFFmpegRequired):
 		return lang.L("This media needs FFmpeg to play over AirPlay. Install it or set its path in Settings.")
 	case errors.Is(err, airplay.ErrCouldNotPlay), errors.Is(err, airplay.ErrRefused):
-		return lang.L("The receiver could not play this media. Enable Transcode and try again.")
+		return airplayRefusedMessage(err)
 	case errors.Is(err, airplaycast.ErrVolumeUnsupported):
 		return lang.L("This receiver does not allow volume control over AirPlay.")
 	case errors.Is(err, airplay.ErrConnectionLost), errors.Is(err, airplay.ErrReceiverGone),

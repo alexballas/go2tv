@@ -52,6 +52,20 @@ type Status struct {
 // Ended reports whether playback stopped, for whatever reason.
 func (s Status) Ended() bool { return s.State == "stopped" || s.Failed }
 
+// ReceiverError is the error a receiver reported for an item. It comes
+// wrapped with ErrCouldNotPlay.
+type ReceiverError struct {
+	Code   int
+	Domain string // may be empty
+}
+
+func (e *ReceiverError) Error() string {
+	if e.Domain == "" {
+		return fmt.Sprintf("receiver error %d", e.Code)
+	}
+	return fmt.Sprintf("receiver error %d %s", e.Code, e.Domain)
+}
+
 // startVerdict is the receiver's answer to a queued item: decided with a nil
 // err once it plays, else why it will not.
 func (s Status) startVerdict() (decided bool, err error) {
@@ -63,7 +77,7 @@ func (s Status) startVerdict() (decided bool, err error) {
 	case s.Failed && s.Reason == "itemRemoved":
 		return true, ErrRefused
 	case s.Failed && s.ErrorCode != 0:
-		return true, fmt.Errorf("%w (receiver error %d %s)", ErrCouldNotPlay, s.ErrorCode, s.ErrorDomain)
+		return true, fmt.Errorf("%w (%w)", ErrCouldNotPlay, &ReceiverError{Code: s.ErrorCode, Domain: s.ErrorDomain})
 	case s.Failed:
 		return true, ErrCouldNotPlay
 	case s.State == "stopped":

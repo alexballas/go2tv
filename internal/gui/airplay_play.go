@@ -330,7 +330,7 @@ func airplayStartItem(ctx context.Context, screen *FyneScreen, actionID uint64, 
 	}
 	if err != nil {
 		p.Cleanup()
-		return nil, req, fmt.Errorf("airplayStartItem: %w", err)
+		return nil, req, fmt.Errorf("airplayStartItem: %w", airplayRefusedError(err, req.ForceTranscode || p.Transcoded()))
 	}
 	return p, req, nil
 }

@@ -555,13 +555,15 @@ func TestWaitStarted(t *testing.T) {
 		name   string
 		events []map[string]any
 		want   error
+		// wantCode is the receiver error code the caller must see.
+		wantCode int
 	}{
 		{name: "playing", events: []map[string]any{{"type": "playbackState", "name": "loading"}, {"type": "playbackState", "name": "playing"}}},
 		{name: "paused, then playing", events: []map[string]any{{"type": "playbackState", "name": "paused"}, {"type": "playbackState", "name": "playing"}}},
 		// macOS parks HDR HLS it cannot start as paused (verified live).
 		{name: "paused before ever playing", events: []map[string]any{{"type": "playbackState", "name": "paused"}}, want: ErrStartTimeout},
 		{name: "stopped before start", events: []map[string]any{{"type": "playbackState", "name": "stopped"}}, want: ErrRefused},
-		{name: "error event", events: []map[string]any{{"type": "error", "error": map[string]any{"code": -12847, "domain": "AVFoundationErrorDomain"}}}, want: ErrCouldNotPlay},
+		{name: "error event", events: []map[string]any{{"type": "error", "error": map[string]any{"code": -12847, "domain": "AVFoundationErrorDomain"}}}, want: ErrCouldNotPlay, wantCode: -12847},
 		{name: "failed to play to end", events: []map[string]any{{"type": "notification", "name": "itemFailedToPlayToEnd"}}, want: ErrCouldNotPlay},
 		{name: "removed before start", events: []map[string]any{{"type": "notification", "name": "itemRemoved"}}, want: ErrRefused},
 		{
@@ -585,6 +587,10 @@ func TestWaitStarted(t *testing.T) {
 			err := s.WaitStarted(context.Background())
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("WaitStarted = %v, want %v", err, tc.want)
+			}
+			var re *ReceiverError
+			if errors.As(err, &re); tc.wantCode != 0 && (re == nil || re.Code != tc.wantCode) {
+				t.Fatalf("WaitStarted = %v, want receiver code %d", err, tc.wantCode)
 			}
 			if errors.Is(tc.want, ErrStartTimeout) && !errors.Is(err, ErrCouldNotPlay) {
 				t.Fatalf("timeout %v does not read as ErrCouldNotPlay", err)

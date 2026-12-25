@@ -49,6 +49,11 @@ func TestAirPlayErrorMessage(t *testing.T) {
 			want: "The receiver could not load the media from this computer. Check that a firewall is not blocking Go2TV."},
 		{name: "start timeout", err: fmt.Errorf("Load: %w", fmt.Errorf("WaitStarted: %w: %w after 20s", airplay.ErrCouldNotPlay, airplay.ErrStartTimeout)),
 			want: "The receiver could not play this media. Enable Transcode and try again."},
+		// Transcode was tried: never tell the user to enable it.
+		{name: "refused transcoded with receiver code", err: fmt.Errorf("airplayStartItem: %w", airplayRefusedError(fmt.Errorf("Load: %w (%w)", airplay.ErrCouldNotPlay, &airplay.ReceiverError{Code: -12911}), true)),
+			want: "The receiver could not play this media. Restart the receiver and try again, or try another file. Receiver error: -12911."},
+		{name: "unreachable media keeps the firewall hint when transcoded", err: airplayRefusedError(fmt.Errorf("Load: %w", airplay.ErrCannotFetch), true),
+			want: "The receiver could not load the media from this computer. Check that a firewall is not blocking Go2TV."},
 		{name: "image without ffmpeg", err: fmt.Errorf("Prepare: %w", airplaymedia.ErrImageNeedsFFmpeg),
 			want: "AirPlay needs FFmpeg to show images. Install it or set its path in Settings."},
 		{name: "ffmpeg required", err: fmt.Errorf("Prepare: %w", airplaymedia.ErrFFmpegRequired),

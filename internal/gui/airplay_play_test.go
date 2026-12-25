@@ -669,3 +669,60 @@ func TestAirPlayStaleLoadAfterNewerItem(t *testing.T) {
 		t.Fatal("stale item closed the newer item's client")
 	}
 }
+
+// A receiver refusing the media and its transcoded retry must not leave the
+// user told to enable Transcode.
+func TestAirPlayRefusedRetryMessage(t *testing.T) {
+	const (
+		enable  = "The receiver could not play this media. Enable Transcode and try again. Receiver error: -12911."
+		restart = "The receiver could not play this media. Restart the receiver and try again, or try another file. Receiver error: -12911."
+	)
+	tt := []struct {
+		name string
+		// transcode is the user's Transcode setting; fallback allows a retry.
+		transcode, fallback bool
+		want                string
+	}{
+		{name: "automatic transcode refused too", fallback: true, want: restart},
+		{name: "Transcode on", transcode: true, want: restart},
+		{name: "never transcoded", want: enable},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			screen := newQueueMediaSelectionTestScreen()
+			device := devType{id: "psi", name: "TV", addr: "http://192.0.2.10:7000", deviceType: devices.DeviceTypeAirPlay}
+			store := airplaycreds.NewPrefsStore(mapPrefs{}, "")
+			if err := store.Save(testAirPlayRecord(t, device.id)); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			screen.airplayStore = store
+			withAirPlaySeams(t, func(context.Context, string, airplay.Auth, airplay.Options) (airplaycast.Session, error) {
+				s := &startFakeAirPlaySession{fakeAirPlaySession: newFakeAirPlaySession()}
+				s.waitStarted = func() error {
+					return fmt.Errorf("WaitStarted: %w (%w)", airplay.ErrCouldNotPlay, &airplay.ReceiverError{Code: -12911})
+				}
+				return s, nil
+			}, nil)
+			oldPrepare := airplayPrepare
+			t.Cleanup(func() { airplayPrepare = oldPrepare })
+			airplayPrepare = func(_ context.Context, req airplaymedia.Request) (*airplaymedia.Prepared, error) {
+				return &airplaymedia.Prepared{
+					Form: airplaymedia.FormDirectURL, URL: "http://media.example/movie.mp4", MediaType: "video/mp4",
+					PlayType: airplay.MediaTypeFile, SubtitleTrack: -1,
+					TranscodeFallback: tc.fallback && !req.ForceTranscode,
+				}, nil
+			}
+			client := newAirPlayClient(screen, device, nil)
+			if err := client.Connect(context.Background()); err != nil {
+				t.Fatalf("Connect: %v", err)
+			}
+			t.Cleanup(func() { _ = client.ForceClose() })
+
+			_, _, err := airplayStartItem(context.Background(), screen, screen.nextChromecastActionID(), device, client,
+				airplayPlayInput{MediaURL: "http://media.example/movie.mp4", External: true, Transcode: tc.transcode})
+			if got := airplayErrorMessage(err); got != tc.want {
+				t.Fatalf("message = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

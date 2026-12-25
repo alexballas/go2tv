@@ -383,6 +383,8 @@
     "This file is not a playable media file.": "This file is not a playable media file.",
     "This Dolby Vision video needs FFmpeg 6.1 or newer to play over AirPlay. Update FFmpeg or set its path in Settings.": "This Dolby Vision video needs FFmpeg 6.1 or newer to play over AirPlay. Update FFmpeg or set its path in Settings.",
     "The receiver could not play this media. Enable Transcode and try again.": "The receiver could not play this media. Enable Transcode and try again.",
+    "The receiver could not play this media. Restart the receiver and try again, or try another file.": "The receiver could not play this media. Restart the receiver and try again, or try another file.",
+    "Receiver error: %d.": "Receiver error: %d.",
     "This receiver does not allow volume control over AirPlay.": "This receiver does not allow volume control over AirPlay.",
     "The connection to the AirPlay receiver was lost.": "The connection to the AirPlay receiver was lost.",
     "Pair with the AirPlay receiver to cast to it.": "Pair with the AirPlay receiver to cast to it.",

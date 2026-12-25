@@ -383,6 +383,8 @@
     "This file is not a playable media file.": "此文件不是可播放的媒体文件。",
     "This Dolby Vision video needs FFmpeg 6.1 or newer to play over AirPlay. Update FFmpeg or set its path in Settings.": "此杜比视界视频需要 FFmpeg 6.1 或更高版本才能通过 AirPlay 播放。请更新 FFmpeg 或在设置中设定其路径。",
     "The receiver could not play this media. Enable Transcode and try again.": "接收器无法播放此媒体。请启用转码后重试。",
+    "The receiver could not play this media. Restart the receiver and try again, or try another file.": "接收器无法播放此媒体。请重启接收器后重试，或尝试其他文件。",
+    "Receiver error: %d.": "接收器错误：%d。",
     "This receiver does not allow volume control over AirPlay.": "此接收器不允许通过 AirPlay 控制音量。",
     "The connection to the AirPlay receiver was lost.": "与 AirPlay 接收器的连接已断开。",
     "Pair with the AirPlay receiver to cast to it.": "请先与 AirPlay 接收器配对再投放。",
