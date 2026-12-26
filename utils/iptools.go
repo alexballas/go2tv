@@ -5,7 +5,6 @@ import (
 	"net"
 	"net/url"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -45,7 +44,12 @@ func URLtoListenIPandPort(u string) (string, error) {
 		return "", fmt.Errorf("URLtoListenIPandPort UDP call error: %w", err)
 	}
 
-	ipToListen, _, _ := strings.Cut(conn.LocalAddr().String(), ":")
+	defer conn.Close()
+
+	ipToListen, _, err := net.SplitHostPort(conn.LocalAddr().String())
+	if err != nil {
+		return "", fmt.Errorf("URLtoListenIPandPort local address error: %w", err)
+	}
 	portToListen, err := checkAndPickPort(ipToListen, 3500)
 	if err != nil {
 		return "", fmt.Errorf("URLtoListenIPandPort port error: %w", err)

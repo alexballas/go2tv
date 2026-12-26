@@ -55,6 +55,29 @@ func TestURLtoListenIPandPort(t *testing.T) {
 	}
 }
 
+func TestURLtoListenIPandPortIPv6(t *testing.T) {
+	probe, err := net.ListenPacket("udp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback: %v", err)
+	}
+	probe.Close()
+
+	out, err := URLtoListenIPandPort("http://[::1]:7000/")
+	if err != nil {
+		t.Fatalf("URLtoListenIPandPort: %v", err)
+	}
+	host, port, err := net.SplitHostPort(out)
+	if err != nil {
+		t.Fatalf("not host:port: %q: %v", out, err)
+	}
+	if host != "::1" {
+		t.Fatalf("host = %q, want ::1", host)
+	}
+	if n, _ := strconv.Atoi(port); n < 3500 || n > 4500 {
+		t.Fatalf("port = %s, want 3500-4500", port)
+	}
+}
+
 func TestCheckAndPickPort(t *testing.T) {
 	tt := []struct {
 		name     string
