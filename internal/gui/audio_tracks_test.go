@@ -3,11 +3,14 @@
 package gui
 
 import (
+	"os/exec"
 	"path/filepath"
 	"testing"
 
+	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/widget"
 
+	"go2tv.app/go2tv/v3/devices"
 	"go2tv.app/go2tv/v3/utils"
 )
 
@@ -108,6 +111,94 @@ func TestAudioTrackFollowsTranscodeAndFFmpeg(t *testing.T) {
 	if s.audioPicker.objects[0].Visible() || transcode.Checked || s.castAudioFor(movie) != 0 {
 		t.Fatal("track probed with the previous FFmpeg survived a path change")
 	}
+}
+
+// A full re-encode costs AirPlay casts their 4K and HDR, so only the user's own
+// Transcode may cause one, not one go2tv turned on.
+func TestAirPlayTranscodesOnlyOnRequest(t *testing.T) {
+	newScreen := func(t *testing.T, device string) (*FyneScreen, string) {
+		s, _ := newMediaCardTestScreen(t)
+		s.TranscodeCheckBox = widget.NewCheck("", func(on bool) {
+			s.Transcode = on
+			s.audioTranscodeToggled(on)
+		})
+		movie := filepath.Join(t.TempDir(), "movie.mkv")
+		if err := selectTestMedia(s, movie); err != nil {
+			t.Fatal(err)
+		}
+		s.audio.mu.Lock()
+		s.audio.tracks = []utils.AudioTrack{{Number: 1, Default: true}, {Number: 2}}
+		s.audio.mu.Unlock()
+		s.selectedDeviceType = device
+		s.refreshAudioPicker()
+		return s, movie
+	}
+	selectDevice := func(s *FyneScreen, device string) {
+		s.selectedDeviceType = device
+		s.syncTranscodeForDevice()
+	}
+	want := func(t *testing.T, s *FyneScreen, movie string, box bool, track int, transcode bool) {
+		t.Helper()
+		gotTrack, gotTranscode := s.airplayAudioCast(movie, s.Transcode)
+		if s.TranscodeCheckBox.Checked != box || gotTrack != track || gotTranscode != transcode {
+			t.Fatalf("box=%v track=%d transcode=%v, want %v %d %v", s.TranscodeCheckBox.Checked, gotTrack, gotTranscode, box, track, transcode)
+		}
+	}
+
+	t.Run("another audio track", func(t *testing.T) {
+		s, movie := newScreen(t, devices.DeviceTypeAirPlay)
+		s.audioPicker.selectWidget.SetSelectedIndex(1)
+		want(t, s, movie, false, 2, false)
+		s.TranscodeCheckBox.SetChecked(true)
+		want(t, s, movie, true, 2, true)
+		s.TranscodeCheckBox.SetChecked(false)
+		want(t, s, movie, false, 2, false)
+	})
+	t.Run("audio track chosen for another device", func(t *testing.T) {
+		s, movie := newScreen(t, devices.DeviceTypeDLNA)
+		s.audioPicker.selectWidget.SetSelectedIndex(1)
+		selectDevice(s, devices.DeviceTypeAirPlay)
+		want(t, s, movie, false, 2, false)
+		selectDevice(s, devices.DeviceTypeDLNA)
+		if !s.TranscodeCheckBox.Checked {
+			t.Fatal("DLNA does not show the Transcode its audio track needs")
+		}
+	})
+	t.Run("Chromecast needed Transcode", func(t *testing.T) {
+		if _, err := exec.LookPath("ffmpeg"); err != nil {
+			t.Skip("ffmpeg not installed")
+		}
+		s, _ := newScreen(t, devices.DeviceTypeChromecast)
+		s.ffmpegPath, s.videoFormats = "ffmpeg", []string{".mkv"}
+		movie := filepath.Join(t.TempDir(), "mpeg4.mkv")
+		if out, err := exec.Command("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=d=1:s=64x64", "-c:v", "mpeg4", movie).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg: %v: %s", err, out)
+		}
+		if err := selectTestMedia(s, movie); err != nil {
+			t.Fatal(err)
+		}
+		s.checkChromecastCompatibility()
+		s.workers.wait()
+		fyne.DoAndWait(func() {})
+		if !s.TranscodeCheckBox.Checked {
+			t.Fatal("Chromecast check did not turn Transcode on")
+		}
+		selectDevice(s, devices.DeviceTypeAirPlay)
+		want(t, s, movie, false, 0, false)
+	})
+	t.Run("user's choice survives a device change", func(t *testing.T) {
+		s, movie := newScreen(t, devices.DeviceTypeDLNA)
+		s.TranscodeCheckBox.SetChecked(true)
+		selectDevice(s, devices.DeviceTypeAirPlay)
+		want(t, s, movie, true, 0, true)
+	})
+	t.Run("running cast keeps its setting", func(t *testing.T) {
+		s, movie := newScreen(t, devices.DeviceTypeDLNA)
+		s.audioPicker.selectWidget.SetSelectedIndex(1)
+		s.State = "Playing"
+		selectDevice(s, devices.DeviceTypeAirPlay)
+		want(t, s, movie, true, 2, false)
+	})
 }
 
 // castAudioFor resolves a cast without the user's Transcode choice.

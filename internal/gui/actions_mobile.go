@@ -1350,7 +1350,7 @@ func airplayMobileFileInput(ctx context.Context, screen *FyneScreen) (airplayPla
 		screen.resolveCurrentMobileGUIArtwork(screen.mediafile, mediaType, media)
 	}
 	audioMedia, _ := screen.audioTrackMedia()
-	audioTrack, transcode := screen.audioCast(audioMedia, mediaTranscodeEnabled(screen, mediaType) && !isAudioMediaType(mediaType))
+	audioTrack, transcode := screen.airplayAudioCast(audioMedia, mediaTranscodeEnabled(screen, mediaType) && !isAudioMediaType(mediaType))
 	start := computeChromecastResumeStart(0, screen.prepareResumeSession(mediaType))
 	in := airplayPlayInput{
 		MediaType:  mediaType,

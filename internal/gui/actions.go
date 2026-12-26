@@ -1500,7 +1500,7 @@ func desktopAirPlayInput(ctx context.Context, screen *FyneScreen) (airplayPlayIn
 	screen.clearResumeSession()
 	screen.captureChromecastSubtitleSettings()
 	audioMedia, _ := screen.audioTrackMedia()
-	audioTrack, transcode := screen.audioCast(audioMedia, screen.Transcode)
+	audioTrack, transcode := screen.airplayAudioCast(audioMedia, screen.Transcode)
 	in := airplayPlayInput{Burn: screen.castBurnSubtitles, Transcode: transcode, AudioTrack: audioTrack}
 	if screen.Screencast {
 		if err := screen.validateFFmpeg(); err != nil {
