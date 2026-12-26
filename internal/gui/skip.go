@@ -124,11 +124,24 @@ func seekToPosition(s *FyneScreen, seconds int) {
 // seconds, on the device that plays it: another one may be selected by now.
 // Call it off the UI thread.
 func restartDLNATranscode(s *FyneScreen, tv *soapcalls.TVPayload, seconds int) {
-	// Stopping forgets the active device.
-	target := autoPlayPlaybackTarget(s)
+	target := s.dlnaCastTarget(tv)
+	restart, stops := s.seekRestarts.Add(1), s.stopRequests.Load()
 	s.ffmpegSeek = seconds
 	s.dlnaSeekRestart = true
 	tv.Log().Debug("", "Method", "DLNATranscodeSeek", "Action", "Restart", "Offset", seconds)
 	stopActionSync(s)
-	s.playAfterCompatibilityCheck(target)
+	if s.seekRestarts.Load() != restart {
+		return // a newer seek takes over
+	}
+	if s.stopRequests.Load() != stops {
+		// The user pressed Stop while the renderer answered ours. Finish what
+		// that left out for a restart, such as resetting the timeline.
+		s.dlnaSeekRestart = false
+		stopActionInternal(s, false)
+		return
+	}
+	if !s.playAfterCompatibilityCheck(target) && s.seekRestarts.Load() == restart {
+		// A later cast must not start here.
+		s.ffmpegSeek, s.dlnaSeekRestart = 0, false
+	}
 }

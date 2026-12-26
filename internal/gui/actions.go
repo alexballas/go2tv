@@ -1066,6 +1066,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 		}
 		screen.mediaDuration = mediaDuration
 		screen.dlnaQueueMu.Lock()
+		screen.dlnaCastDevice = target.device
 		if screen.rtmpServerCheck != nil && screen.rtmpServerCheck.Checked {
 			// The playlist route is exact, so it shadows the /rtmp/ directory
 			// handler: serve the live on-disk playlist, not the display label.
@@ -1175,6 +1176,9 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 			// Something failed when sent Play1 to the TV.
 			// Just force the user to re-select a device.
 			fyne.Do(func() {
+				if screen.selectedDevice.addr != target.device.addr {
+					return
+				}
 				lsize := screen.DeviceList.Length()
 				for i := 0; i <= lsize; i++ {
 					screen.DeviceList.Unselect(lsize - 1)
@@ -2870,6 +2874,7 @@ func previewmedia(screen *FyneScreen) {
 }
 
 func stopAction(screen *FyneScreen) {
+	screen.stopRequests.Add(1)
 	screen.cancelDLNAFollowup()
 	screen.cancelPendingTorrentPlayback()
 	if screen.stopPlaybackStartup() {

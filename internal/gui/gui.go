@@ -175,6 +175,9 @@ type FyneScreen struct {
 	audioPicker              audioPicker
 	skips                    skipState
 	dlnaSeekRestart          bool
+	dlnaCastDevice           devType       // the device tvdata is for
+	stopRequests             atomic.Uint64 // stops other than a restart's own
+	seekRestarts             atomic.Uint64
 	imageAutoSkipTimeout     int
 	Transcode                bool
 	Screencast               bool

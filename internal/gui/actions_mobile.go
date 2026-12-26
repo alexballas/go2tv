@@ -328,12 +328,13 @@ func playAction(screen *FyneScreen) {
 
 // playAfterCompatibilityCheck casts to target, which need not be the selected
 // device. Android has no Chromecast check to wait for.
-func (s *FyneScreen) playAfterCompatibilityCheck(target playbackTarget) {
+func (s *FyneScreen) playAfterCompatibilityCheck(target playbackTarget) bool {
 	var claimed bool
 	fyne.DoAndWait(func() { claimed = claimMobilePlayback(s) })
 	if claimed {
 		playMobileAction(s, &target, false)
 	}
+	return claimed
 }
 
 // replaceAction loads over a playing Chromecast session instead of toggling pause.
@@ -474,11 +475,13 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 		return
 	}
 	setPlayPauseView("", screen)
-	deviceType := screen.selectedDeviceType
-	if restart != nil {
-		deviceType = restart.device.deviceType
+	deviceType := func() string {
+		if restart != nil {
+			return restart.device.deviceType
+		}
+		return screen.selectedDeviceType
 	}
-	castDevice := deviceType == devices.DeviceTypeChromecast || deviceType == devices.DeviceTypeAirPlay
+	castDevice := deviceType() == devices.DeviceTypeChromecast || deviceType() == devices.DeviceTypeAirPlay
 	if err := prepareMobileSubtitles(screen, startupCtx, castDevice); err != nil {
 		if !errors.Is(err, context.Canceled) {
 			check(w, err)
@@ -488,12 +491,13 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 	}
 	streamCtx, detachStream := playbackStreamContext(startupCtx)
 	defer detachStream()
-	if deviceType == devices.DeviceTypeChromecast {
+	// Read again: another device may be selected while subtitles are extracted.
+	if deviceType() == devices.DeviceTypeChromecast {
 		actionID := screen.nextChromecastActionID()
 		chromecastPlayAction(screen, actionID, startupCtx, replace)
 		return
 	}
-	if deviceType == devices.DeviceTypeAirPlay {
+	if deviceType() == devices.DeviceTypeAirPlay {
 		airplayMobilePlay(screen, startupCtx)
 		return
 	}
@@ -685,6 +689,7 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 		}
 	}
 
+	screen.dlnaCastDevice = target.device
 	screen.tvdata = &soapcalls.TVPayload{
 		ControlURL:                  target.controlURL,
 		EventURL:                    target.eventURL,
@@ -746,6 +751,9 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 		// Something failed when sent Play1 to the TV.
 		// Just force the user to re-select a device.
 		fyne.Do(func() {
+			if screen.selectedDevice.addr != target.device.addr {
+				return
+			}
 			lsize := screen.DeviceList.Length()
 			for i := 0; i <= lsize; i++ {
 				screen.DeviceList.Unselect(lsize - 1)
@@ -984,6 +992,7 @@ func removeTempFile(path *string) {
 }
 
 func stopAction(screen *FyneScreen) {
+	screen.stopRequests.Add(1)
 	screen.cancelMobilePlayback()
 	if screen.stopPlaybackStartup() {
 		screen.syncTranscodeAfterCast()
