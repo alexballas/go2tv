@@ -3,6 +3,7 @@
 package gui
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/alexballas/refyne/v2"
@@ -25,10 +26,12 @@ func TestStartingCastOwnsSession(t *testing.T) {
 	}
 
 	want("idle", false)
-	_, finishStartup, ok := s.beginPlaybackStartup("movie.mp4")
+	_, finish, ok := s.beginPlaybackStartup("movie.mp4")
 	if !ok {
 		t.Fatal("startup refused")
 	}
+	finishStartup := sync.OnceFunc(finish)
+	t.Cleanup(func() { finishStartup(); s.updateScreenState("Stopped") }) // workers end on failure too
 	want("waiting for the renderer's reply", true)
 	// The renderer took the media; playback is not confirmed yet.
 	s.watchDLNAStartup(&soapcalls.TVPayload{}, defaultDLNAStartupWait)
