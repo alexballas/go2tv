@@ -20,6 +20,7 @@ import (
 	"go2tv.app/go2tv/v3/internal/playback"
 	"go2tv.app/go2tv/v3/internal/radiometadata"
 	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/soapcalls"
 	"go2tv.app/go2tv/v3/utils"
 )
 
@@ -1514,7 +1515,7 @@ type callbackStopSuppressor interface {
 
 func (c *Controller) playIO(ctx context.Context, operation *playOperation, target playback.Device, item mediamodel.QueueItem, media MediaRef, old *activeSession, request PlayRequest, response chan<- Result, transcode bool, subtitle SubtitleRef, audioTrack int, gapless *gaplessCandidate, automaticTorrentSubtitles, burnSubtitles bool, imageDuration time.Duration) {
 	generation := operation.generation
-	ioCtx, timeoutCancel := operationContext(ctx, request.ctx, c.ioTimeout(target))
+	ioCtx, timeoutCancel := operationContext(ctx, request.ctx, c.ioTimeout(target.Protocol))
 	defer timeoutCancel()
 	live := media.Live
 	airplay := target.Protocol == protocolAirPlay
@@ -1870,12 +1871,27 @@ func retryMessage(name string, sdr bool) string {
 	return "Device could not play " + name + "; retrying with transcoding"
 }
 
-// ioTimeout bounds one load or seek on target.
-func (c *Controller) ioTimeout(target playback.Device) time.Duration {
-	if target.Protocol == protocolAirPlay {
+// ioTimeout bounds one load or seek on a protocol's device.
+func (c *Controller) ioTimeout(protocol string) time.Duration {
+	switch protocol {
+	case protocolAirPlay:
 		return max(c.cfg.OperationTimeout, airplayOperationTimeout)
+	case "DLNA":
+		// A slow Play reply must not eat the time of the other steps.
+		return c.cfg.OperationTimeout + soapcalls.PlayResponseTimeout
 	}
 	return c.cfg.OperationTimeout
+}
+
+// StartTimeout is the longest a play or seek on a protocol's device runs. A
+// caller giving up earlier cancels a start that may still succeed.
+func (c *Controller) StartTimeout(protocol string) time.Duration {
+	limit := c.ioTimeout(protocol)
+	if protocol == protocolAirPlay {
+		// An item the receiver never started is replayed once (airplayRetry).
+		limit *= 2
+	}
+	return limit
 }
 
 // errTranscodeFailed reports a server-side encoder failure behind a
@@ -2587,7 +2603,7 @@ func (c *Controller) Seek(ctx context.Context, request SeekRequest) Result {
 		// produced range; past it the stream restarts at the target.
 		transcoded := active.server.Transcode || airplay != nil && isHLSMediaType(active.load.MediaType)
 		c.goOwned(func() {
-			ioCtx, cancel := operationContext(c.ctx, ctx, c.ioTimeout(active.target))
+			ioCtx, cancel := operationContext(c.ctx, ctx, c.ioTimeout(active.target.Protocol))
 			defer cancel()
 			var err error
 			var result playback.SeekResult

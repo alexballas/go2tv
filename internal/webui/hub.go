@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"go2tv.app/go2tv/v3/devices"
 	"go2tv.app/go2tv/v3/internal/controller"
 )
 
@@ -35,17 +34,17 @@ const (
 	snapshotEvery   = 250 * time.Millisecond
 	// deviceRecheckEvery bounds how stale pairing capabilities can get.
 	deviceRecheckEvery = time.Second
-	// commandWait bounds one browser command.
+	// commandWait bounds one browser command, except starts (hub.commandWait).
 	commandWait = 15 * time.Second
-	// airplayCommandWait covers an AirPlay start: the macOS accept prompt, the
-	// receiver's start verdict and FFmpeg start-up. The controller gives up
-	// at 90s, so its verdict arrives first.
-	airplayCommandWait = 95 * time.Second
+	// startMargin lets the controller's own timeout end a start first, so the
+	// browser gets its verdict.
+	startMargin = 5 * time.Second
 )
 
 type commandFunc func(context.Context, envelope) (controller.Result, map[string]any)
 type snapshotController interface {
 	Snapshot(context.Context) (controller.Snapshot, error)
+	StartTimeout(protocol string) time.Duration
 }
 type hubConfig struct {
 	writeWait     time.Duration
@@ -57,8 +56,8 @@ type hubConfig struct {
 	project func(controller.Snapshot) snapshotDTO
 	// greet returns handler-owned state for a newly connected client.
 	greet func() []outbound
-	// acceptWait bounds how long the reader holds the next command behind an
-	// AirPlay start that has not reached the controller yet.
+	// acceptWait bounds how long the reader holds the next command behind a
+	// start that has not reached the controller yet.
 	acceptWait time.Duration
 }
 
@@ -403,7 +402,7 @@ const maxRunning = 16
 const acceptWait = 2 * time.Second
 
 // dispatch runs a command off the reader, so a command waiting for a load
-// (or an AirPlay start waiting for the receiver) never holds up a Stop sent
+// (or a start waiting for the receiver) never holds up a Stop sent
 // after it. The reader moves on once the controller takes the command in
 // turn, keeping this client's commands in order.
 func (c *client) dispatch(message envelope, wait time.Duration) {
@@ -461,26 +460,27 @@ func (h *hub) fail(id string, err error) controller.Result {
 	return result
 }
 
-// commandWait gives commands that may start or restart AirPlay playback
-// time for the receiver's accept prompt and start verdict.
+// commandWait gives commands that may start or restart playback the time the
+// controller allows it: slow DLNA Play replies, AirPlay accept prompts.
 func (h *hub) commandWait(kind string) time.Duration {
+	wait := commandWait
 	switch kind {
 	case "player.play", "player.seek", "library.play", "library.select_media", "queue.select", "radio.play":
 	default:
-		return commandWait
+		return wait
 	}
 	snapshot, err := h.controller.Snapshot(context.Background())
 	if err != nil {
-		return commandWait
+		return wait
 	}
 	for _, id := range []string{snapshot.ActiveDeviceID, snapshot.SelectedDeviceID} {
 		for _, device := range snapshot.Devices {
-			if id != "" && device.ID == id && device.Protocol == devices.DeviceTypeAirPlay {
-				return airplayCommandWait
+			if id != "" && device.ID == id {
+				wait = max(wait, h.controller.StartTimeout(device.Protocol)+startMargin)
 			}
 		}
 	}
-	return commandWait
+	return wait
 }
 
 func (c *client) enqueueResult(result controller.Result, extra map[string]any) {

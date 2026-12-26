@@ -26,6 +26,8 @@ func (c *countingSnapshotController) Snapshot(context.Context) (controller.Snaps
 	return controller.Snapshot{}, nil
 }
 
+func (*countingSnapshotController) StartTimeout(string) time.Duration { return 0 }
+
 func TestHubDoesNotSnapshotWithoutClients(t *testing.T) {
 	control := &countingSnapshotController{}
 	h := newHubWithConfig(control, nil, hubConfig{snapshotEvery: time.Millisecond})
