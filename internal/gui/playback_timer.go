@@ -27,6 +27,16 @@ func (s *FyneScreen) dlnaPlaybackPending() bool {
 	return s.cancelEnablePlay != nil
 }
 
+// castInProgress reports a cast that plays, is paused or is still starting. It
+// owns the session state, such as tvdata, whichever device is selected.
+func (s *FyneScreen) castInProgress() bool {
+	switch s.getScreenState() {
+	case "Playing", "Paused":
+		return true
+	}
+	return s.playbackStartupPending() || s.dlnaPlaybackPending()
+}
+
 // A successful Play command only acknowledges the request. Keep controls
 // disabled until a callback or transport poll confirms playback.
 func (s *FyneScreen) waitForDLNAPlayback(payload *soapcalls.TVPayload) {
