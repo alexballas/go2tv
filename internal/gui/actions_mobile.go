@@ -307,11 +307,32 @@ func setMobileSubtitleURI(screen *FyneScreen, uri fyne.URI) {
 	screen.tracks.refresh(screen)
 }
 
+func selectedPlaybackTarget(screen *FyneScreen) playbackTarget {
+	return playbackTarget{
+		device:               screen.selectedDevice,
+		controlURL:           screen.controlURL,
+		eventURL:             screen.eventlURL,
+		renderingControlURL:  screen.renderingControlURL,
+		connectionManagerURL: screen.connectionManagerURL,
+		pinnedIP:             screen.pinnedIP,
+	}
+}
+
 func playAction(screen *FyneScreen) {
 	var claimed bool
 	fyne.DoAndWait(func() { claimed = claimMobilePlayback(screen) })
 	if claimed {
-		playMobileAction(screen, false)
+		playMobileAction(screen, nil, false)
+	}
+}
+
+// playAfterCompatibilityCheck casts to target, which need not be the selected
+// device. Android has no Chromecast check to wait for.
+func (s *FyneScreen) playAfterCompatibilityCheck(target playbackTarget) {
+	var claimed bool
+	fyne.DoAndWait(func() { claimed = claimMobilePlayback(s) })
+	if claimed {
+		playMobileAction(s, &target, false)
 	}
 }
 
@@ -320,11 +341,13 @@ func replaceAction(screen *FyneScreen) {
 	var claimed bool
 	fyne.DoAndWait(func() { claimed = claimMobilePlayback(screen) })
 	if claimed {
-		playMobileAction(screen, true)
+		playMobileAction(screen, nil, true)
 	}
 }
 
-func playMobileAction(screen *FyneScreen, replace bool) {
+// playMobileAction toggles the running cast, or starts one on the selected
+// device. A DLNA cast can instead go to the device in restart.
+func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool) {
 	claimCtx := screen.mobilePlaybackContext()
 	finishStartup := func() {}
 	defer func() {
@@ -451,7 +474,11 @@ func playMobileAction(screen *FyneScreen, replace bool) {
 		return
 	}
 	setPlayPauseView("", screen)
-	castDevice := screen.selectedDeviceType == devices.DeviceTypeChromecast || screen.selectedDeviceType == devices.DeviceTypeAirPlay
+	deviceType := screen.selectedDeviceType
+	if restart != nil {
+		deviceType = restart.device.deviceType
+	}
+	castDevice := deviceType == devices.DeviceTypeChromecast || deviceType == devices.DeviceTypeAirPlay
 	if err := prepareMobileSubtitles(screen, startupCtx, castDevice); err != nil {
 		if !errors.Is(err, context.Canceled) {
 			check(w, err)
@@ -461,12 +488,12 @@ func playMobileAction(screen *FyneScreen, replace bool) {
 	}
 	streamCtx, detachStream := playbackStreamContext(startupCtx)
 	defer detachStream()
-	if screen.selectedDeviceType == devices.DeviceTypeChromecast {
+	if deviceType == devices.DeviceTypeChromecast {
 		actionID := screen.nextChromecastActionID()
 		chromecastPlayAction(screen, actionID, startupCtx, replace)
 		return
 	}
-	if screen.selectedDeviceType == devices.DeviceTypeAirPlay {
+	if deviceType == devices.DeviceTypeAirPlay {
 		airplayMobilePlay(screen, startupCtx)
 		return
 	}
@@ -477,7 +504,11 @@ func playMobileAction(screen *FyneScreen, replace bool) {
 	}
 	screen.dlnaSeekRestart = false
 	screen.ffmpegSeek = existingSeek
-	sessionDevice := screen.selectedDevice
+	// One snapshot: another device may be selected while media is prepared.
+	target := selectedPlaybackTarget(screen)
+	if restart != nil {
+		target = *restart
+	}
 
 	// DLNA pause/resume handling for new playback sessions
 	// (active sessions are handled above before device type check)
@@ -502,13 +533,13 @@ func playMobileAction(screen *FyneScreen, replace bool) {
 		return
 	}
 
-	if screen.controlURL == "" {
+	if target.controlURL == "" {
 		check(w, errors.New(lang.L("please select a device")))
 		startAfreshPlayButton(screen)
 		return
 	}
 
-	whereToListen, err := soapcalls.PinnedListenAddress(screen.pinnedIP)
+	whereToListen, err := soapcalls.PinnedListenAddress(target.pinnedIP)
 	check(w, err)
 	if err != nil {
 		startAfreshPlayButton(screen)
@@ -655,11 +686,11 @@ func playMobileAction(screen *FyneScreen, replace bool) {
 	}
 
 	screen.tvdata = &soapcalls.TVPayload{
-		ControlURL:                  screen.controlURL,
-		EventURL:                    screen.eventlURL,
-		RenderingControlURL:         screen.renderingControlURL,
-		ConnectionManagerURL:        screen.connectionManagerURL,
-		PinnedIP:                    screen.pinnedIP,
+		ControlURL:                  target.controlURL,
+		EventURL:                    target.eventURL,
+		RenderingControlURL:         target.renderingControlURL,
+		ConnectionManagerURL:        target.connectionManagerURL,
+		PinnedIP:                    target.pinnedIP,
 		MediaURL:                    "http://" + whereToListen + "/" + utils.ConvertFilename(screen.MediaText.Text),
 		SubtitlesURL:                "http://" + whereToListen + "/" + utils.ConvertFilename(screen.SubsText.Text),
 		CallbackURL:                 "http://" + whereToListen + "/" + callbackPath,
@@ -724,7 +755,7 @@ func playMobileAction(screen *FyneScreen, replace bool) {
 		stopAction(screen)
 		return
 	}
-	screen.setActiveDevice(sessionDevice)
+	screen.setActiveDevice(target.device)
 	if strings.HasPrefix(mediaType, "image/") {
 		screen.updateScreenState("Playing")
 		setPlayPauseView("Pause", screen)
