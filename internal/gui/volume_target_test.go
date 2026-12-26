@@ -58,6 +58,14 @@ func TestSoundControlsFollowSelectedDLNADevice(t *testing.T) {
 				renderingControlURL: renderer("pi"),
 			}
 			tc.press(s)
+			// The press still updates the UI after the call under test.
+			t.Cleanup(func() {
+				waitUI(t, 5*time.Second, func() bool {
+					s.renderGate.mu.Lock()
+					defer s.renderGate.mu.Unlock()
+					return s.renderGate.permits == 0
+				})
+			})
 
 			for {
 				select {
