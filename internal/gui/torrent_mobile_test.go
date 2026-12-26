@@ -72,7 +72,7 @@ func TestMobileReplacementWaitsForTorrentCancellation(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(renderer.Close)
-	s.controlURL, s.eventlURL = renderer.URL, renderer.URL
+	s.controlURL, s.eventlURL, s.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 
 	replacement := torrentTestReplacementImage(t)
 	// Hold cancellation until Play has had a chance to run. A second cancel
@@ -161,7 +161,7 @@ func TestMobileTorrentCancelDuringDLNAStartup(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			}))
 			t.Cleanup(renderer.Close)
-			s.controlURL, s.eventlURL = renderer.URL, renderer.URL
+			s.controlURL, s.eventlURL, s.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 			s.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 			t.Cleanup(func() { stopActionSync(s) })
 			var entered string

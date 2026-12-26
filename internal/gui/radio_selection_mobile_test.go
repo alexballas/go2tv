@@ -53,7 +53,7 @@ func TestMobileRadioCancelsQueuedCast(t *testing.T) {
 			screen.TranscodeCheckBox = widget.NewCheck("Transcode", nil)
 			screen.LoopSelectedCheck = widget.NewCheck("Loop", nil)
 			screen.MediaText.OnChanged = screen.invalidateRadioURL
-			screen.controlURL, screen.eventlURL = renderer.URL, renderer.URL
+			screen.controlURL, screen.eventlURL, screen.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 			screen.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 			screen.selectedDeviceType = devices.DeviceTypeDLNA
 			defer stopActionSync(screen)

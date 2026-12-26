@@ -158,6 +158,7 @@ func selectedChromecastControlClient(screen *FyneScreen) (*castprotocol.CastClie
 func selectedRenderingPayload(screen *FyneScreen) *soapcalls.TVPayload {
 	return &soapcalls.TVPayload{
 		RenderingControlURL: screen.renderingControlURL,
+		PinnedIP:            screen.pinnedIP,
 		LogOutput:           screen.Debug,
 	}
 }
@@ -656,6 +657,7 @@ type playbackTarget struct {
 	eventURL             string
 	renderingControlURL  string
 	connectionManagerURL string
+	pinnedIP             string
 }
 
 func selectedPlaybackTarget(screen *FyneScreen) playbackTarget {
@@ -665,6 +667,7 @@ func selectedPlaybackTarget(screen *FyneScreen) playbackTarget {
 		eventURL:             screen.eventURL,
 		renderingControlURL:  screen.renderingControlURL,
 		connectionManagerURL: screen.connectionManagerURL,
+		pinnedIP:             screen.pinnedIP,
 	}
 }
 
@@ -680,6 +683,7 @@ func activeSessionPlaybackTarget(screen *FyneScreen) (playbackTarget, bool) {
 		target.eventURL = screen.tvdata.EventURL
 		target.renderingControlURL = screen.tvdata.RenderingControlURL
 		target.connectionManagerURL = screen.tvdata.ConnectionManagerURL
+		target.pinnedIP = screen.tvdata.PinnedIP
 	}
 
 	return target, true
@@ -958,7 +962,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 			return
 		}
 
-		whereToListen, err := utils.URLtoListenIPandPort(target.controlURL)
+		whereToListen, err := soapcalls.PinnedListenAddress(target.pinnedIP)
 		check(screen, err)
 		if err != nil {
 			startAfreshPlayButton(screen)
@@ -1106,6 +1110,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 				EventURL:                    target.eventURL,
 				RenderingControlURL:         target.renderingControlURL,
 				ConnectionManagerURL:        target.connectionManagerURL,
+				PinnedIP:                    target.pinnedIP,
 				MediaURL:                    "http://" + whereToListen + "/rtmp/playlist.m3u8",
 				SubtitlesURL:                "http://" + whereToListen + "/rtmp/subs.srt",
 				CallbackURL:                 "http://" + whereToListen + "/" + callbackPath,
@@ -1125,6 +1130,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 				EventURL:                    target.eventURL,
 				RenderingControlURL:         target.renderingControlURL,
 				ConnectionManagerURL:        target.connectionManagerURL,
+				PinnedIP:                    target.pinnedIP,
 				MediaURL:                    "http://" + whereToListen + "/" + utils.ConvertFilename(mediaPath),
 				SubtitlesURL:                "http://" + whereToListen + "/" + utils.ConvertFilename(screen.subsfile),
 				CallbackURL:                 "http://" + whereToListen + "/" + callbackPath,
@@ -1339,7 +1345,7 @@ func dlnaScreencastPlayAction(ctx context.Context, screen *FyneScreen, target pl
 
 	stopScreencastSession(screen)
 
-	whereToListen, err := utils.URLtoListenIPandPort(target.device.addr)
+	whereToListen, err := soapcalls.PinnedListenAddress(target.pinnedIP)
 	if err != nil {
 		check(screen, err)
 		startAfreshPlayButton(screen)
@@ -1376,6 +1382,7 @@ func dlnaScreencastPlayAction(ctx context.Context, screen *FyneScreen, target pl
 		EventURL:                    target.eventURL,
 		RenderingControlURL:         target.renderingControlURL,
 		ConnectionManagerURL:        target.connectionManagerURL,
+		PinnedIP:                    target.pinnedIP,
 		MediaURL:                    "http://" + whereToListen + "/screencast",
 		SubtitlesURL:                "http://" + whereToListen + "/.",
 		CallbackURL:                 "http://" + whereToListen + "/" + callbackPath,
@@ -3351,6 +3358,7 @@ func queueNext(screen *FyneScreen, clear bool) (*soapcalls.TVPayload, error) {
 		EventURL:                    tvdata.EventURL,
 		RenderingControlURL:         tvdata.RenderingControlURL,
 		ConnectionManagerURL:        tvdata.ConnectionManagerURL,
+		PinnedIP:                    tvdata.PinnedIP,
 		MediaURL:                    "http://" + oldMediaURL.Host + queuePrefix + utils.ConvertFilename(fname),
 		SubtitlesURL:                "http://" + oldSubsURL.Host + queuePrefix + utils.ConvertFilename(spath),
 		CallbackURL:                 tvdata.CallbackURL,

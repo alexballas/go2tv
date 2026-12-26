@@ -69,6 +69,7 @@ func TestDLNASkipStopsRendererAfterGaplessPlayback(t *testing.T) {
 				device:     devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA},
 				controlURL: renderer.URL,
 				eventURL:   renderer.URL,
+				pinnedIP:   "127.0.0.1",
 			}
 			skipToMediaPathOnTargetAction(screen, next, target)
 			for _, want := range []string{"Stop", "SetAVTransportURI", "Play"} {

@@ -93,7 +93,7 @@ func TestRadioSwitchContinuesCastOnlyWhenPlaying(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, card := newRadioPlaybackTestScreen(t)
 			renderer, actions := dlnaTestRenderer(t, "PLAYING")
-			s.controlURL, s.eventURL = renderer.URL, renderer.URL
+			s.controlURL, s.eventURL, s.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 			s.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 			station := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "audio/mpeg")
@@ -104,7 +104,7 @@ func TestRadioSwitchContinuesCastOnlyWhenPlaying(t *testing.T) {
 			s.MediaText.SetText("https://station.test/old")
 			if tc.playing {
 				s.State = "Playing"
-				s.tvdata = &soapcalls.TVPayload{ControlURL: renderer.URL}
+				s.tvdata = &soapcalls.TVPayload{ControlURL: renderer.URL, PinnedIP: "127.0.0.1"}
 			}
 			t.Cleanup(func() { stopActionSync(s) })
 			radioWindow(t.Context(), s)
@@ -156,7 +156,7 @@ func TestDLNAStartupGivesUpWhenRendererNeverPlays(t *testing.T) {
 			renderer, actions := dlnaTestRenderer(t, tc.transportState)
 			s.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 			s.setActiveDevice(s.selectedDevice)
-			s.tvdata = &soapcalls.TVPayload{ControlURL: renderer.URL}
+			s.tvdata = &soapcalls.TVPayload{ControlURL: renderer.URL, PinnedIP: "127.0.0.1"}
 			t.Cleanup(func() { stopActionSync(s) })
 			s.watchDLNAStartup(s.tvdata, dlnaStartupWait{interval: 5 * time.Millisecond, timeout: 300 * time.Millisecond, stoppedPolls: 3})
 			waitUI(t, 2*time.Second, func() bool { return !s.dlnaPlaybackPending() && s.ErrorVisible })

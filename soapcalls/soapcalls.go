@@ -53,7 +53,7 @@ func NewTVPayload(o *Options) (*TVPayload, error) {
 		return nil, err
 	}
 
-	listenAddress, err := utils.URLtoListenIPandPort(o.DMR)
+	listenAddress, err := PinnedListenAddress(upnpServicesURLs.PinnedIP)
 	if err != nil {
 		return nil, err
 	}

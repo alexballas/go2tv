@@ -190,7 +190,7 @@ func TestRadioSelectionCancelsQueuedCast(t *testing.T) {
 	screen.SlideBar = &tappedSlider{Slider: widget.NewSlider(0, 100)}
 	screen.CurrentPos, screen.EndPos = binding.NewString(), binding.NewString()
 	screen.TranscodeCheckBox = widget.NewCheck("Transcode", nil)
-	screen.controlURL, screen.eventURL = renderer.URL, renderer.URL
+	screen.controlURL, screen.eventURL, screen.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 	screen.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 	screen.selectedDeviceType = devices.DeviceTypeDLNA
 	defer stopActionSync(screen)
@@ -254,7 +254,7 @@ func TestRadioExplicitCastSurvivesTorrentCleanup(t *testing.T) {
 	screen.SlideBar = &tappedSlider{Slider: widget.NewSlider(0, 100)}
 	screen.CurrentPos, screen.EndPos = binding.NewString(), binding.NewString()
 	screen.TranscodeCheckBox = widget.NewCheck("Transcode", nil)
-	screen.controlURL, screen.eventURL = renderer.URL, renderer.URL
+	screen.controlURL, screen.eventURL, screen.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 	screen.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 	screen.selectedDeviceType = devices.DeviceTypeDLNA
 	defer stopActionSync(screen)

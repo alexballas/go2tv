@@ -261,6 +261,7 @@ func newQueueArtworkTestScreen(t *testing.T, tracks []string) (*FyneScreen, *que
 		SessionQueue: newSessionQueue(items, 0),
 		tvdata: &soapcalls.TVPayload{
 			ControlURL:                  controlServer.URL,
+			PinnedIP:                    "127.0.0.1",
 			MediaURL:                    "http://127.0.0.1:39000/" + filepath.Base(tracks[0]),
 			SubtitlesURL:                "http://127.0.0.1:39000/subtitles.srt",
 			CallbackURL:                 "http://127.0.0.1:39000/callback",

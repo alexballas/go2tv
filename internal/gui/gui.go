@@ -144,6 +144,7 @@ type FyneScreen struct {
 	controlURL               string
 	renderingControlURL      string
 	connectionManagerURL     string
+	pinnedIP                 string // address the control URLs were checked against
 	currentmfolder           string
 	ffmpegPath               string
 	ffmpegSeek               int

@@ -136,7 +136,7 @@ func TestURLPlaybackSurvivesStartupCompletion(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(renderer.Close)
-	s.controlURL, s.eventURL = renderer.URL, renderer.URL
+	s.controlURL, s.eventURL, s.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 	s.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
@@ -233,7 +233,7 @@ func TestDLNAConfirmationCancelsPendingStatusRequest(t *testing.T) {
 			t.Cleanup(renderer.Close)
 			s.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 			s.setActiveDevice(s.selectedDevice)
-			s.tvdata = &soapcalls.TVPayload{ControlURL: renderer.URL}
+			s.tvdata = &soapcalls.TVPayload{ControlURL: renderer.URL, PinnedIP: "127.0.0.1"}
 			t.Cleanup(func() { stopActionSync(s) })
 			s.waitForDLNAPlayback(s.tvdata)
 			setPlayPauseView("", s)
@@ -310,7 +310,7 @@ func TestDLNAStatusFallbackAfterStartup(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			}))
 			t.Cleanup(renderer.Close)
-			s.controlURL, s.eventURL = renderer.URL, renderer.URL
+			s.controlURL, s.eventURL, s.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 			s.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 			media := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "video/mp4")
@@ -444,7 +444,7 @@ func TestStopDuringMediaPreparation(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			}))
 			t.Cleanup(renderer.Close)
-			s.controlURL, s.eventURL = renderer.URL, renderer.URL
+			s.controlURL, s.eventURL, s.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 			s.selectedDevice = devType{addr: renderer.URL, name: "Living Room", deviceType: tc.deviceType}
 			s.selectedDeviceType = tc.deviceType
 			if tc.deviceType == devices.DeviceTypeChromecast {
