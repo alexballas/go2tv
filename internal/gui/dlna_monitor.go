@@ -565,14 +565,20 @@ func (s *FyneScreen) beginDLNAFollowup(target playbackTarget, nextPath string, e
 			s.dlnaQueueMu.Lock()
 			current := s.dlnaMonitor == expected
 			s.dlnaQueueMu.Unlock()
-			if followupCtx.Err() != nil || !current || nextPath == "" {
+			if followupCtx.Err() != nil || !current {
 				cancel()
+				return
+			}
+			if nextPath == "" {
+				cancel()
+				s.syncTranscodeForDevice()
 				return
 			}
 			if !preserveSource {
 				if err := setCurrentMediaPath(s, nextPath); err != nil {
 					cancel()
 					check(s, err)
+					s.syncTranscodeForDevice()
 					return
 				}
 			}

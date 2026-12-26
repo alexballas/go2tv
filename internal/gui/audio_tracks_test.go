@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/data/binding"
@@ -219,7 +220,14 @@ func TestAirPlayTranscodesOnlyOnRequest(t *testing.T) {
 		selectDevice(s, devices.DeviceTypeAirPlay)
 		want(t, s, true, 2, false)
 	})
-	for name, end := range map[string]func(*FyneScreen){"stopped": stopAction, "finished": startAfreshPlayButton} {
+	for name, end := range map[string]func(*FyneScreen){
+		"stopped":  stopAction,
+		"finished": startAfreshPlayButton,
+		// The renderer reported the end and nothing follows.
+		"finished on DLNA": func(s *FyneScreen) {
+			fyne.DoAndWait(func() { s.beginDLNAFollowup(playbackTarget{}, "", nil, false) })
+		},
+	} {
 		t.Run("device changed during a cast that was "+name, func(t *testing.T) {
 			s := newScreen(t, devices.DeviceTypeDLNA)
 			s.SlideBar, s.CurrentPos, s.EndPos = newTappableSlider(s), binding.NewString(), binding.NewString()
@@ -233,11 +241,10 @@ func TestAirPlayTranscodesOnlyOnRequest(t *testing.T) {
 			s.audioPicker.selectWidget.SetSelectedIndex(1)
 			cast(devices.DeviceTypeDLNA, devices.DeviceTypeAirPlay)
 			// A ticked box that does nothing would hide how to force it.
+			waitUI(t, 5*time.Second, func() bool { return !s.TranscodeCheckBox.Checked })
 			want(t, s, false, 2, false)
 			cast(devices.DeviceTypeAirPlay, devices.DeviceTypeDLNA)
-			if !s.TranscodeCheckBox.Checked {
-				t.Fatal("DLNA does not show the Transcode its audio track needs")
-			}
+			waitUI(t, 5*time.Second, func() bool { return s.TranscodeCheckBox.Checked })
 		})
 	}
 }
