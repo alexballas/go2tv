@@ -32,7 +32,7 @@ func claimMobilePlayback(s *FyneScreen) bool {
 
 func startMobilePlayback(s *FyneScreen) {
 	if claimMobilePlayback(s) {
-		go playMobileAction(s, false)
+		go playMobileAction(s, nil, false)
 	}
 }
 

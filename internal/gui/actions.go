@@ -651,15 +651,6 @@ func subsAction(screen *FyneScreen) {
 	showFilePicker(fd, w)
 }
 
-type playbackTarget struct {
-	device               devType
-	controlURL           string
-	eventURL             string
-	renderingControlURL  string
-	connectionManagerURL string
-	pinnedIP             string
-}
-
 func selectedPlaybackTarget(screen *FyneScreen) playbackTarget {
 	return playbackTarget{
 		device:               screen.selectedDevice,
@@ -671,38 +662,12 @@ func selectedPlaybackTarget(screen *FyneScreen) playbackTarget {
 	}
 }
 
-func activeSessionPlaybackTarget(screen *FyneScreen) (playbackTarget, bool) {
-	activeDevice := screen.getActiveDevice()
-	if activeDevice.addr == "" {
-		return playbackTarget{}, false
-	}
-
-	target := playbackTarget{device: activeDevice}
-	if activeDevice.deviceType == devices.DeviceTypeDLNA && screen.tvdata != nil {
-		target.controlURL = screen.tvdata.ControlURL
-		target.eventURL = screen.tvdata.EventURL
-		target.renderingControlURL = screen.tvdata.RenderingControlURL
-		target.connectionManagerURL = screen.tvdata.ConnectionManagerURL
-		target.pinnedIP = screen.tvdata.PinnedIP
-	}
-
-	return target, true
-}
-
 func traversalPlaybackTarget(screen *FyneScreen) playbackTarget {
 	switch screen.getScreenState() {
 	case "Playing", "Paused":
 		if target, ok := activeSessionPlaybackTarget(screen); ok {
 			return target
 		}
-	}
-
-	return selectedPlaybackTarget(screen)
-}
-
-func autoPlayPlaybackTarget(screen *FyneScreen) playbackTarget {
-	if target, ok := activeSessionPlaybackTarget(screen); ok {
-		return target
 	}
 
 	return selectedPlaybackTarget(screen)

@@ -303,15 +303,7 @@ func (t *tappedSlider) seekDLNAAsync() {
 		})
 
 		if isTranscode {
-			// playAction reads these from its own goroutine, so set them
-			// here instead of inside the queued fyne.Do above.
-			t.screen.ffmpegSeek = roundedInt
-			t.screen.dlnaSeekRestart = true
-			tvdata.Log().Debug("", "Method", "DLNATranscodeSeek", "Action", "Restart", "Offset", roundedInt)
-
-			// Transcoded DLNA uses a server restart at the selected offset.
-			stopActionSync(t.screen)
-			playAction(t.screen)
+			restartDLNATranscode(t.screen, tvdata, roundedInt)
 			return
 		}
 
