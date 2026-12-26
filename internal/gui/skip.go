@@ -7,7 +7,6 @@ import (
 	"github.com/alexballas/refyne/v2"
 
 	"go2tv.app/go2tv/v3/internal/playback"
-	"go2tv.app/go2tv/v3/soapcalls"
 	"go2tv.app/go2tv/v3/utils"
 )
 
@@ -118,17 +117,4 @@ func seekToPosition(s *FyneScreen, seconds int) {
 	}
 	s.noteDLNASeek(tv, seconds, 0)
 	s.notifyMPRISSeek(seconds)
-}
-
-// restartDLNATranscode seeks a transcoded DLNA cast by restarting its stream at
-// seconds, on the device that plays it: another one may be selected by now.
-// Call it off the UI thread.
-func restartDLNATranscode(s *FyneScreen, tv *soapcalls.TVPayload, seconds int) {
-	// Stopping forgets the active device.
-	target := autoPlayPlaybackTarget(s)
-	s.ffmpegSeek = seconds
-	s.dlnaSeekRestart = true
-	tv.Log().Debug("", "Method", "DLNATranscodeSeek", "Action", "Restart", "Offset", seconds)
-	stopActionSync(s)
-	s.playAfterCompatibilityCheck(target)
 }

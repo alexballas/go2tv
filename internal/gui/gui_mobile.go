@@ -115,7 +115,8 @@ type FyneScreen struct {
 	tracks                 mobileTracks
 	skips                  skipState
 	dlnaSeekRestart        bool
-	castingMediaType       string // MIME type of currently casting media
+	castSource             *mobileCastSource // the running transcode, to restart it on seeks
+	castingMediaType       string            // MIME type of currently casting media
 	resumeSession          resumePlaybackSession
 	hotkeysSuspendCount    int32
 	Crash                  *crashlog.Session

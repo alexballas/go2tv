@@ -175,6 +175,7 @@ type FyneScreen struct {
 	audioPicker              audioPicker
 	skips                    skipState
 	dlnaSeekRestart          bool
+	chromecastTranscode      *chromecastSource // the running progressive transcode
 	imageAutoSkipTimeout     int
 	Transcode                bool
 	Screencast               bool
