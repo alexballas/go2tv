@@ -19,7 +19,7 @@ import (
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
 
-	"go2tv.app/go2tv/v2/internal/torrentstream"
+	"go2tv.app/go2tv/v3/internal/torrentstream"
 )
 
 func newTestTorrentSession(t *testing.T) (*torrentstream.Session, string) {

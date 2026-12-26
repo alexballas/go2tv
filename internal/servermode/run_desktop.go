@@ -12,7 +12,7 @@ import (
 	"os"
 	"strings"
 
-	"go2tv.app/go2tv/v2/devices"
+	"go2tv.app/go2tv/v3/devices"
 )
 
 func Run(ctx context.Context, cfg Config, output io.Writer) error {

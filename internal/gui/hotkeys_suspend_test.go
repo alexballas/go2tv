@@ -2,7 +2,12 @@
 
 package gui
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/alexballas/refyne/v2"
+	"github.com/alexballas/refyne/v2/widget"
+)
 
 func TestHotkeysSuspend(t *testing.T) {
 	t.Run("nil_screen_no_panic", func(t *testing.T) {
@@ -60,4 +65,37 @@ func TestHotkeysSuspend(t *testing.T) {
 			t.Fatalf("expected not suspended")
 		}
 	})
+}
+
+func TestDeviceListForwardsHotkeys(t *testing.T) {
+	dd := []devType{{name: "TV", addr: "a"}, {name: "Speaker", addr: "b"}}
+	list := newDeviceList(&FyneScreen{}, &dd)
+	var got []fyne.KeyName
+	list.onHotkey = func(k *fyne.KeyEvent) { got = append(got, k.Name) }
+	selected := -1
+	list.OnSelected = func(id widget.ListItemID) { selected = id }
+
+	tt := []struct {
+		key     fyne.KeyName
+		hotkey  bool
+		wantSel int
+	}{
+		{fyne.KeySpace, true, -1},
+		{fyne.KeyP, true, -1},
+		{fyne.KeyRight, true, -1},
+		{fyne.KeyDown, false, -1},
+		{fyne.KeyReturn, false, 1},
+	}
+	for _, tc := range tt {
+		t.Run(string(tc.key), func(t *testing.T) {
+			got = nil
+			list.TypedKey(&fyne.KeyEvent{Name: tc.key})
+			if forwarded := len(got) == 1; forwarded != tc.hotkey {
+				t.Fatalf("key %s forwarded=%v, want %v", tc.key, forwarded, tc.hotkey)
+			}
+			if selected != tc.wantSel {
+				t.Fatalf("key %s selected=%d, want %d", tc.key, selected, tc.wantSel)
+			}
+		})
+	}
 }

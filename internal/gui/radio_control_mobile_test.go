@@ -15,9 +15,9 @@ import (
 	"github.com/alexballas/refyne/v2/test"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 func TestMobileRadioStationChangeAndStopWaitForDLNAResume(t *testing.T) {

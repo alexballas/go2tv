@@ -20,10 +20,10 @@ import (
 	"github.com/h2non/filetype"
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
-	"go2tv.app/go2tv/v2/castprotocol/v2/cast"
-	pb "go2tv.app/go2tv/v2/castprotocol/v2/cast/proto"
-	"go2tv.app/go2tv/v2/castprotocol/v2/playlists"
-	"go2tv.app/go2tv/v2/castprotocol/v2/storage"
+	"go2tv.app/go2tv/v3/castprotocol/v2/cast"
+	pb "go2tv.app/go2tv/v3/castprotocol/v2/cast/proto"
+	"go2tv.app/go2tv/v3/castprotocol/v2/playlists"
+	"go2tv.app/go2tv/v3/castprotocol/v2/storage"
 )
 
 var _ App = &Application{}
@@ -411,7 +411,7 @@ func (a *Application) StartContext(ctx context.Context, addr string, port int) e
 	if err := a.sendDefaultConn(&cast.ConnectHeader); err != nil {
 		return errors.Wrap(err, "unable to connect to chromecast")
 	}
-	return errors.Wrap(a.update(ctx, a.connectionRetries, true), "unable to update application")
+	return errors.Wrap(a.ProbeContext(ctx), "unable to update application")
 }
 
 func (a *Application) loadPlayedItems() error {

@@ -8,8 +8,8 @@ import (
 	"errors"
 	"image"
 
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
-	"go2tv.app/go2tv/v2/metadata"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 func (s *FyneScreen) validateRadioSelection() error {

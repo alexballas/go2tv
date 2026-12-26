@@ -7,7 +7,8 @@ import (
 
 	"github.com/alexballas/refyne/v2"
 
-	"go2tv.app/go2tv/v2/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/mediasource"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 func torrentCacheDir() (string, error) { return "", nil }
@@ -46,7 +47,7 @@ func (s *FyneScreen) deferTorrentPlayback(target playbackTarget) bool {
 			s.mu.Unlock()
 			if current {
 				// Recheck cancellation in case another teardown was queued.
-				playActionOnTarget(s, target)
+				go s.playAfterCompatibilityCheck(target)
 			}
 		})
 	}()
@@ -82,7 +83,7 @@ func selectTorrentMedia(s *FyneScreen, path string) {
 		if s.NextMediaCheck != nil {
 			s.NextMediaCheck.SetChecked(false)
 		}
-		s.MediaText.SetText(filepath.Base(path))
+		s.MediaText.SetText(metadata.StripBidiControls(filepath.Base(path)))
 		setInternalSubsDropdownNoSubs(s, false)
 		s.refreshQueueStateUI()
 		setPlayPauseView("", s)

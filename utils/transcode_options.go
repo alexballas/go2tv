@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"sync"
 
-	"go2tv.app/go2tv/v2/internal/logging"
-	"go2tv.app/go2tv/v2/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/logging"
+	"go2tv.app/go2tv/v3/internal/mediasource"
 )
 
 // TranscodeOptions holds shared FFmpeg transcoding configuration for both

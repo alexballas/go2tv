@@ -15,8 +15,8 @@ import (
 	"github.com/alexballas/refyne/v2/storage"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
 )
 
 func TestMobileExternalCaptionsRenderingAndSeek(t *testing.T) {

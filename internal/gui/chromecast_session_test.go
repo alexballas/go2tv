@@ -7,9 +7,9 @@ import (
 	"testing"
 	"unsafe"
 
-	"go2tv.app/go2tv/v2/castprotocol"
-	"go2tv.app/go2tv/v2/castprotocol/v2/cast"
-	"go2tv.app/go2tv/v2/devices"
+	"go2tv.app/go2tv/v3/castprotocol"
+	"go2tv.app/go2tv/v3/castprotocol/v2/cast"
+	"go2tv.app/go2tv/v3/devices"
 )
 
 // Session tests model a healthy client without opening a renderer socket.

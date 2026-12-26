@@ -4,31 +4,38 @@ package gui
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/tunetag"
-	"go2tv.app/go2tv/v2/internal/mediaartwork"
-	"go2tv.app/go2tv/v2/internal/mediamodel"
-	"go2tv.app/go2tv/v2/internal/mpris"
-	"go2tv.app/go2tv/v2/metadata"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/internal/mediaartwork"
+	"go2tv.app/go2tv/v3/internal/mediamodel"
+	"go2tv.app/go2tv/v3/internal/mpris"
+	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 type guiMPRIS struct {
 	screen  *FyneScreen
 	service *mpris.Service
 	dir     string
+	lock    *os.File
 	ctx     context.Context
 	cancel  context.CancelFunc
 	mu      sync.Mutex
 	last    mpris.Snapshot
 	closed  bool
+	once    sync.Once
 }
 
 func startMPRIS(screen *FyneScreen) mprisBridge {
@@ -38,8 +45,8 @@ func startMPRIS(screen *FyneScreen) mprisBridge {
 		Play:      func() { go playAction(screen) },
 		Pause:     func() { go playAction(screen) },
 		Stop:      func() { go stopAction(screen) },
-		Next:      func() { go skipNextAction(screen) },
-		Previous:  func() { go skipPreviousAction(screen) },
+		Next:      func() { fyne.Do(func() { skipNextAction(screen) }) },
+		Previous:  func() { fyne.Do(func() { skipPreviousAction(screen) }) },
 		Seek:      func(position int64) { go m.seek(position) },
 		SetVolume: func(volume float64) { go m.setVolume(volume) },
 		SetLoop: func(status string) {
@@ -59,7 +66,7 @@ func startMPRIS(screen *FyneScreen) mprisBridge {
 		return nil
 	} // Session bus is optional on Linux desktops.
 	m.service = service
-	m.dir, err = mprisArtworkDir()
+	m.dir, m.lock, err = mprisArtworkDir()
 	if err != nil {
 		cancel()
 		_ = service.Close()
@@ -68,30 +75,96 @@ func startMPRIS(screen *FyneScreen) mprisBridge {
 	return m
 }
 
-func mprisArtworkDir() (string, error) {
-	if os.Getenv("FLATPAK_ID") != mpris.AppID {
-		return os.MkdirTemp("", "go2tv-mpris-art-")
+// mprisArtLock marks an artwork dir as owned by a running instance. flock
+// works across Flatpak PID namespaces and drops when the process dies.
+const mprisArtLock = ".lock"
+
+// mprisStaleGrace protects a dir another instance created but has not
+// locked yet.
+const mprisStaleGrace = time.Minute
+
+// mprisArtworkDir creates a locked per-instance artwork dir and removes dirs
+// left by instances that exited without cleanup (signal, crash).
+func mprisArtworkDir() (string, *os.File, error) {
+	parent, prefix := os.TempDir(), "go2tv-mpris-art-"
+	if os.Getenv("FLATPAK_ID") == mpris.AppID {
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			return "", nil, fmt.Errorf("mprisArtworkDir: %w", err)
+		}
+		parent, prefix = filepath.Join(cache, "go2tv"), "mpris-art-"
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			return "", nil, fmt.Errorf("mprisArtworkDir: %w", err)
+		}
 	}
-	cache, err := os.UserCacheDir()
+	dir, err := os.MkdirTemp(parent, prefix)
 	if err != nil {
-		return "", err
+		return "", nil, fmt.Errorf("mprisArtworkDir: %w", err)
 	}
-	parent := filepath.Join(cache, "go2tv")
-	if err := os.MkdirAll(parent, 0700); err != nil {
-		return "", err
+	lock, err := lockMPRISArtworkDir(dir, true)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return "", nil, fmt.Errorf("mprisArtworkDir: %w", err)
 	}
-	return os.MkdirTemp(parent, "mpris-art-")
+	removeStaleMPRISArtworkDirs(parent, prefix, dir)
+	return dir, lock, nil
+}
+
+// lockMPRISArtworkDir creates the lock only for a new dir, so probing a
+// dir that has none reports os.ErrNotExist.
+func lockMPRISArtworkDir(dir string, create bool) (*os.File, error) {
+	flag := os.O_RDWR
+	if create {
+		flag |= os.O_CREATE
+	}
+	f, err := os.OpenFile(filepath.Join(dir, mprisArtLock), flag, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func removeStaleMPRISArtworkDirs(parent, prefix, own string) {
+	matches, _ := filepath.Glob(filepath.Join(parent, prefix+"*"))
+	for _, dir := range matches {
+		if dir == own {
+			continue
+		}
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		lock, err := lockMPRISArtworkDir(dir, false)
+		switch {
+		case err == nil:
+			_ = os.RemoveAll(dir)
+			_ = lock.Close()
+		case errors.Is(err, os.ErrNotExist) && time.Since(info.ModTime()) > mprisStaleGrace:
+			// Unlocked dir from an older go2tv, or one whose owner died
+			// before locking.
+			_ = os.RemoveAll(dir)
+		}
+	}
 }
 
 func (m *guiMPRIS) close() {
-	if m.cancel != nil {
-		m.cancel()
-	}
-	m.mu.Lock()
-	m.closed = true
-	m.mu.Unlock()
-	_ = m.service.Close()
-	_ = os.RemoveAll(m.dir)
+	m.once.Do(func() {
+		if m.cancel != nil {
+			m.cancel()
+		}
+		m.mu.Lock()
+		m.closed = true
+		m.mu.Unlock()
+		_ = m.service.Close()
+		_ = os.RemoveAll(m.dir)
+		if m.lock != nil {
+			_ = m.lock.Close()
+		}
+	})
 }
 
 func (m *guiMPRIS) refresh() {
@@ -110,7 +183,7 @@ func (m *guiMPRIS) refresh() {
 		v := mpris.Snapshot{Status: state, Path: path, PositionUS: current * 1_000_000, LengthUS: duration * 1_000_000}
 		v.CanPlay = s.getScreenState() != "Waiting" && path != "" &&
 			(s.selectedDevice.addr != "" || s.getActiveDevice().addr != "") && !s.renderGate.remoteLeaseHeld() &&
-			(active || !s.chromecastProbePending.Load())
+			(active || (!s.chromecastProbePending.Load() && !s.airplayCompatibilityPending()))
 		v.CanPause = active && !strings.HasPrefix(s.castingMediaType, "image/") && !s.Screencast
 		v.CanSeek = active && duration > 0 && !strings.HasPrefix(s.castingMediaType, "image/") && !s.Screencast
 		v.CanNext = active && s.SkipNextButton != nil && !s.SkipNextButton.Disabled() && !s.renderGate.remoteLeaseHeld()
@@ -122,7 +195,7 @@ func (m *guiMPRIS) refresh() {
 			v.LoopStatus = "Playlist"
 		}
 		if path != "" {
-			v.Name = filepath.Base(path)
+			v.Name = metadata.StripBidiControls(filepath.Base(path))
 			if strings.Contains(path, "://") {
 				v.URL = path
 			} else if abs, err := filepath.Abs(path); err == nil {
@@ -190,14 +263,14 @@ func bindingSeconds(value interface{ Get() (string, error) }) int64 {
 }
 
 func (m *guiMPRIS) enrich(path, ffmpegPath string) {
-	v := mpris.Snapshot{Name: filepath.Base(path)}
+	v := mpris.Snapshot{Name: metadata.StripBidiControls(filepath.Base(path))}
 	if !strings.Contains(path, "://") {
 		if tag, err := tunetag.Open(path); err == nil {
-			if title := strings.TrimSpace(tag.Title()); title != "" {
+			if title := strings.TrimSpace(metadata.StripBidiControls(tag.Title())); title != "" {
 				v.Name = title
 			}
-			v.Artist = tag.Artist()
-			v.Album = tag.Album()
+			v.Artist = metadata.StripBidiControls(tag.Artist())
+			v.Album = metadata.StripBidiControls(tag.Album())
 		}
 		var asset *metadata.ArtworkAsset
 		if kind := mediamodel.KindForPath(path); kind == mediamodel.MediaKindAudio {
@@ -272,18 +345,41 @@ func (m *guiMPRIS) setVolume(value float64) {
 	}
 	defer release()
 	value = min(max(value, 0), 1)
-	if client := s.activeChromecastPlaybackClient(); client != nil {
+	client, tv := s.activeChromecastPlaybackClient(), s.tvdata
+	switch {
+	case s.activeAirPlayClient() != nil:
+		if err := airplaySetVolume(s, int(math.Round(value*100))); err != nil {
+			return
+		}
+	case client != nil:
 		if err := client.SetVolume(float32(value)); err != nil {
 			return
 		}
-	} else if tv := s.tvdata; tv != nil && tv.RenderingControlURL != "" {
+	case tv != nil && tv.RenderingControlURL != "":
 		if err := tv.SetVolumeSoapCall(strconv.Itoa(int(value * 100))); err != nil {
 			return
 		}
-	} else {
+	default:
 		return
 	}
 	m.volume(value)
+}
+
+// airplayKnownVolume is the level the AirPlay cast's client knows (set
+// through it, or read by a volume step). It never asks the receiver for its
+// level (GET_PARAMETER is unverified): this read runs unprompted on every cast.
+func airplayKnownVolume(s *FyneScreen) (int, bool) {
+	client := s.activeAirPlayClient()
+	if client == nil {
+		return 0, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), airplayPollTimeout)
+	defer cancel()
+	st, err := client.GetStatus(ctx)
+	if err != nil || !st.VolumeKnown {
+		return 0, false
+	}
+	return st.Volume, true
 }
 
 func (m *guiMPRIS) volume(value float64) {
@@ -298,19 +394,27 @@ func (m *guiMPRIS) volume(value float64) {
 func (m *guiMPRIS) readVolume(path string) {
 	s := m.screen
 	var value float64
-	if client := s.activeChromecastPlaybackClient(); client != nil {
+	client, tv := s.activeChromecastPlaybackClient(), s.tvdata
+	switch {
+	case s.activeAirPlayClient() != nil:
+		level, ok := airplayKnownVolume(s)
+		if !ok {
+			return
+		}
+		value = float64(level) / 100
+	case client != nil:
 		status, err := client.GetStatus()
 		if err != nil {
 			return
 		}
 		value = float64(status.Volume)
-	} else if tv := s.tvdata; tv != nil && tv.RenderingControlURL != "" {
+	case tv != nil && tv.RenderingControlURL != "":
 		level, err := tv.GetVolumeSoapCall()
 		if err != nil {
 			return
 		}
 		value = float64(level) / 100
-	} else {
+	default:
 		return
 	}
 	m.mu.Lock()

@@ -9,8 +9,8 @@ import (
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/test"
 
-	"go2tv.app/go2tv/v2/internal/torrentstream"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/internal/torrentstream"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 type backgroundTestApp struct {

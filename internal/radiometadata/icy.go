@@ -17,6 +17,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding/charmap"
+
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 const (
@@ -300,7 +302,7 @@ func streamTitle(raw []byte) (string, bool) {
 			return -1
 		}
 		return r
-	}, title))
+	}, metadata.StripBidiControls(title)))
 	runes := []rune(title)
 	if len(runes) > maxTitleRunes {
 		title = string(runes[:maxTitleRunes])

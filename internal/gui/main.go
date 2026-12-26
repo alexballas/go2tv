@@ -20,18 +20,33 @@ import (
 	"github.com/alexballas/refyne/v2/layout"
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/internal/playback"
-	"go2tv.app/go2tv/v2/soapcalls"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/internal/playback"
+	"go2tv.app/go2tv/v3/soapcalls"
+	"go2tv.app/go2tv/v3/utils"
 	"golang.org/x/time/rate"
 )
 
 type deviceList struct {
 	widget.List
+	syncingSelection bool
+	onHotkey         func(*fyne.KeyEvent)
 }
 
 func (c *deviceList) FocusGained() {}
+
+// TypedKey keeps list navigation and hands other keys to the window hotkeys,
+// since a clicked list keeps focus and would otherwise swallow them.
+func (c *deviceList) TypedKey(k *fyne.KeyEvent) {
+	switch k.Name {
+	case fyne.KeyUp, fyne.KeyDown, fyne.KeyReturn, fyne.KeyEnter, fyne.KeyEscape:
+		c.List.TypedKey(k)
+	default:
+		if c.onHotkey != nil {
+			c.onHotkey(k)
+		}
+	}
+}
 
 func newDeviceList(s *FyneScreen, dd *[]devType) *deviceList {
 	list := &deviceList{}
@@ -69,6 +84,7 @@ func newDeviceList(s *FyneScreen, dd *[]devType) *deviceList {
 		}
 	}
 
+	list.OnReturn = list.Select
 	list.ExtendBaseWidget(list)
 	return list
 }
@@ -89,7 +105,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		},
 	}
 
-	w.Canvas().SetOnTypedKey(func(k *fyne.KeyEvent) {
+	hotkeys := func(k *fyne.KeyEvent) {
 		if !s.Hotkeys || s.hotkeysSuspended() {
 			return
 		}
@@ -134,7 +150,10 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		case fyne.KeyRight:
 			skipAction(s, playback.SkipForwardSeconds)
 		}
-	})
+	}
+	s.hotkeys = hotkeys
+	w.Canvas().SetOnTypedKey(hotkeys)
+	list.onHotkey = hotkeys
 
 	// Avoid parallel execution of getDevices.
 	blockGetDevices := make(chan struct{})
@@ -340,8 +359,8 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 	s.rtmpURLCard = widget.NewCard(lang.L("RTMP Server"), "", rtmpRows)
 	s.rtmpURLCard.Hide()
 
-	internalSubsToolTip := ttwidget.NewSelect([]string{}, nil)
-	selectInternalSubs := &internalSubsToolTip.Select
+	internalSubsToolTip := newHotkeySelect(s, []string{}, nil)
+	selectInternalSubs := &internalSubsToolTip.Select.Select
 
 	selectInternalSubs.PlaceHolder = lang.L("No Embedded Subs")
 	selectInternalSubs.Disable()
@@ -441,6 +460,9 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 
 	// Widgets actions
 	list.OnSelected = func(id widget.ListItemID) {
+		if list.syncingSelection {
+			return
+		}
 		if data[id].hiddenByDiscoveryPolicy() {
 			list.UnselectAll()
 			return
@@ -452,6 +474,9 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		// to pause/resume the active session even when browsing other devices.
 		currentState := s.getScreenState()
 		isActivePlayback := currentState == "Playing" || currentState == "Paused"
+		if airplaySelectionResetsMute(s.selectedDevice, data[id], currentState) {
+			airplayShowMuted(s, false)
+		}
 		if s.selectedDevice.addr != "" && s.selectedDevice.addr != data[id].addr && !isActivePlayback {
 			// Clear DLNA-specific state only
 			s.controlURL = ""
@@ -473,14 +498,18 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 					}
 				}()
 			}
+			s.closeIdleAirPlayClient(currentState)
 		}
 
 		s.selectedDevice = data[id]
 		s.selectedDeviceType = data[id].deviceType
 
-		if data[id].deviceType == devices.DeviceTypeDLNA {
+		switch data[id].deviceType {
+		case devices.DeviceTypeDLNA:
 			t, err := soapcalls.DMRextractor(context.Background(), data[id].addr)
 			check(s, err)
+			// A failed lookup must not leave controls on the previous device.
+			s.controlURL, s.eventURL, s.renderingControlURL, s.connectionManagerURL = "", "", "", ""
 			if err == nil {
 				s.controlURL = t.AvtransportControlURL
 				s.eventURL = t.AvtransportEventSubURL
@@ -490,6 +519,10 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 					s.tvdata.RenderingControlURL = s.renderingControlURL
 				}
 			}
+		case devices.DeviceTypeChromecast, devices.DeviceTypeAirPlay:
+			// No DLNA control URLs: the mute poll must not show another
+			// renderer's state, and controls go through the cast session.
+			s.controlURL, s.eventURL, s.renderingControlURL, s.connectionManagerURL = "", "", "", ""
 		}
 
 		// Auto-enable transcoding for incompatible Chromecast media
@@ -548,7 +581,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		}
 
 		s.Screencast = false
-		go stopScreencastSession(s)
+		go endScreencast(s)
 		if s.rtmpServer != nil {
 			return
 		}
@@ -692,20 +725,22 @@ func refreshDevList(s *FyneScreen, data *[]devType) {
 
 		var oldDevices []devType
 		var selectedAddr string
-		var selectedDeviceAddr string
+		var selectedDeviceAddr, selectedType, activeAddr string
 		fyne.DoAndWait(func() {
 			oldDevices = append([]devType(nil), (*data)...)
 			selectedDeviceAddr = s.selectedDevice.addr
+			selectedType = s.selectedDeviceType
+			activeAddr = s.getActiveDevice().addr
 			selectedAddr = s.controlURL
-			if s.selectedDeviceType == devices.DeviceTypeChromecast {
+			if s.selectedDeviceType != devices.DeviceTypeDLNA {
 				selectedAddr = selectedDeviceAddr
 			}
 		})
 
 		newDevices = retainReachableDevices(newDevices, oldDevices)
 
-		// Sort devices alphabetically for consistent ordering
-		sortDevTypeSlice(newDevices)
+		// Existing rows stay put; newly found devices are appended.
+		newDevices = mergeDeviceOrder(oldDevices, newDevices)
 
 		// check to see if the new refresh includes one of the already selected devices
 		var includes bool
@@ -719,13 +754,8 @@ func refreshDevList(s *FyneScreen, data *[]devType) {
 			}
 		}
 
-		clearSelection := false
-		if selectedAddr != "" && !includes {
-			u, _ := url.Parse(selectedAddr)
-			if !utils.HostPortIsAlive(u.Host) {
-				clearSelection = true
-			}
-		}
+		clearSelection := selectedAddr != "" && !includes &&
+			selectedDeviceGone(selectedAddr, selectedType, activeAddr)
 
 		fyne.DoAndWait(func() {
 			newDevices = slices.DeleteFunc(newDevices, devType.hiddenByDiscoveryPolicy)
@@ -740,7 +770,7 @@ func refreshDevList(s *FyneScreen, data *[]devType) {
 				s.clearDeviceSelection()
 				setPlayPauseView("", s)
 			case foundIdx >= 0:
-				s.DeviceList.Select(foundIdx)
+				s.DeviceList.syncSelection(foundIdx)
 			default:
 				s.DeviceList.UnselectAll()
 			}
@@ -773,11 +803,9 @@ func checkMutefunc(s *FyneScreen) {
 			continue
 		}
 
-		if s.tvdata == nil {
-			s.tvdata = &soapcalls.TVPayload{RenderingControlURL: s.renderingControlURL}
-		}
-
-		isMuted, err := s.tvdata.GetMuteSoapCall()
+		// No LogOutput: a poll every 2s would flood the debug log.
+		payload := &soapcalls.TVPayload{RenderingControlURL: s.renderingControlURL}
+		isMuted, err := payload.GetMuteSoapCall()
 		if err != nil {
 			checkMuteCounter++
 			continue

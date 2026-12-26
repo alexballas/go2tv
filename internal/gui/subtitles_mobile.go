@@ -10,8 +10,8 @@ import (
 	"github.com/alexballas/refyne/v2/storage"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/internal/mediamodel"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/internal/mediamodel"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // mobileSubtitleControls greys out subtitles for audio (radio included) and

@@ -5,27 +5,25 @@ package gui
 import (
 	"context"
 	"errors"
-	"image/color"
 	"net/url"
 	"slices"
 	"time"
 
 	"github.com/alexballas/refyne/v2"
-	"github.com/alexballas/refyne/v2/canvas"
 	"github.com/alexballas/refyne/v2/container"
 	"github.com/alexballas/refyne/v2/data/binding"
 	"github.com/alexballas/refyne/v2/lang"
-	"github.com/alexballas/refyne/v2/layout"
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/internal/playback"
-	"go2tv.app/go2tv/v2/soapcalls"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/internal/playback"
+	"go2tv.app/go2tv/v3/soapcalls"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 type deviceList struct {
 	widget.List
+	syncingSelection bool
 }
 
 func (c *deviceList) FocusGained() {}
@@ -128,7 +126,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		s.tracks.refreshSummary(s)
 	}
 
-	playpause := widget.NewButtonWithIcon(lang.L("Play"), theme.MediaPlayIcon(), func() {
+	playpause := newPlayButton(lang.L("Play"), theme.MediaPlayIcon(), func() {
 		hasMedia := s.mediafile != nil || (s.MediaText != nil && s.MediaText.Text != "")
 		switch playbackPreflight(
 			s.getScreenState(),
@@ -198,7 +196,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 	devicelabel := widget.NewLabel(lang.L("Select Device") + ":")
 	deviceHeader := container.NewBorder(nil, nil, devicelabel, container.NewHBox(discoveryStatus, refreshDevices))
 
-	s.PlayPause = playpause
+	s.PlayPause = &playpause.Button
 	s.Stop = stop
 	s.MuteUnmute = muteunmute
 	s.ExternalMediaURL = externalmedia
@@ -213,9 +211,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 
 	curPos.Set("00:00:00")
 	endPos.Set("00:00:00")
-	timeline := container.NewBorder(nil, nil, widget.NewLabelWithData(curPos), widget.NewLabelWithData(endPos), sliderBar)
-	sliderArea := container.NewBorder(nil, nil,
-		container.NewThemeOverride(seekBack, seekTheme), container.NewThemeOverride(seekForward, seekTheme), timeline)
+	sliderArea := newSeekTimeline(sliderBar, curPos, endPos, seekBack, seekForward)
 	playbackStatus := widget.NewLabel("")
 	playbackStatus.Alignment = fyne.TextAlignCenter
 	playbackStatus.Truncation = fyne.TextTruncateEllipsis
@@ -231,17 +227,9 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 	radioDetail.Truncation = fyne.TextTruncateEllipsis
 	radioDetail.Importance = widget.LowImportance
 	s.radioDetail = radioDetail
-	// Tight label insets keep the two radio lines close to one row's height.
-	radioRow := container.NewThemeOverride(container.New(layout.NewCustomPaddedVBoxLayout(0), songLabel, radioDetail),
-		liveTheme{sizes: map[fyne.ThemeSizeName]float32{theme.SizeNameInnerPadding: 2}})
+	radioRow := newRadioRow(songLabel, radioDetail)
 	radioRow.Hide()
 	s.radioRow = radioRow
-	// Reserve the two-line radio height so the bar never jumps.
-	rowHeight := canvas.NewRectangle(color.Transparent)
-	rowHeight.SetMinSize(fyne.NewSize(0, radioRow.MinSize().Height))
-	centered := func(o fyne.CanvasObject) fyne.CanvasObject {
-		return container.NewVBox(layout.NewSpacer(), o, layout.NewSpacer())
-	}
 	s.volumeControls = []fyne.Disableable{volumedown, muteunmute, volumeup}
 	actionbuttons := container.New(&playerButtonsLayout{}, playpause, stop, volumedown, muteunmute, volumeup)
 
@@ -288,12 +276,15 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 	mfiletextArea := container.NewBorder(nil, nil, nil, clearmedia, container.NewStack(mfiletext, mediaField))
 	sourceScroll := container.NewVScroll(container.NewVBox(sourceRow, mfiletextArea, newTorrentControls(s), tracks.summary, checklists))
 	deviceArea := container.NewBorder(container.NewPadded(deviceHeader), nil, nil, nil, container.NewStack(list, container.NewPadded(noDevicesHint)))
-	player := newPlayerBar(container.NewVBox(container.NewStack(rowHeight, centered(sliderArea), centered(playbackStatus), radioRow), actionbuttons))
+	player := newPlayerBar(container.NewVBox(newPlayerRows(sliderArea, playbackStatus, radioRow), actionbuttons))
 	content := container.New(&mobileMainLayout{source: sourceScroll}, newContentSized(sourceScroll), deviceArea, player)
 	tracks.relayout = content.Refresh
 
 	// Widgets actions
 	list.OnSelected = func(id widget.ListItemID) {
+		if list.syncingSelection {
+			return
+		}
 		if data[id].hiddenByDiscoveryPolicy() {
 			list.UnselectAll()
 			return
@@ -301,23 +292,25 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		defer s.refreshPlaybackReadiness()
 		defer list.Refresh()
 
-		// Discovery reorders rows and reselects the same device; keep its state.
-		if data[id].addr == s.selectedDevice.addr && data[id].deviceType == s.selectedDeviceType &&
-			(s.selectedDeviceType == devices.DeviceTypeChromecast || s.controlURL != "" || s.connectingDevice != "") {
+		if s.keepsDeviceSelection(data[id]) {
 			return
+		}
+		currentState := s.getScreenState()
+		if airplaySelectionResetsMute(s.selectedDevice, data[id], currentState) {
+			airplayShowMuted(s, false)
 		}
 		s.selectedDevice = data[id]
 		s.selectedDeviceType = data[id].deviceType
 
 		// Reset device state when switching, but preserve active Chromecast session
 		// so user can still control it while browsing other devices
-		currentState := s.getScreenState()
 		isActivePlayback := currentState == "Playing" || currentState == "Paused"
 		if !isActivePlayback && s.shouldCloseChromecastClientOnSelectionChange() {
 			s.chromecastClient.Log().Debug("closing idle Chromecast after device selection", "Method", "DeviceSelection")
 			s.chromecastClient.Close(false)
 			s.chromecastClient = nil
 		}
+		s.closeIdleAirPlayClient(currentState)
 
 		switch data[id].deviceType {
 		case devices.DeviceTypeDLNA:
@@ -349,13 +342,14 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 					s.refreshPlaybackReadiness()
 				})
 			}()
-		case devices.DeviceTypeChromecast:
-			// Clear DLNA-specific state when selecting Chromecast
+		case devices.DeviceTypeChromecast, devices.DeviceTypeAirPlay:
+			// Clear DLNA-specific state; these connect when casting starts.
 			s.connectingDevice = ""
 			s.controlURL = ""
 			s.eventlURL = ""
 			s.renderingControlURL = ""
 			s.connectionManagerURL = ""
+			checkAirPlayCompatibility(s, airplayCompatMediaKey(s))
 		}
 	}
 
@@ -447,6 +441,17 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 	return content
 }
 
+// keepsDeviceSelection reports a reselection of the selected device, which
+// discovery causes when it reorders rows: it must keep the device's state
+// (a pending AirPlay connect included). Tapping a DLNA row whose lookup
+// failed retries it. Called on the UI thread.
+func (s *FyneScreen) keepsDeviceSelection(device devType) bool {
+	if device.addr != s.selectedDevice.addr || device.deviceType != s.selectedDeviceType {
+		return false
+	}
+	return device.deviceType != devices.DeviceTypeDLNA || s.controlURL != "" || s.connectingDevice != ""
+}
+
 func refreshDevList(s *FyneScreen, data *[]devType, discoveryStatus, noDevicesHint *widget.Label, rescan <-chan struct{}) {
 	refreshDevices := time.NewTicker(5 * time.Second)
 	defer refreshDevices.Stop()
@@ -463,20 +468,22 @@ func refreshDevList(s *FyneScreen, data *[]devType, discoveryStatus, noDevicesHi
 
 		var oldDevices []devType
 		var selectedAddr string
-		var selectedDeviceAddr string
+		var selectedDeviceAddr, selectedType, activeAddr string
 		fyne.DoAndWait(func() {
 			oldDevices = append([]devType(nil), (*data)...)
 			selectedDeviceAddr = s.selectedDevice.addr
+			selectedType = s.selectedDeviceType
+			activeAddr = s.getActiveDevice().addr
 			selectedAddr = s.controlURL
-			if s.selectedDeviceType == devices.DeviceTypeChromecast {
+			if s.selectedDeviceType != devices.DeviceTypeDLNA {
 				selectedAddr = selectedDeviceAddr
 			}
 		})
 
 		datanew = retainReachableDevices(datanew, oldDevices)
 
-		// Sort devices alphabetically for consistent ordering
-		sortDevTypeSlice(datanew)
+		// Existing rows stay put; newly found devices are appended.
+		datanew = mergeDeviceOrder(oldDevices, datanew)
 
 		// check to see if the new refresh includes
 		// one of the already selected devices
@@ -491,13 +498,8 @@ func refreshDevList(s *FyneScreen, data *[]devType, discoveryStatus, noDevicesHi
 			}
 		}
 
-		clearSelection := false
-		if selectedAddr != "" && !includes {
-			u, _ := url.Parse(selectedAddr)
-			if !utils.HostPortIsAlive(u.Host) {
-				clearSelection = true
-			}
-		}
+		clearSelection := selectedAddr != "" && !includes &&
+			selectedDeviceGone(selectedAddr, selectedType, activeAddr)
 
 		fyne.DoAndWait(func() {
 			datanew = slices.DeleteFunc(datanew, devType.hiddenByDiscoveryPolicy)
@@ -518,7 +520,7 @@ func refreshDevList(s *FyneScreen, data *[]devType, discoveryStatus, noDevicesHi
 				// A vanished device must not stay selected without a checked row.
 				s.clearDeviceSelection()
 			case foundIdx >= 0:
-				s.DeviceList.Select(foundIdx)
+				s.DeviceList.syncSelection(foundIdx)
 			default:
 				s.DeviceList.UnselectAll()
 			}

@@ -17,8 +17,8 @@ import (
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 func createEmbeddedSubtitleTestMedia(t *testing.T, ffmpeg, dir, codec string) string {
@@ -100,7 +100,7 @@ func TestDLNAEmbeddedSubtitleSelection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			screen, card := newMediaCardTestScreen(t)
 			screen.ffmpegPath = ffmpeg
-			if err := setCurrentMediaPath(screen, tc.media); err != nil {
+			if err := selectTestMedia(screen, tc.media); err != nil {
 				t.Fatal(err)
 			}
 			card.subtitles.SetSelected(lang.L(tc.mode))
@@ -203,6 +203,7 @@ func TestQueueNextAutomaticEmbeddedSubtitles(t *testing.T) {
 		{name: "direct uses native TV captions"},
 		{name: "styled burn", transcode: true},
 		{name: "none disables fallback", transcode: true, none: true},
+		{name: "direct none hides native TV captions", none: true},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -211,6 +212,7 @@ func TestQueueNextAutomaticEmbeddedSubtitles(t *testing.T) {
 			screen.Transcode = tc.transcode
 			screen.CustomSubsCheck = widget.NewCheck("", nil)
 			screen.CustomSubsCheck.SetChecked(tc.none)
+			screen.subtitlesOff = tc.none
 			t.Cleanup(func() {
 				for _, path := range screen.tempFiles {
 					if err := os.Remove(path); err != nil {
@@ -226,6 +228,10 @@ func TestQueueNextAutomaticEmbeddedSubtitles(t *testing.T) {
 				t.Fatalf("queued playback context ended with preparation: %v", err)
 			}
 			switch {
+			case tc.none && !tc.transcode:
+				if next.FFmpegSubsPath != "" || next.FFmpegEmbeddedSubtitle != nil || !strings.HasSuffix(next.SubtitlesURL, "/go2tv-no-subtitles.srt") {
+					t.Fatalf("None did not advertise a hidden track: %+v", next)
+				}
 			case tc.none || !tc.transcode:
 				if next.FFmpegSubsPath != "" || next.FFmpegEmbeddedSubtitle != nil || !strings.HasSuffix(next.SubtitlesURL, "/.") {
 					t.Fatalf("unexpected Go2TV captions: %+v", next)

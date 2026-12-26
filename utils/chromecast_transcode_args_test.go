@@ -56,9 +56,10 @@ printf '%s\n' "$@" > "$GO2TV_CHROMECAST_ARGS"
 // the receiver stall for good at ~3s in roughly a third of -tc casts and skips.
 // Short-GOP file transcodes and torrent burn-in need long fragments; torrent
 // burn-in also caps them so playback starts before the download completes.
-// Long fragments interleave A/V: 8s non-interleaved fragments at 10M VBR
-// made the receiver buffer the whole file, then play at ~0.4x.
-// Live pipes keep fast startup.
+// Live pipes keep fast startup. Every A/V output interleaves: fragments that
+// hold all video before audio (libx264's ~8.3s GOP, 8s minimum) made the
+// receiver buffer the whole file, then play at ~0.4x. libx264 at 60fps
+// without B-frames stalled the receiver.
 func TestChromecastTranscodeFragmentLength(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell-script fake ffmpeg test skipped on windows")
@@ -79,7 +80,9 @@ func TestChromecastTranscodeFragmentLength(t *testing.T) {
 		{name: "hardware local file", input: "movie.mp4", hardware: true, wantMin: true},
 		{name: "hardware seekable fd", input: file, hardware: true, wantMin: true},
 		{name: "hardware piped stream", input: strings.NewReader("stream"), hardware: true},
-		{name: "software long GOP", input: "movie.mp4"},
+		// libx264's 250-frame GOP is only 4.2s at 60fps.
+		{name: "software local file", input: "movie.mp4", wantMin: true},
+		{name: "software piped stream", input: strings.NewReader("stream")},
 		{name: "software torrent burn-in", input: "movie.mkv", torrent: true, wantMin: true, wantMax: true},
 	}
 	for _, tc := range tt {
@@ -129,10 +132,18 @@ case " $* " in *" -movflags "*) printf '%s\n' "$@" > "$GO2TV_CHROMECAST_ARGS" ;;
 					t.Fatalf("args = %q, want no %s", args, flag.name)
 				}
 			}
-			// Long fragments must interleave A/V, else receiver plays ~0.4x.
-			i := slices.Index(args, "-frag_interleave")
-			if interleaved := i >= 0 && i+1 < len(args) && args[i+1] == "1"; interleaved != tc.wantMin {
-				t.Fatalf("args = %q, want -frag_interleave 1: %v", args, tc.wantMin)
+			if !tc.hardware {
+				if i := slices.Index(args, "-bf"); i < 0 || i+1 >= len(args) || args[i+1] == "0" || slices.Contains(args, "zerolatency") {
+					t.Fatalf("args = %q, want libx264 B-frames", args)
+				}
+			}
+			// Non-interleaved fragments make the receiver play at ~0.4x.
+			if i := slices.Index(args, "-frag_interleave"); i < 0 || i+1 >= len(args) || args[i+1] != "30" {
+				t.Fatalf("args = %q, want -frag_interleave 30", args)
+			}
+			// MKV chapters become an mp4 text track: slow start, playback below 1x.
+			if i := slices.Index(args, "-map_chapters"); i < 0 || i+1 >= len(args) || args[i+1] != "-1" {
+				t.Fatalf("args = %q, want -map_chapters -1", args)
 			}
 		})
 	}

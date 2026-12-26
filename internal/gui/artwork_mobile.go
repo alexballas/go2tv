@@ -10,7 +10,7 @@ import (
 
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/storage"
-	"go2tv.app/go2tv/v2/metadata"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 func resolveMobileGUIArtwork(uri fyne.URI, mediaType string, servedMedia any) *metadata.ArtworkAsset {

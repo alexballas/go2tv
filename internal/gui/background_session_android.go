@@ -10,7 +10,7 @@ import (
 	"github.com/alexballas/refyne/v2/dialog"
 	"github.com/alexballas/refyne/v2/driver/mobile"
 	"github.com/alexballas/refyne/v2/lang"
-	"go2tv.app/go2tv/v2/devices"
+	"go2tv.app/go2tv/v3/devices"
 )
 
 // The status bar draws a notification icon as a stencil: it keeps the alpha and

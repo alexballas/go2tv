@@ -80,6 +80,30 @@ func TestChromecastExternalURLPolicy(t *testing.T) {
 	}
 }
 
+// An undetected local file (sniff "/", e.g. .m2ts) must honour -tc; sending
+// "/" to the receiver fails silently.
+func TestChromecastTranscodeEnabled(t *testing.T) {
+	tt := []struct {
+		name      string
+		mediaType string
+		requested bool
+		want      bool
+	}{
+		{name: "video requested", mediaType: "video/mp4", requested: true, want: true},
+		{name: "undetected requested", mediaType: "/", requested: true, want: true},
+		{name: "undetected not requested", mediaType: "/", requested: false, want: false},
+		{name: "audio keeps native path", mediaType: "audio/mpeg", requested: true, want: false},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ChromecastTranscodeEnabled(tc.requested, "/media/file", tc.mediaType); got != tc.want {
+				t.Fatalf("ChromecastTranscodeEnabled(%v, %q) = %v, want %v", tc.requested, tc.mediaType, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSkipTarget(t *testing.T) {
 	tt := []struct {
 		name                     string

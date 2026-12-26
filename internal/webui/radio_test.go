@@ -21,11 +21,11 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"go2tv.app/go2tv/v2/internal/controller"
-	"go2tv.app/go2tv/v2/internal/library"
-	"go2tv.app/go2tv/v2/internal/mediaserver"
-	"go2tv.app/go2tv/v2/internal/playback"
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/internal/controller"
+	"go2tv.app/go2tv/v3/internal/library"
+	"go2tv.app/go2tv/v3/internal/mediaserver"
+	"go2tv.app/go2tv/v3/internal/playback"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
 )
 
 const testStationID = "9617a958-0601-11e8-ae97-52543be04c81"

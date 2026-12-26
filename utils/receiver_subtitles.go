@@ -302,13 +302,26 @@ func webVTTSettingKeys(timing string) map[string]bool {
 // sanitizeReceiverWebVTT strips ASS overrides from cue bodies and merges
 // alignment into WebVTT cue settings before seek retime.
 func sanitizeReceiverWebVTT(data []byte) []byte {
+	return rewriteReceiverCues(data, splitWebVTTBlocks, isWebVTTMetadataFirstLine,
+		func(string) bool { return true },
+		func(timing, body string) (string, string) {
+			cleaned, an := cleanReceiverCueBody(body)
+			return applyWebVTTAlignment(timing, an), escapeWebVTTCueText(cleaned)
+		})
+}
+
+// rewriteReceiverCues runs edit on the timing line and body of each cue of
+// data, split into blocks by split. Blocks skip accepts, and blocks without
+// a timing line, are kept as-is. The timing line is the first line, or the
+// second after an identifier line hasID accepts. An empty body drops the cue.
+func rewriteReceiverCues(data []byte, split func(string) []string, skip, hasID func(string) bool, edit func(timing, body string) (string, string)) []byte {
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 	trailing := strings.HasSuffix(text, "\n")
-	blocks := splitWebVTTBlocks(text)
+	blocks := split(text)
 	kept := make([]string, 0, len(blocks))
 	for _, block := range blocks {
-		if isWebVTTMetadataFirstLine(block) {
+		if skip(block) {
 			kept = append(kept, block)
 			continue
 		}
@@ -318,7 +331,7 @@ func sanitizeReceiverWebVTT(data []byte) []byte {
 			continue
 		}
 		timingIdx := 0
-		if !strings.Contains(lines[0], "-->") && len(lines) > 1 {
+		if !strings.Contains(lines[0], "-->") && len(lines) > 1 && hasID(lines[0]) {
 			timingIdx = 1
 		}
 		if timingIdx >= len(lines) || !strings.Contains(lines[timingIdx], "-->") {
@@ -326,17 +339,21 @@ func sanitizeReceiverWebVTT(data []byte) []byte {
 			continue
 		}
 		bodyStart := timingIdx + 1
-		body := strings.Join(lines[bodyStart:], "\n")
-		cleaned, bodyAn := cleanReceiverCueBody(body)
+		timing, cleaned := edit(lines[timingIdx], strings.Join(lines[bodyStart:], "\n"))
 		if cleaned == "" {
 			continue // drop empty cue
 		}
-		cleaned = escapeWebVTTCueText(cleaned)
-		lines[timingIdx] = applyWebVTTAlignment(lines[timingIdx], bodyAn)
+		lines[timingIdx] = timing
 		lines = append(lines[:bodyStart], cleaned)
 		kept = append(kept, strings.Join(lines, "\n"))
 	}
-	out := strings.Join(kept, "\n\n")
+	return joinSubtitleBlocks(kept, trailing)
+}
+
+// joinSubtitleBlocks joins blocks with blank lines, ending in a newline when
+// the source did (trailing).
+func joinSubtitleBlocks(blocks []string, trailing bool) []byte {
+	out := strings.Join(blocks, "\n\n")
 	if trailing && !strings.HasSuffix(out, "\n") {
 		out += "\n"
 	}
@@ -405,39 +422,11 @@ func isUTF16(data []byte) bool {
 }
 
 func stripReceiverSRTOverridesUTF8(data []byte) []byte {
-	text := strings.ReplaceAll(string(data), "\r\n", "\n")
-	text = strings.ReplaceAll(text, "\r", "\n")
-	trailing := strings.HasSuffix(text, "\n")
-	blocks := splitSRTBlocks(text)
-	kept := make([]string, 0, len(blocks))
-	for _, block := range blocks {
-		lines := strings.Split(strings.TrimSpace(block), "\n")
-		if lines[0] == "" {
-			kept = append(kept, block)
-			continue
-		}
-		timingIdx := 0
-		if !strings.Contains(lines[0], "-->") && len(lines) > 1 && looksLikeSRTIndex(lines[0]) {
-			timingIdx = 1
-		}
-		if timingIdx >= len(lines) || !strings.Contains(lines[timingIdx], "-->") {
-			kept = append(kept, block)
-			continue
-		}
-		bodyStart := timingIdx + 1
-		body := strings.Join(lines[bodyStart:], "\n")
-		cleaned, _ := cleanReceiverCueBody(body)
-		if cleaned == "" {
-			continue
-		}
-		lines = append(lines[:bodyStart], cleaned)
-		kept = append(kept, strings.Join(lines, "\n"))
-	}
-	out := strings.Join(kept, "\n\n")
-	if trailing && !strings.HasSuffix(out, "\n") {
-		out += "\n"
-	}
-	return []byte(out)
+	return rewriteReceiverCues(data, splitSRTBlocks, func(string) bool { return false }, looksLikeSRTIndex,
+		func(timing, body string) (string, string) {
+			cleaned, _ := cleanReceiverCueBody(body)
+			return timing, cleaned
+		})
 }
 
 func looksLikeSRTIndex(s string) bool {

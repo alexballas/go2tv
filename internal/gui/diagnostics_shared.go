@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"go2tv.app/go2tv/v2/internal/crashlog"
+	"go2tv.app/go2tv/v3/internal/crashlog"
 )
 
 func diagnosticsFileName() string {

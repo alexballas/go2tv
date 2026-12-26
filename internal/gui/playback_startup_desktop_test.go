@@ -23,10 +23,10 @@ import (
 	"github.com/alexballas/refyne/v2/test"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/castprotocol"
-	"go2tv.app/go2tv/v2/castprotocol/v2/cast"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/castprotocol"
+	"go2tv.app/go2tv/v3/castprotocol/v2/cast"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 type startupTestConn struct {
@@ -91,12 +91,18 @@ func TestStopInterruptsChromecastLoad(t *testing.T) {
 		t.Fatal("LOAD did not start")
 	}
 	setPlayPauseView("", s)
+	var done <-chan struct{}
 	fyne.DoAndWait(func() {
 		if !s.PlayPause.Disabled() || s.Stop.Disabled() || s.dlnaPlaybackPending() {
 			t.Fatal("Chromecast LOAD must disable Cast, offer Stop, and use its own startup guard")
 		}
 		test.Tap(s.Stop)
+		// Cleanup clears this before re-enabling Cast; a later lookup can miss it.
+		done = s.torrentCancellationDone()
 	})
+	if done == nil {
+		t.Fatal("Stop did not publish its teardown")
+	}
 	select {
 	case err := <-result:
 		if !errors.Is(err, context.Canceled) {
@@ -105,12 +111,10 @@ func TestStopInterruptsChromecastLoad(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Stop waited for LOAD to time out")
 	}
-	if done := s.torrentCancellationDone(); done != nil {
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
-			t.Fatal("Stop did not finish LOAD cleanup")
-		}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop did not finish LOAD cleanup")
 	}
 	if s.chromecastClient != nil || s.getScreenState() != "Stopped" || s.PlayPause.Disabled() {
 		t.Fatal("cancelled LOAD retained the cast")

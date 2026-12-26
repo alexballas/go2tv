@@ -10,8 +10,8 @@ import (
 
 	"github.com/alexballas/refyne/v2/lang"
 
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/internal/mediasource"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/internal/mediasource"
 )
 
 func TestTorrentSubtitleSelectionAndHandlerLifetime(t *testing.T) {

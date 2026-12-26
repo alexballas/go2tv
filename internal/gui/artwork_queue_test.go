@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 func TestGUIArtworkCacheUsesMediaIdentityAndContentHash(t *testing.T) {

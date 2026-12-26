@@ -123,6 +123,19 @@ func TestFlatpakUsesAllowedMPRISName(t *testing.T) {
 		t.Skip("session bus unavailable")
 	}
 	t.Setenv("FLATPAK_ID", AppID)
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var owned bool
+	err = conn.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, "org.mpris.MediaPlayer2."+AppID).Store(&owned)
+	conn.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owned {
+		t.Skip("Flatpak MPRIS name owned by a running go2tv")
+	}
 	service, err := Start(Controls{})
 	if err != nil {
 		t.Fatal(err)

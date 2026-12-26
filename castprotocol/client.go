@@ -15,10 +15,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go2tv.app/go2tv/v2/castprotocol/v2/application"
-	"go2tv.app/go2tv/v2/castprotocol/v2/cast"
-	"go2tv.app/go2tv/v2/internal/logging"
-	"go2tv.app/go2tv/v2/metadata"
+	"go2tv.app/go2tv/v3/castprotocol/v2/application"
+	"go2tv.app/go2tv/v3/castprotocol/v2/cast"
+	"go2tv.app/go2tv/v3/internal/logging"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 // CastClient wraps go-chromecast Application for simplified API
@@ -37,6 +37,25 @@ type CastClient struct {
 
 // ErrCastDisconnected reports a connection closed before media loading finished.
 var ErrCastDisconnected = errors.New("chromecast connection closed during load")
+
+// ErrUnknownContentType reports media whose type could not be detected. The
+// receiver drops such a LOAD without a reply, so it must fail here instead.
+var ErrUnknownContentType = errors.New("media type not recognised by Chromecast, try enabling transcoding")
+
+// checkContentType rejects malformed types such as the "/" left by an
+// undetected sniff. Empty stays allowed: the receiver then infers from the URL.
+func checkContentType(contentType string) error {
+	if contentType == "" {
+		return nil
+	}
+	// Only type/subtype: parameters the receiver ignores must not fail a load.
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	main, sub, ok := strings.Cut(strings.TrimSpace(mediaType), "/")
+	if !ok || strings.TrimSpace(main) == "" || strings.TrimSpace(sub) == "" {
+		return fmt.Errorf("checkContentType %q: %w", contentType, ErrUnknownContentType)
+	}
+	return nil
+}
 
 // ErrMediaNotReplaced reports a receiver that never started media loaded over
 // the playing session.
@@ -290,6 +309,9 @@ func (c *CastClient) LoadMediaContext(ctx context.Context, req LoadRequest) erro
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := checkContentType(req.ContentType); err != nil {
+		return fmt.Errorf("LoadMedia: %w", err)
+	}
 	// Give the GUI's STOP callback a brief chance to reach the renderer before
 	// forcing the transport closed. This still interrupts blocked I/O promptly.
 	stopClose := context.AfterFunc(ctx, func() {
@@ -478,7 +500,8 @@ func (c *CastClient) awaitReplacementSession(ctx context.Context, previous int) 
 }
 
 func requiresCustomLoad(req LoadRequest) bool {
-	return req.SubtitleURL != "" || req.TorrentSubtitleURL != "" || req.Duration != 0 || hasMediaMetadata(req.Metadata) || req.Live
+	return req.SubtitleURL != "" || req.TorrentSubtitleURL != "" || req.Duration != 0 || hasMediaMetadata(req.Metadata) || req.Live ||
+		req.HLSSegmentFormat != "" || req.HLSVideoSegmentFormat != ""
 }
 
 // LoadOnExisting loads media on an already-running receiver (for seek operations).
@@ -499,6 +522,9 @@ func (c *CastClient) LoadOnExisting(mediaURL string, contentType string, title s
 
 // LoadMediaOnExisting loads media and metadata on an already-running receiver.
 func (c *CastClient) LoadMediaOnExisting(req LoadRequest) error {
+	if err := checkContentType(req.ContentType); err != nil {
+		return fmt.Errorf("LoadMediaOnExisting: %w", err)
+	}
 	req.Metadata.Title = normalizeMediaTitle(req.Metadata.Title, req.MediaURL)
 	c.Log().Debug("loading media on existing receiver", "Method", "LoadMediaOnExisting", "URL", req.MediaURL, "ContentType", req.ContentType, "Title", req.Metadata.Title, "StartTime", req.StartTime, "Duration", req.Duration, "HasSubs", req.SubtitleURL != "", "HasArtwork", req.Metadata.Artwork != nil, "Live", req.Live)
 
@@ -549,7 +575,7 @@ func (c *CastClient) SetTrackTitle(title string) error {
 	if !c.IsConnected() || app == nil || app.TransportId == "" {
 		return errors.New("set track title: media receiver unavailable")
 	}
-	payload := &TrackPayload{Type: "TRACK", Title: title}
+	payload := &TrackPayload{Type: "TRACK", Title: metadata.StripBidiControls(title)}
 	requestID := nextRequestID()
 	payload.SetRequestId(requestID)
 	if err := c.conn.Send(requestID, payload, "sender-0", app.TransportId, TrackNamespace); err != nil {

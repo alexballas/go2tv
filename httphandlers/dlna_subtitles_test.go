@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 func TestStartServerServesConvertedDirectDLNACaptions(t *testing.T) {
@@ -128,5 +128,51 @@ func TestPrepareDLNASubtitlesConvertErrorFatal(t *testing.T) {
 	}
 	if strings.HasSuffix(url, "/.") {
 		t.Fatalf("must not silently disable captions: %q", url)
+	}
+}
+
+func TestStartServerDLNANoneSubtitlesAdvertiseHiddenTrack(t *testing.T) {
+	tt := []struct {
+		name, mediaType string
+		off, transcode  bool
+		hidden          bool
+	}{
+		{"None direct video", "video/x-matroska", true, false, true},
+		{"Automatic direct video", "video/x-matroska", false, false, false},
+		{"None transcoded video", "video/x-matroska", true, true, false},
+		{"None direct audio", "audio/mpeg", true, false, false},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			tv := &soapcalls.TVPayload{
+				MediaURL:              "http://127.0.0.1/movie.mkv",
+				SubtitlesURL:          "http://127.0.0.1/.",
+				CallbackURL:           "http://127.0.0.1/callback",
+				MediaType:             tc.mediaType,
+				Transcode:             tc.transcode,
+				HideEmbeddedSubtitles: tc.off,
+			}
+			server := NewServer("127.0.0.1:0")
+			started := make(chan error)
+			go server.StartServer(started, []byte("video"), "", tv, &callbackTestScreen{})
+			if err := <-started; err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(server.StopServer)
+			if !tc.hidden {
+				if tv.SubtitlesURL != "http://127.0.0.1/." {
+					t.Fatalf("advertised subtitle URL = %q", tv.SubtitlesURL)
+				}
+				return
+			}
+			if tv.SubtitlesURL != "http://127.0.0.1/go2tv-no-subtitles.srt" {
+				t.Fatalf("advertised subtitle URL = %q", tv.SubtitlesURL)
+			}
+			response := httptest.NewRecorder()
+			server.ServeMediaHandler()(response, httptest.NewRequest(http.MethodGet, tv.SubtitlesURL, nil))
+			if response.Code != http.StatusOK || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/srt") || !strings.Contains(response.Body.String(), "99:00:00,000 -->") {
+				t.Fatalf("hidden track: status=%d MIME=%q body=%q", response.Code, response.Header().Get("Content-Type"), response.Body.String())
+			}
+		})
 	}
 }

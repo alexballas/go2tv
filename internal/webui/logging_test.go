@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"go2tv.app/go2tv/v2/internal/controller"
-	"go2tv.app/go2tv/v2/internal/library"
+	"go2tv.app/go2tv/v3/internal/controller"
+	"go2tv.app/go2tv/v3/internal/library"
 )
 
 type recordingLogger struct {

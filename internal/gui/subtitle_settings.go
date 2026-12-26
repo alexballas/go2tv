@@ -5,11 +5,12 @@ import (
 	"github.com/alexballas/refyne/v2/lang"
 )
 
+// chromecastBurnSubtitlesPref keeps its historic name; it covers AirPlay too.
 const chromecastBurnSubtitlesPref = "BurnChromecastSubtitles"
 
 func newChromecastSubtitleSettings(screen *FyneScreen) *wrappingCheck {
 	prefs := fyne.CurrentApp().Preferences()
-	burn := newWrappingCheck(lang.L("Burn Chromecast Subtitles (Compatibility Fallback)"), func(enabled bool) {
+	burn := newWrappingCheck(lang.L("Burn Subtitles (Chromecast/AirPlay)"), func(enabled bool) {
 		prefs.SetBool(chromecastBurnSubtitlesPref, enabled)
 	})
 	burn.SetChecked(prefs.BoolWithFallback(chromecastBurnSubtitlesPref, false))

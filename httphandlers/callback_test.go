@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 type callbackTestScreen struct {

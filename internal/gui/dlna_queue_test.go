@@ -19,8 +19,8 @@ import (
 	"github.com/alexballas/refyne/v2/data/binding"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 func TestDLNASkipStopsRendererAfterGaplessPlayback(t *testing.T) {

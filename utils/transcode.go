@@ -9,7 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 
-	"go2tv.app/go2tv/v2/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/mediasource"
 )
 
 var ErrInvalidInput = errors.New("invalid ffmpeg input")
@@ -113,10 +113,13 @@ func serveDLNATranscodedStream(ctx context.Context, w io.Writer, input any, ff *
 
 		args = append(args, "-i", in)
 		if burn.overlay != "" || burn.bitmap != nil {
-			args = append(args, burn.videoArgs(softwareTranscodeScaleFilter, plan.filterTail, opts.AudioTrack)...)
+			args = append(args, burn.videoArgs("", softwareTranscodeScaleFilter, plan.filterTail, opts.AudioTrack)...)
 		} else {
 			args = append(args, "-vf", vf)
 			args = append(args, selectedStreamMaps(opts.AudioTrack)...)
+			// -sn: FFmpeg's default mapping keeps a bitmap subtitle (PGS/DVB),
+			// which the TV would show even when subtitles are off.
+			args = append(args, "-sn")
 		}
 		args = append(args, plan.codecArgs...)
 		args = append(

@@ -4,6 +4,12 @@ package gui
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +17,7 @@ import (
 	"github.com/alexballas/refyne/v2/test"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/devices"
+	"go2tv.app/go2tv/v3/devices"
 )
 
 func TestChromecastCompatibilityDoesNotBlockWaitingTorrent(t *testing.T) {
@@ -110,6 +116,75 @@ func TestChromecastCompatibilityDoesNotBlockWaitingTorrent(t *testing.T) {
 			drainUI()
 			if s.PlayPause.Disabled() {
 				t.Fatal("probe completion left Cast disabled")
+			}
+		})
+	}
+}
+
+// Play stays disabled while the selected media is checked for the Chromecast.
+// Next must start once the check ends instead of being dropped.
+func TestSkipPlaysAfterCompatibilityCheck(t *testing.T) {
+	tt := []struct {
+		name     string
+		stop     bool
+		wantPlay bool
+	}{
+		{name: "plays when the check ends", wantPlay: true},
+		{name: "Stop during the check cancels it", stop: true},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			current, next := filepath.Join(dir, "current.mp4"), filepath.Join(dir, "next.mp4")
+			if err := os.WriteFile(next, []byte("\x00\x00\x00\x18ftypisom\x00\x00\x00\x00isommp42"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s, _ := newDLNAQueueStopTestScreen(t, current, next)
+			ffmpeg, entered, release := torrentTestBlockedProbe(t)
+			s.ffmpegPath, s.Transcode = ffmpeg, false
+			s.videoFormats = []string{".mp4"}
+			s.selectedDeviceType = devices.DeviceTypeChromecast
+			s.TranscodeCheckBox = widget.NewCheck("", nil)
+			played := make(chan struct{}, 1)
+			renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				if strings.Contains(r.Header.Get("SOAPAction"), "#Play\"") {
+					played <- struct{}{}
+				}
+			}))
+			t.Cleanup(renderer.Close)
+			t.Cleanup(func() { stopActionSync(s) })
+			s.tvdata.ControlURL = renderer.URL
+			target := playbackTarget{
+				device:     devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA},
+				controlURL: renderer.URL, eventURL: renderer.URL,
+			}
+			fyne.DoAndWait(func() { skipToMediaPathOnTargetAction(s, next, target) })
+			waitForTorrentTestProbe(t, entered)
+			if tc.stop {
+				if err := s.waitDLNATeardown(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(50 * time.Millisecond)
+				fyne.DoAndWait(func() { stopAction(s) })
+			}
+			release()
+			wait := 5 * time.Second
+			if !tc.wantPlay {
+				wait = 300 * time.Millisecond
+			}
+			select {
+			case <-played:
+				if !tc.wantPlay {
+					t.Fatal("skip played after Stop")
+				}
+			case <-time.After(wait):
+				if tc.wantPlay {
+					t.Fatal("compatibility check dropped the skip")
+				}
+			}
+			for s.playbackStartupPending() {
+				time.Sleep(time.Millisecond)
 			}
 		})
 	}
