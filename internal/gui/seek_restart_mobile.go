@@ -32,17 +32,17 @@ type mobileCastSource struct {
 	artwork *metadata.ArtworkAsset
 }
 
-func newMobileCastSource(screen *FyneScreen, media any, opts *utils.TranscodeOptions) *mobileCastSource {
+// newMobileCastSource describes the selected media just opened as media. Later
+// is too late: other media can be selected while the cast loads.
+func newMobileCastSource(screen *FyneScreen, media any) *mobileCastSource {
 	if screen.mediafile == nil || media == nil {
 		return nil
 	}
 	source := &mobileCastSource{
-		uri:     screen.mediafile.String(),
-		media:   media,
-		name:    screen.MediaText.Text,
-		title:   chromecastMediaTitle(screen, screen.MediaText.Text),
-		opts:    opts,
-		artwork: screen.getCurrentArtwork(),
+		uri:   screen.mediafile.String(),
+		media: media,
+		name:  screen.MediaText.Text,
+		title: chromecastMediaTitle(screen, screen.MediaText.Text),
 	}
 	if screen.subsfile != nil {
 		if reader, err := storage.Reader(screen.subsfile); err == nil {
@@ -52,14 +52,6 @@ func newMobileCastSource(screen *FyneScreen, media any, opts *utils.TranscodeOpt
 		}
 	}
 	return source
-}
-
-// mobileDLNASource is nil for casts that never restart to seek.
-func mobileDLNASource(screen *FyneScreen, media any, transcode bool) *mobileCastSource {
-	if !transcode || screen.ExternalMediaURL.Checked {
-		return nil
-	}
-	return newMobileCastSource(screen, media, nil)
 }
 
 // mobileMediaSelected reports that the selection still is the source's media.
@@ -103,10 +95,11 @@ func mobileSeekSource(screen *FyneScreen, ctx context.Context) (*mobileCastSourc
 	if err != nil {
 		return nil, err
 	}
-	source := newMobileCastSource(screen, media, opts)
+	source := newMobileCastSource(screen, media)
 	if source == nil {
 		return nil, errors.New("mobile media unavailable")
 	}
+	source.opts, source.artwork = opts, screen.getCurrentArtwork()
 	screen.castSource = source
 	return source, nil
 }
@@ -118,28 +111,20 @@ func (c *mobileCastSource) serveCaptions(screen *FyneScreen, ctx context.Context
 		return "", nil
 	}
 	screen.httpserver.RemoveHandler("/subtitles.vtt")
-	if host == "" || len(c.subs) == 0 || screen.castBurnSubtitles {
+	if host == "" || len(c.subs) == 0 || !chromecastSubtitleExt(c.subsExt) || screen.castBurnSubtitles {
 		return "", nil
 	}
 	return serveMobileCaptions(screen, ctx, host, bytes.NewReader(c.subs), c.subsExt, offset)
 }
 
-// replayDLNACast stops the cast of old and plays it on target from seconds on,
-// leaving the selection alone.
-func replayDLNACast(screen *FyneScreen, target playbackTarget, old *soapcalls.TVPayload, seconds int) {
-	source, resume := screen.castSource, screen.takeResumeSession()
-	// Stopping deletes the served copy of media that cannot be read in place.
-	tempMedia := screen.tempMediaFile
-	screen.tempMediaFile = ""
-	stopActionSync(screen)
-	screen.dlnaSeekRestart = false
-	screen.tempMediaFile = tempMedia
-
+// replayDLNACast plays the stopped cast of old on target from seconds on, leaving
+// the selection alone. It reports whether that began.
+func replayDLNACast(screen *FyneScreen, target playbackTarget, old *soapcalls.TVPayload, resume resumePlaybackSession, seconds int) bool {
+	source := screen.castSource
 	var claimed bool
 	fyne.DoAndWait(func() { claimed = claimMobilePlayback(screen) })
 	if !claimed {
-		removeTempFile(&screen.tempMediaFile)
-		return
+		return false
 	}
 	finishStartup := func() {}
 	defer func() {
@@ -148,8 +133,9 @@ func replayDLNACast(screen *FyneScreen, target playbackTarget, old *soapcalls.TV
 	}()
 	startupCtx, finish, starting := screen.beginPlaybackStartupContext(screen.mobilePlaybackContext(), old.MediaPath)
 	if !starting {
-		return
+		return false
 	}
+	screen.dlnaSeekRestart = false
 	finishStartup = finish
 	setPlayPauseView("", screen)
 	fail := func(err error) {
@@ -164,25 +150,27 @@ func replayDLNACast(screen *FyneScreen, target playbackTarget, old *soapcalls.TV
 	listenAddress, err := soapcalls.PinnedListenAddress(target.pinnedIP)
 	if err != nil {
 		fail(err)
-		return
+		return true
 	}
 	callbackPath, err := utils.RandomString()
 	if err != nil {
 		fail(err)
-		return
+		return true
 	}
 	payload := replayPayload(screen, old, target, listenAddress, callbackPath, seconds)
 	if payload.FFmpegSubsPath, err = source.subsTempFile(screen, startupCtx); err != nil {
 		fail(err)
-		return
+		return true
 	}
 	payload.SetContext(streamCtx)
 	screen.SetMediaType(old.MediaType)
 	screen.mediaDuration = old.MediaDuration
 	screen.ffmpegSeek = seconds
+	screen.dlnaCastDevice = target.device
 	screen.tvdata = payload
 	if !launchDLNACast(screen, startupCtx, target, listenAddress, source.name, source.media, nil, source.artwork) {
-		return
+		return true
 	}
 	screen.keepResumeSession(resume)
+	return true
 }

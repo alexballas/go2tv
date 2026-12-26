@@ -31,25 +31,23 @@ func (s *FyneScreen) dlnaMediaSelected(tv *soapcalls.TVPayload) bool {
 	return s.castMediaSelected(tv.MediaPath)
 }
 
-// replayDLNACast stops the cast of old and plays it on target from seconds on,
-// leaving the selection alone.
-func replayDLNACast(screen *FyneScreen, target playbackTarget, old *soapcalls.TVPayload, seconds int) {
-	resume := screen.takeResumeSession()
-	stopActionSync(screen)
-	screen.dlnaSeekRestart = false
+// replayDLNACast plays the stopped cast of old on target from seconds on, leaving
+// the selection alone. It reports whether that began.
+func replayDLNACast(screen *FyneScreen, target playbackTarget, old *soapcalls.TVPayload, resume resumePlaybackSession, seconds int) bool {
 	screen.cancelDLNAFollowup()
 	if screen.dlnaPlaybackPending() {
-		return
+		return false
 	}
 	releasePermit, permitted := screen.rendererPermit(true)
 	if !permitted {
-		return
+		return false
 	}
 	startupCtx, finishStartup, starting := screen.beginPlaybackStartup(old.MediaPath)
 	if !starting {
 		releasePermit()
-		return
+		return false
 	}
+	screen.dlnaSeekRestart = false
 	setPlayPauseView("", screen)
 	go func() {
 		defer finishStartup()
@@ -96,6 +94,7 @@ func replayDLNACast(screen *FyneScreen, target playbackTarget, old *soapcalls.TV
 		payload := replayPayload(screen, old, target, listenAddress, callbackPath, seconds)
 		payload.SetContext(streamCtx)
 		screen.dlnaQueueMu.Lock()
+		screen.dlnaCastDevice = target.device
 		screen.tvdata = payload
 		screen.dlnaQueueMu.Unlock()
 		session, ok := launchDLNACast(screen, startupCtx, target, listenAddress, mediaFile, old.FFmpegSubsPath, artwork)
@@ -108,6 +107,7 @@ func replayDLNACast(screen *FyneScreen, target playbackTarget, old *soapcalls.TV
 		screen.notifyMPRISSeek(seconds)
 		queueNextAfterStart(screen, session)
 	}()
+	return true
 }
 
 // chromecastSource is what a progressive Chromecast transcode was started

@@ -16,18 +16,35 @@ import (
 // restartDLNATranscode seeks a transcoded DLNA cast by restarting its stream at
 // seconds. Call it off the UI thread.
 func restartDLNATranscode(s *FyneScreen, tv *soapcalls.TVPayload, seconds int) {
-	// Stopping forgets the active device.
-	target := autoPlayPlaybackTarget(s)
+	target, resume := s.dlnaCastTarget(tv), s.currentResumeSession()
+	restart, stops := s.seekRestarts.Add(1), s.stopRequests.Load()
 	s.ffmpegSeek = seconds
 	s.dlnaSeekRestart = true
 	tv.Log().Debug("", "Method", "DLNATranscodeSeek", "Action", "Restart", "Offset", seconds)
-	if !s.dlnaMediaSelected(tv) {
-		replayDLNACast(s, target, tv, seconds)
+	stopActionSync(s)
+	if s.seekRestarts.Load() != restart {
+		return // a newer seek takes over
+	}
+	if s.stopRequests.Load() != stops {
+		// The user pressed Stop while the renderer answered ours. Finish what
+		// that left out for a restart, such as resetting the timeline.
+		s.dlnaSeekRestart = false
+		stopActionInternal(s, false)
 		return
 	}
-	// The same file: a new choice of subtitles applies.
-	stopActionSync(s)
-	s.playAfterCompatibilityCheck(target)
+	// Compared only now: the stop may take seconds, enough to pick another file.
+	// While the same one is selected, a new choice of subtitles applies.
+	started, superseded := false, false
+	if s.dlnaMediaSelected(tv) {
+		started, superseded = s.playAfterCompatibilityCheck(target)
+	}
+	if !started && !superseded {
+		started = replayDLNACast(s, target, tv, resume, seconds)
+	}
+	if !started && s.seekRestarts.Load() == restart {
+		// A later cast must not start here.
+		s.ffmpegSeek, s.dlnaSeekRestart = 0, false
+	}
 }
 
 // replayPayload is old, served from listenAddress to target from seconds on.
@@ -83,9 +100,9 @@ func withHost(rawURL, host string) string {
 	return u.String()
 }
 
-// takeResumeSession returns the saved-position tracking of the running cast,
+// currentResumeSession is the saved-position tracking of the running cast,
 // which a stop clears; keepResumeSession hands it to the restarted one.
-func (s *FyneScreen) takeResumeSession() resumePlaybackSession {
+func (s *FyneScreen) currentResumeSession() resumePlaybackSession {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.resumeSession

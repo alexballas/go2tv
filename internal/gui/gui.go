@@ -176,6 +176,9 @@ type FyneScreen struct {
 	skips                    skipState
 	dlnaSeekRestart          bool
 	chromecastTranscode      *chromecastSource // the running progressive transcode
+	dlnaCastDevice           devType           // the device tvdata is for
+	stopRequests             atomic.Uint64     // stops other than a restart's own
+	seekRestarts             atomic.Uint64
 	imageAutoSkipTimeout     int
 	Transcode                bool
 	Screencast               bool

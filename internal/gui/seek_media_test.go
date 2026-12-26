@@ -116,11 +116,62 @@ func TestDLNATranscodeSeekKeepsPlayingMedia(t *testing.T) {
 			if s.mediafile != selected {
 				t.Fatalf("selection changed from %q to %q", selected, s.mediafile)
 			}
+			if s.dlnaMonitor == nil {
+				t.Fatal("nothing watches the restarted cast for its end")
+			}
 			s.updateScreenState("Playing")
 			if got := s.nowPlayingPath(); got != movie {
 				t.Fatalf("now playing %q, want %q", got, movie)
 			}
 		})
+	}
+}
+
+// Autoplay goes on from the playing item, not from one picked meanwhile.
+func TestDLNATranscodeSeekQueuesItemAfterPlayingOne(t *testing.T) {
+	s, playing, _, actions, _ := newSeekRestartTest(t, nil)
+	dir := filepath.Dir(s.mediafile)
+	paths := []string{s.mediafile, filepath.Join(dir, "second.mp4"), filepath.Join(dir, "third.mp4")}
+	for _, path := range paths[1:] {
+		if err := os.WriteFile(path, []byte("movie"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.SessionQueue = newSessionQueue(testQueueItems(paths...), 0)
+	s.NextMediaCheck.SetChecked(true)
+	preferences := fyne.CurrentApp().Preferences()
+	preferences.SetString("Gapless", "Enabled")
+	t.Cleanup(func() { preferences.RemoveValue("Gapless") })
+	s.mediafile = paths[1]
+
+	seekToPosition(s, 60)
+	awaitAction(t, actions, "SetNextAVTransportURI")
+	waitUI(t, 5*time.Second, func() bool { return !s.playbackStartupPending() })
+	if s.tvdata.ControlURL != playing.URL || s.tvdata.MediaPath != paths[0] {
+		t.Fatalf("restarted %q on %q", s.tvdata.MediaPath, s.tvdata.ControlURL)
+	}
+	if next := s.dlnaMonitor.queued.Load(); next == nil || next.MediaPath != paths[1] {
+		t.Fatalf("next item = %+v, want %q", next, paths[1])
+	}
+}
+
+// The renderer may take seconds to stop, enough to pick another file.
+func TestDLNATranscodeSeekKeepsMediaPickedOverDuringStop(t *testing.T) {
+	stopping := make(chan struct{})
+	s, _, _, actions, _ := newSeekRestartTest(t, stopping)
+	movie := s.mediafile
+	other := filepath.Join(filepath.Dir(movie), "other.mp4")
+	if err := os.WriteFile(other, []byte("other"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	go seekToPosition(s, 60)
+	awaitAction(t, actions, "Stop")
+	fyne.DoAndWait(func() { s.mediafile = other })
+	close(stopping)
+	awaitAction(t, actions, "SetAVTransportURI")
+	waitUI(t, 5*time.Second, func() bool { return !s.playbackStartupPending() })
+	if s.tvdata.MediaPath != movie || s.tvdata.FFmpegSeek != 60 || s.mediafile != other {
+		t.Fatalf("restarted %q at %ds with %q selected", s.tvdata.MediaPath, s.tvdata.FFmpegSeek, s.mediafile)
 	}
 }
 

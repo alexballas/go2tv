@@ -148,7 +148,7 @@ func (s *FyneScreen) dlnaKnownDuration(payload *soapcalls.TVPayload) (int, bool)
 }
 
 func (s *FyneScreen) prepareDLNAMonitor(ctx context.Context, payload *soapcalls.TVPayload) *dlnaPlaybackSession {
-	if s.Screencast || strings.HasPrefix(payload.MediaType, "image/") {
+	if strings.HasPrefix(payload.MediaType, "image/") {
 		return nil
 	}
 	session := &dlnaPlaybackSession{

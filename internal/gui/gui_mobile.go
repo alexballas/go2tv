@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	fynetooltip "github.com/alexballas/fyne-tooltip"
 	"github.com/alexballas/refyne/v2"
@@ -116,7 +117,10 @@ type FyneScreen struct {
 	skips                  skipState
 	dlnaSeekRestart        bool
 	castSource             *mobileCastSource // the running transcode, to restart it on seeks
-	castingMediaType       string            // MIME type of currently casting media
+	dlnaCastDevice         devType           // the device tvdata is for
+	stopRequests           atomic.Uint64     // stops other than a restart's own
+	seekRestarts           atomic.Uint64
+	castingMediaType       string // MIME type of currently casting media
 	resumeSession          resumePlaybackSession
 	hotkeysSuspendCount    int32
 	Crash                  *crashlog.Session
