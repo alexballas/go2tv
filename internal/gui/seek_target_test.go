@@ -3,8 +3,11 @@
 package gui
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,5 +84,121 @@ func TestDLNATranscodeSeekStaysOnPlayingDevice(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// newSeekRestartTest returns a screen casting movie.mp4 with Transcode to
+// playing while other is selected. stopping blocks playing's Stop reply until
+// it is closed.
+func newSeekRestartTest(t *testing.T, stopping chan struct{}) (s *FyneScreen, playing, other *httptest.Server, playingActions, otherActions chan string) {
+	t.Helper()
+	s, _ = newMediaCardTestScreen(t)
+	s.playbackStatus = newPlaybackStatusLabel("")
+	s.Current = fyne.CurrentApp().NewWindow("Seek")
+	t.Cleanup(s.Current.Close)
+	s.TranscodeCheckBox = widget.NewCheck("", nil)
+	s.Transcode = true
+	s.CurrentPos, s.EndPos = binding.NewString(), binding.NewString()
+	s.SlideBar = newTappableSlider(s)
+	s.SlideBar.Max = 100
+	s.mediafile = filepath.Join(t.TempDir(), "movie.mp4")
+	if err := os.WriteFile(s.mediafile, []byte("movie"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	renderer, playingActions := dlnaTestRenderer(t, "PLAYING")
+	playing = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stop := strings.Contains(r.Header.Get("SOAPAction"), "#Stop\"")
+		renderer.Config.Handler.ServeHTTP(w, r)
+		if stop && stopping != nil {
+			<-stopping
+		}
+	}))
+	t.Cleanup(playing.Close)
+	other, otherActions = dlnaTestRenderer(t, "STOPPED")
+	t.Cleanup(func() { stopActionSync(s) })
+	s.tvdata = &soapcalls.TVPayload{ControlURL: playing.URL, EventURL: playing.URL, PinnedIP: "127.0.0.1", MediaPath: s.mediafile, Transcode: true, MediaDuration: 120}
+	s.setActiveDevice(devType{addr: playing.URL, deviceType: devices.DeviceTypeDLNA})
+	s.State = "Playing"
+	s.selectedDevice = devType{addr: other.URL, deviceType: devices.DeviceTypeDLNA}
+	s.selectedDeviceType = devices.DeviceTypeDLNA
+	s.controlURL, s.eventURL, s.pinnedIP = other.URL, other.URL, "127.0.0.1"
+	return s, playing, other, playingActions, otherActions
+}
+
+func awaitAction(t *testing.T, actions chan string, want string) {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case got := <-actions:
+			if got == want {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("no %s", want)
+		}
+	}
+}
+
+// Until the renderer accepts the restarted stream there is no active device: a
+// further seek must not take the selected one instead.
+func TestDLNASeekDuringRestartStaysOnPlayingDevice(t *testing.T) {
+	s, playing, _, actions, otherActions := newSeekRestartTest(t, nil)
+	tv := s.tvdata
+	s.dlnaCastDevice = s.getActiveDevice()
+	s.clearActiveDevice()
+	restartDLNATranscode(s, tv, 60)
+	awaitAction(t, actions, "SetAVTransportURI")
+	waitUI(t, 5*time.Second, func() bool { return s.getActiveDevice().addr == playing.URL })
+	select {
+	case action := <-otherActions:
+		t.Fatalf("selected device got %s", action)
+	default:
+	}
+}
+
+func TestStopDuringSeekRestartEndsCast(t *testing.T) {
+	stopping := make(chan struct{})
+	s, _, _, actions, _ := newSeekRestartTest(t, stopping)
+	fyne.DoAndWait(func() { s.SlideBar.SetValue(50) })
+	done := make(chan struct{})
+	go func() { restartDLNATranscode(s, s.tvdata, 60); close(done) }()
+	awaitAction(t, actions, "Stop")
+	stopAction(s)
+	close(stopping)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("restart did not end")
+	}
+	waitUI(t, 5*time.Second, func() bool { return !s.playbackStartupPending() })
+	for len(actions) > 0 {
+		if action := <-actions; action == "SetAVTransportURI" || action == "Play" {
+			t.Fatalf("cast went on after Stop: %s", action)
+		}
+	}
+	fyne.DoAndWait(func() {})
+	if s.dlnaSeekRestart || s.ffmpegSeek != 0 || s.SlideBar.Value != 0 {
+		t.Fatalf("next cast would start at %ds, slider at %v", s.ffmpegSeek, s.SlideBar.Value)
+	}
+}
+
+// Losing the playing device must not unselect the one picked for later.
+func TestFailedSeekRestartKeepsSelectedDevice(t *testing.T) {
+	s, _, other, _, _ := newSeekRestartTest(t, nil)
+	s.DeviceList = newDeviceList(s, &[]devType{})
+	refuse := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.Header.Get("SOAPAction"), "#SetAVTransportURI\"") {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(refuse.Close)
+	s.tvdata.ControlURL, s.tvdata.EventURL = refuse.URL, refuse.URL
+	s.setActiveDevice(devType{addr: refuse.URL, deviceType: devices.DeviceTypeDLNA})
+	restartDLNATranscode(s, s.tvdata, 60)
+	waitUI(t, 10*time.Second, func() bool { return !s.playbackStartupPending() && s.getScreenState() == "Stopped" })
+	fyne.DoAndWait(func() {})
+	if s.controlURL != other.URL || s.selectedDevice.addr != other.URL {
+		t.Fatalf("selected device lost: %q %q", s.controlURL, s.selectedDevice.addr)
 	}
 }
