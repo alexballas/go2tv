@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/alexballas/refyne/v2"
+	"github.com/alexballas/refyne/v2/data/binding"
 	"github.com/alexballas/refyne/v2/widget"
 
 	"go2tv.app/go2tv/v3/devices"
@@ -116,7 +117,7 @@ func TestAudioTrackFollowsTranscodeAndFFmpeg(t *testing.T) {
 // A full re-encode costs AirPlay casts their 4K and HDR, so only the user's own
 // Transcode may cause one, not one go2tv turned on.
 func TestAirPlayTranscodesOnlyOnRequest(t *testing.T) {
-	newScreen := func(t *testing.T, device string) (*FyneScreen, string) {
+	newScreen := func(t *testing.T, device string) *FyneScreen {
 		s, _ := newMediaCardTestScreen(t)
 		s.TranscodeCheckBox = widget.NewCheck("", func(on bool) {
 			s.Transcode = on
@@ -131,34 +132,35 @@ func TestAirPlayTranscodesOnlyOnRequest(t *testing.T) {
 		s.audio.mu.Unlock()
 		s.selectedDeviceType = device
 		s.refreshAudioPicker()
-		return s, movie
+		return s
 	}
 	selectDevice := func(s *FyneScreen, device string) {
 		s.selectedDeviceType = device
 		s.syncTranscodeForDevice()
 	}
-	want := func(t *testing.T, s *FyneScreen, movie string, box bool, track int, transcode bool) {
+	want := func(t *testing.T, s *FyneScreen, box bool, track int, transcode bool) {
 		t.Helper()
-		gotTrack, gotTranscode := s.airplayAudioCast(movie, s.Transcode)
-		if s.TranscodeCheckBox.Checked != box || gotTrack != track || gotTranscode != transcode {
-			t.Fatalf("box=%v track=%d transcode=%v, want %v %d %v", s.TranscodeCheckBox.Checked, gotTrack, gotTranscode, box, track, transcode)
+		// The movie need not exist: its audio and Transcode come first.
+		in, _ := desktopAirPlayInput(t.Context(), s)
+		if s.TranscodeCheckBox.Checked != box || in.AudioTrack != track || in.Transcode != transcode {
+			t.Fatalf("box=%v track=%d transcode=%v, want %v %d %v", s.TranscodeCheckBox.Checked, in.AudioTrack, in.Transcode, box, track, transcode)
 		}
 	}
 
 	t.Run("another audio track", func(t *testing.T) {
-		s, movie := newScreen(t, devices.DeviceTypeAirPlay)
+		s := newScreen(t, devices.DeviceTypeAirPlay)
 		s.audioPicker.selectWidget.SetSelectedIndex(1)
-		want(t, s, movie, false, 2, false)
+		want(t, s, false, 2, false)
 		s.TranscodeCheckBox.SetChecked(true)
-		want(t, s, movie, true, 2, true)
+		want(t, s, true, 2, true)
 		s.TranscodeCheckBox.SetChecked(false)
-		want(t, s, movie, false, 2, false)
+		want(t, s, false, 2, false)
 	})
 	t.Run("audio track chosen for another device", func(t *testing.T) {
-		s, movie := newScreen(t, devices.DeviceTypeDLNA)
+		s := newScreen(t, devices.DeviceTypeDLNA)
 		s.audioPicker.selectWidget.SetSelectedIndex(1)
 		selectDevice(s, devices.DeviceTypeAirPlay)
-		want(t, s, movie, false, 2, false)
+		want(t, s, false, 2, false)
 		selectDevice(s, devices.DeviceTypeDLNA)
 		if !s.TranscodeCheckBox.Checked {
 			t.Fatal("DLNA does not show the Transcode its audio track needs")
@@ -168,7 +170,7 @@ func TestAirPlayTranscodesOnlyOnRequest(t *testing.T) {
 		if _, err := exec.LookPath("ffmpeg"); err != nil {
 			t.Skip("ffmpeg not installed")
 		}
-		s, _ := newScreen(t, devices.DeviceTypeChromecast)
+		s := newScreen(t, devices.DeviceTypeChromecast)
 		s.ffmpegPath, s.videoFormats = "ffmpeg", []string{".mkv"}
 		movie := filepath.Join(t.TempDir(), "mpeg4.mkv")
 		if out, err := exec.Command("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=d=1:s=64x64", "-c:v", "mpeg4", movie).CombinedOutput(); err != nil {
@@ -184,21 +186,60 @@ func TestAirPlayTranscodesOnlyOnRequest(t *testing.T) {
 			t.Fatal("Chromecast check did not turn Transcode on")
 		}
 		selectDevice(s, devices.DeviceTypeAirPlay)
-		want(t, s, movie, false, 0, false)
-	})
-	t.Run("user's choice survives a device change", func(t *testing.T) {
-		s, movie := newScreen(t, devices.DeviceTypeDLNA)
+		want(t, s, false, 0, false)
+
+		selectDevice(s, devices.DeviceTypeChromecast)
+		s.checkChromecastCompatibility()
+		s.workers.wait()
+		fyne.DoAndWait(func() {})
+		if !s.TranscodeCheckBox.Checked {
+			t.Fatal("back on Chromecast, the file it cannot play lost Transcode")
+		}
+		// Unticked and ticked again: now it is the user's.
+		s.TranscodeCheckBox.SetChecked(false)
 		s.TranscodeCheckBox.SetChecked(true)
 		selectDevice(s, devices.DeviceTypeAirPlay)
-		want(t, s, movie, true, 0, true)
+		want(t, s, true, 0, true)
+	})
+	t.Run("user's choice survives a device change", func(t *testing.T) {
+		s := newScreen(t, devices.DeviceTypeDLNA)
+		s.TranscodeCheckBox.SetChecked(true)
+		selectDevice(s, devices.DeviceTypeAirPlay)
+		want(t, s, true, 0, true)
 	})
 	t.Run("running cast keeps its setting", func(t *testing.T) {
-		s, movie := newScreen(t, devices.DeviceTypeDLNA)
+		s := newScreen(t, devices.DeviceTypeDLNA)
 		s.audioPicker.selectWidget.SetSelectedIndex(1)
+		s.setActiveDevice(devType{addr: "http://tv", deviceType: devices.DeviceTypeDLNA})
 		s.State = "Playing"
 		selectDevice(s, devices.DeviceTypeAirPlay)
-		want(t, s, movie, true, 2, false)
+		want(t, s, true, 2, false)
+		// Between two items of the running cast.
+		s.State = "Stopped"
+		selectDevice(s, devices.DeviceTypeAirPlay)
+		want(t, s, true, 2, false)
 	})
+	for name, end := range map[string]func(*FyneScreen){"stopped": stopAction, "finished": startAfreshPlayButton} {
+		t.Run("device changed during a cast that was "+name, func(t *testing.T) {
+			s := newScreen(t, devices.DeviceTypeDLNA)
+			s.SlideBar, s.CurrentPos, s.EndPos = newTappableSlider(s), binding.NewString(), binding.NewString()
+			cast := func(from, to string) {
+				s.setActiveDevice(devType{addr: "http://tv", deviceType: from})
+				s.State = "Playing"
+				selectDevice(s, to)
+				end(s)
+				fyne.DoAndWait(func() {})
+			}
+			s.audioPicker.selectWidget.SetSelectedIndex(1)
+			cast(devices.DeviceTypeDLNA, devices.DeviceTypeAirPlay)
+			// A ticked box that does nothing would hide how to force it.
+			want(t, s, false, 2, false)
+			cast(devices.DeviceTypeAirPlay, devices.DeviceTypeDLNA)
+			if !s.TranscodeCheckBox.Checked {
+				t.Fatal("DLNA does not show the Transcode its audio track needs")
+			}
+		})
+	}
 }
 
 // castAudioFor resolves a cast without the user's Transcode choice.

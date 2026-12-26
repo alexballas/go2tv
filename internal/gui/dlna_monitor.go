@@ -485,6 +485,7 @@ func (s *dlnaPlaybackSession) fail(event playback.MonitorEvent, epoch uint64) {
 	s.rendererStopped.Store(event.DLNAStopped)
 	s.cancelDLNAFollowup()
 	stopActionInternal(s.FyneScreen, false)
+	s.syncTranscodeAfterCast()
 	if event.Err != nil {
 		check(s.FyneScreen, event.Err)
 	}

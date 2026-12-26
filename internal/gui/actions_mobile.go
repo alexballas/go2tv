@@ -951,9 +951,11 @@ func removeTempFile(path *string) {
 func stopAction(screen *FyneScreen) {
 	screen.cancelMobilePlayback()
 	if screen.stopPlaybackStartup() {
+		screen.syncTranscodeAfterCast()
 		return
 	}
 	stopActionInternal(screen, false)
+	screen.syncTranscodeAfterCast()
 }
 
 func stopActionInternal(screen *FyneScreen, wait bool) {
@@ -1259,6 +1261,7 @@ func startAfreshPlayButton(screen *FyneScreen) {
 	})
 	screen.ffmpegSeek = 0
 	screen.mediaDuration = 0
+	screen.syncTranscodeAfterCast()
 }
 
 // airplayVolumeTarget reports that the volume buttons drive the AirPlay

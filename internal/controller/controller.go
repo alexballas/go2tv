@@ -836,7 +836,8 @@ func (c *Controller) SelectSubtitle(ctx context.Context, mutation Mutation, subt
 }
 
 // SetTranscode controls transcoding for subsequent loads. Turning it off
-// returns to the source's default audio track.
+// returns to the source's default audio track, except for AirPlay, which plays
+// any track without it.
 func (c *Controller) SetTranscode(ctx context.Context, mutation Mutation, enabled bool) Result {
 	return c.mutate(ctx, mutation, func(s *actorState) Result {
 		if result := s.check(mutation); !result.OK() {

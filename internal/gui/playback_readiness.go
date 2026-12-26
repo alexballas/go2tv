@@ -72,7 +72,7 @@ func (s *FyneScreen) refreshPlaybackReadiness() {
 		status = lang.L("Checking media compatibility…")
 		toolTip = status
 	case s.airplayCompatibilityPending():
-		// Cast waits for the AirPlay decision (it may tick Transcode).
+		// Cast waits for the AirPlay decision, shown as a note.
 		status = lang.L("Checking media compatibility…")
 		toolTip = status
 		s.PlayPause.Disable()

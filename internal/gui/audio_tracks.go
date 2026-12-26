@@ -263,14 +263,15 @@ func (s *FyneScreen) toggleTranscode(on bool) bool {
 
 // syncTranscodeForDevice shows the Transcode state the newly selected device
 // needs: AirPlay drops one go2tv turned on, others need it for the chosen
-// audio track. A running cast keeps its setting. Called on the UI thread.
+// audio track. A cast that runs, starts or moves to its next item keeps its
+// setting; syncTranscodeAfterCast catches up. Called on the UI thread.
 func (s *FyneScreen) syncTranscodeForDevice() {
 	switch s.getScreenState() {
 	case "", "Stopped":
 	default:
 		return
 	}
-	if s.playbackStartupPending() {
+	if s.playbackStartupPending() || s.getActiveDevice().addr != "" {
 		return
 	}
 	s.audio.mu.Lock()
@@ -286,6 +287,20 @@ func (s *FyneScreen) syncTranscodeForDevice() {
 	if set {
 		s.setTranscodeForAudio(on)
 	}
+}
+
+// syncTranscodeAfterCast applies a device change made during a cast that has
+// ended. Restarts (seeks, next items) stop and play again without it.
+func (s *FyneScreen) syncTranscodeAfterCast() {
+	stopping := s.torrentCancellationDone()
+	if stopping == nil {
+		fyne.Do(s.syncTranscodeForDevice)
+		return
+	}
+	go func() {
+		<-stopping
+		fyne.Do(s.syncTranscodeForDevice)
+	}()
 }
 
 func audioTrackKey(media, ffmpeg string) string {

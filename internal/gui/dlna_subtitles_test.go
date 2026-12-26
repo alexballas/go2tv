@@ -128,7 +128,7 @@ func TestDLNAEmbeddedSubtitleSelection(t *testing.T) {
 				}
 			})
 			if tc.receiverFirst {
-				if err := extractChromecastSubtitles(screen); err != nil || screen.subsfile == "" {
+				if err := extractChromecastSubtitles(screen, screen.Transcode); err != nil || screen.subsfile == "" {
 					t.Fatalf("prepare receiver captions: %v", err)
 				}
 			}

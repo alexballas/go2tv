@@ -839,6 +839,11 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 		args = append(args, "-tag:v", "hvc1", "-color_primaries", "bt2020", "-color_trc", a.d.HDR, "-colorspace", "bt2020nc")
 	}
 	args = append(args, a.audioArgs()...)
+	if transcode && a.d.AudioCopy && a.seek > 0 {
+		// Copied audio would start at the keyframe before the seek, seconds
+		// ahead of the re-encoded picture.
+		args = append(args, "-copypriorss:a", "0")
+	}
 	if copyTS && a.seek > 0 {
 		args = append(args, "-output_ts_offset", "-"+strconv.Itoa(a.seek))
 	}
