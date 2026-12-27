@@ -74,13 +74,16 @@ func selectedMobileChromecastControlClient(screen *FyneScreen, device devType) (
 	return client, func() { _ = client.Close(false) }, nil
 }
 
-// renderingPayload snapshots the DLNA rendering control target on the UI
-// thread, so background SOAP calls never touch shared screen fields.
+// renderingPayload snapshots the selected DLNA device's rendering control
+// target on the UI thread, so background SOAP calls never touch shared screen
+// fields. screen.tvdata belongs to the playing session, which may be on another
+// device.
 func renderingPayload(screen *FyneScreen) *soapcalls.TVPayload {
-	if screen.tvdata != nil {
-		return screen.tvdata
+	return &soapcalls.TVPayload{
+		RenderingControlURL: screen.renderingControlURL,
+		PinnedIP:            screen.pinnedIP,
+		LogOutput:           screen.Debug,
 	}
-	return &soapcalls.TVPayload{RenderingControlURL: screen.renderingControlURL}
 }
 
 func muteAction(screen *FyneScreen) {
@@ -505,7 +508,7 @@ func playMobileAction(screen *FyneScreen, replace bool) {
 		return
 	}
 
-	whereToListen, err := utils.URLtoListenIPandPort(screen.controlURL)
+	whereToListen, err := soapcalls.PinnedListenAddress(screen.pinnedIP)
 	check(w, err)
 	if err != nil {
 		startAfreshPlayButton(screen)
@@ -656,6 +659,7 @@ func playMobileAction(screen *FyneScreen, replace bool) {
 		EventURL:                    screen.eventlURL,
 		RenderingControlURL:         screen.renderingControlURL,
 		ConnectionManagerURL:        screen.connectionManagerURL,
+		PinnedIP:                    screen.pinnedIP,
 		MediaURL:                    "http://" + whereToListen + "/" + utils.ConvertFilename(screen.MediaText.Text),
 		SubtitlesURL:                "http://" + whereToListen + "/" + utils.ConvertFilename(screen.SubsText.Text),
 		CallbackURL:                 "http://" + whereToListen + "/" + callbackPath,

@@ -157,7 +157,7 @@ func TestSkipPlaysAfterCompatibilityCheck(t *testing.T) {
 			s.tvdata.ControlURL = renderer.URL
 			target := playbackTarget{
 				device:     devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA},
-				controlURL: renderer.URL, eventURL: renderer.URL,
+				controlURL: renderer.URL, eventURL: renderer.URL, pinnedIP: "127.0.0.1",
 			}
 			fyne.DoAndWait(func() { skipToMediaPathOnTargetAction(s, next, target) })
 			waitForTorrentTestProbe(t, entered)

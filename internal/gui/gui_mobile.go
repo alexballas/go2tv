@@ -96,6 +96,7 @@ type FyneScreen struct {
 	eventlURL              string
 	renderingControlURL    string
 	connectionManagerURL   string
+	pinnedIP               string // address the control URLs were checked against
 	version                string
 	mediaFormats           []string
 	tempMediaFile          string // Temp file path for mobile media serving (cleanup on stop)

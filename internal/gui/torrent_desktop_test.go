@@ -90,7 +90,7 @@ func TestDesktopReplacementWaitsForTorrentCancellation(t *testing.T) {
 			}))
 			t.Cleanup(renderer.Close)
 			t.Cleanup(finishLoad)
-			s.controlURL, s.eventURL = renderer.URL, renderer.URL
+			s.controlURL, s.eventURL, s.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 			s.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 
 			replacement := torrentTestReplacementImage(t)

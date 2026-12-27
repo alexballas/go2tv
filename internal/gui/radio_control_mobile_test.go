@@ -64,7 +64,7 @@ func TestMobileRadioStationChangeAndStopWaitForDLNAResume(t *testing.T) {
 			screen.State = "Paused"
 			screen.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 			screen.selectedDeviceType = devices.DeviceTypeDLNA
-			screen.tvdata = &soapcalls.TVPayload{ControlURL: renderer.URL}
+			screen.tvdata = &soapcalls.TVPayload{ControlURL: renderer.URL, PinnedIP: "127.0.0.1"}
 			fyne.DoAndWait(func() { startMobilePlayback(screen) })
 			select {
 			case <-resumeReceived:

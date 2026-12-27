@@ -141,7 +141,7 @@ func (s *FyneScreen) clearDeviceSelection() {
 	s.selectedDevice = devType{}
 	s.selectedDeviceType = ""
 	s.connectingDevice = ""
-	s.controlURL, s.eventlURL, s.renderingControlURL, s.connectionManagerURL = "", "", "", ""
+	s.controlURL, s.eventlURL, s.renderingControlURL, s.connectionManagerURL, s.pinnedIP = "", "", "", "", ""
 	if s.DeviceList != nil {
 		s.DeviceList.UnselectAll()
 	}
