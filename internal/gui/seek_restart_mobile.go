@@ -147,11 +147,12 @@ func replayDLNACast(screen *FyneScreen, target playbackTarget, old *soapcalls.TV
 	}
 	streamCtx, detachStream := playbackStreamContext(startupCtx)
 	defer detachStream()
-	listenAddress, err := soapcalls.PinnedListenAddress(target.pinnedIP)
+	listenAddress, releaseListen, err := soapcalls.ReservePinnedListenAddress(target.pinnedIP)
 	if err != nil {
 		fail(err)
 		return true
 	}
+	defer releaseListen()
 	callbackPath, err := utils.RandomString()
 	if err != nil {
 		fail(err)

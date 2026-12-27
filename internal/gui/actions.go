@@ -925,12 +925,13 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 			return
 		}
 
-		whereToListen, err := soapcalls.PinnedListenAddress(target.pinnedIP)
+		whereToListen, releaseListen, err := soapcalls.ReservePinnedListenAddress(target.pinnedIP)
 		check(screen, err)
 		if err != nil {
 			startAfreshPlayButton(screen)
 			return
 		}
+		defer releaseListen()
 
 		var mediaType string
 		var isSeek bool
@@ -1245,10 +1246,11 @@ func startChromecastScreencast(screen *FyneScreen, device devType) (string, stri
 
 	stopScreencastSession(screen)
 
-	whereToListen, err := utils.URLtoListenIPandPort(device.addr)
+	whereToListen, releaseListen, err := utils.ReserveListenAddress(device.addr)
 	if err != nil {
 		return "", "", nil, err
 	}
+	defer releaseListen()
 
 	if screen.httpserver != nil {
 		screen.httpserver.StopServer()
@@ -1320,12 +1322,13 @@ func dlnaScreencastPlayAction(ctx context.Context, screen *FyneScreen, target pl
 
 	stopScreencastSession(screen)
 
-	whereToListen, err := soapcalls.PinnedListenAddress(target.pinnedIP)
+	whereToListen, releaseListen, err := soapcalls.ReservePinnedListenAddress(target.pinnedIP)
 	if err != nil {
 		check(screen, err)
 		startAfreshPlayButton(screen)
 		return
 	}
+	defer releaseListen()
 
 	session, err := startDLNAScreencast(screen.ffmpegPath, screen.Debug)
 	if err != nil {
@@ -1759,12 +1762,13 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 		}
 
 		if transcode {
-			whereToListen, err := utils.URLtoListenIPandPort(sessionDevice.addr)
+			whereToListen, releaseListen, err := utils.ReserveListenAddress(sessionDevice.addr)
 			if err != nil {
 				check(screen, err)
 				startAfreshPlayButton(screen)
 				return
 			}
+			defer releaseListen()
 
 			if screen.httpserver != nil {
 				screen.httpserver.StopServer()
@@ -1842,12 +1846,13 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 		} else {
 			_, hasSubtitles := playback.ChromecastSubtitlePath(screen.subsfile)
 			if hasSubtitles || artworkAsset != nil {
-				whereToListen, err := utils.URLtoListenIPandPort(sessionDevice.addr)
+				whereToListen, releaseListen, err := utils.ReserveListenAddress(sessionDevice.addr)
 				if err != nil {
 					check(screen, err)
 					startAfreshPlayButton(screen)
 					return
 				}
+				defer releaseListen()
 
 				if screen.httpserver != nil {
 					screen.httpserver.StopServer()
@@ -1924,12 +1929,13 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 			return
 		}
 
-		whereToListen, err := utils.URLtoListenIPandPort(sessionDevice.addr)
+		whereToListen, releaseListen, err := utils.ReserveListenAddress(sessionDevice.addr)
 		if err != nil {
 			check(screen, err)
 			startAfreshPlayButton(screen)
 			return
 		}
+		defer releaseListen()
 
 		if screen.httpserver != nil {
 			screen.httpserver.StopServer()
@@ -2105,11 +2111,12 @@ func chromecastTranscodedSeek(screen *FyneScreen, seekPos int) {
 		if sessionDevice.addr == "" {
 			sessionDevice = screen.selectedDevice
 		}
-		whereToListen, err := utils.URLtoListenIPandPort(sessionDevice.addr)
+		whereToListen, releaseListen, err := utils.ReserveListenAddress(sessionDevice.addr)
 		if err != nil {
 			check(screen, err)
 			return
 		}
+		defer releaseListen()
 		if workCtx.Err() != nil {
 			return
 		}

@@ -78,7 +78,7 @@ func TestURLtoListenIPandPortIPv6(t *testing.T) {
 	}
 }
 
-func TestCheckAndPickPort(t *testing.T) {
+func TestListenFromPort(t *testing.T) {
 	tt := []struct {
 		name     string
 		occupied bool
@@ -101,15 +101,65 @@ func TestCheckAndPickPort(t *testing.T) {
 				ln.Close()
 			}
 
-			got, err := checkAndPickPort("127.0.0.1", port)
+			picked, got, err := listenFromPort("127.0.0.1", port)
 			if err != nil {
-				t.Fatalf("checkAndPickPort(%d): %v", port, err)
+				t.Fatalf("listenFromPort(%d): %v", port, err)
 			}
-			if kept := got == strconv.Itoa(port); kept == tc.occupied {
-				t.Fatalf("checkAndPickPort(%d) = %s, occupied %v", port, got, tc.occupied)
+			defer picked.Close()
+			if kept := got == net.JoinHostPort("127.0.0.1", strconv.Itoa(port)); kept == tc.occupied {
+				t.Fatalf("listenFromPort(%d) = %s, occupied %v", port, got, tc.occupied)
 			}
 		})
 	}
+}
+
+// Preparing media can take seconds between picking the address, which is
+// already in the media URL, and serving on it. Nothing may take it meanwhile.
+func TestReserveListenAddress(t *testing.T) {
+	reserve := func() (string, func()) {
+		t.Helper()
+		addr, release, err := ReserveListenAddress("http://127.0.0.1:80")
+		if err != nil {
+			t.Fatalf("ReserveListenAddress: %v", err)
+		}
+		return addr, release
+	}
+	bindable := func(addr string) bool {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return false
+		}
+		ln.Close()
+		return true
+	}
+
+	addr, release := reserve()
+	if bindable(addr) {
+		t.Fatal("reserved address could be taken")
+	}
+	if other, releaseOther := reserve(); other == addr {
+		t.Fatalf("%s reserved twice", addr)
+	} else {
+		releaseOther()
+	}
+	ln, err := ListenReserved(addr)
+	if err != nil {
+		t.Fatalf("ListenReserved: %v", err)
+	}
+	defer ln.Close()
+	release()
+	if bindable(addr) {
+		t.Fatal("release closed the server's listener")
+	}
+
+	// A cast given up before serving must free the port.
+	addr, release = reserve()
+	release()
+	again, err := ListenReserved(addr)
+	if err != nil {
+		t.Fatalf("released address stays taken: %v", err)
+	}
+	again.Close()
 }
 
 func TestHostPortIsAlive(t *testing.T) {

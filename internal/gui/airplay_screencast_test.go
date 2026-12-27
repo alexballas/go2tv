@@ -198,7 +198,7 @@ func TestAirPlayScreencast(t *testing.T) {
 				}
 				return src, nil
 			}
-			airplayListenAddr = func(string) (string, error) { return "127.0.0.1:0", nil }
+			airplayListenAddr = func(string) (string, func(), error) { return "127.0.0.1:0", func() {}, nil }
 			airplayStartServe = func(string) (*httphandlers.HTTPserver, error) { return srv, nil }
 			airplayWatchHook = nil
 

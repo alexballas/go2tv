@@ -543,12 +543,13 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 		return
 	}
 
-	whereToListen, err := soapcalls.PinnedListenAddress(target.pinnedIP)
+	whereToListen, releaseListen, err := soapcalls.ReservePinnedListenAddress(target.pinnedIP)
 	check(w, err)
 	if err != nil {
 		startAfreshPlayButton(screen)
 		return
 	}
+	defer releaseListen()
 
 	var mediaType string
 
@@ -921,10 +922,11 @@ func mobileTranscodeOptions(screen *FyneScreen) (*utils.TranscodeOptions, error)
 // the URL. It returns the served media URL together with a context that is
 // cancelled once the server stops.
 func startChromecastMediaServer(screen *FyneScreen, deviceAddr, mediaName string, tcOpts *utils.TranscodeOptions, media any, artworkAsset *metadata.ArtworkAsset) (string, context.Context, error) {
-	whereToListen, err := utils.URLtoListenIPandPort(deviceAddr)
+	whereToListen, releaseListen, err := utils.ReserveListenAddress(deviceAddr)
 	if err != nil {
 		return "", nil, err
 	}
+	defer releaseListen()
 
 	// The handler is keyed on the path as the request will present it, which Go
 	// has already unescaped by the time we look it up. Registering the escaped
@@ -963,10 +965,11 @@ func startChromecastMediaServer(screen *FyneScreen, deviceAddr, mediaName string
 }
 
 func startChromecastSubtitleServer(screen *FyneScreen) (string, context.Context, error) {
-	whereToListen, err := utils.URLtoListenIPandPort(screen.selectedDevice.addr)
+	whereToListen, releaseListen, err := utils.ReserveListenAddress(screen.selectedDevice.addr)
 	if err != nil {
 		return "", nil, err
 	}
+	defer releaseListen()
 
 	if screen.httpserver != nil {
 		screen.httpserver.StopServer()

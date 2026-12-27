@@ -56,16 +56,24 @@ func validateRendererLocation(ctx context.Context, raw string) (*url.URL, net.IP
 // second lookup could answer differently and serve from another interface than
 // the one control traffic uses.
 func PinnedListenAddress(pinnedIP string) (string, error) {
+	addr, release, err := ReservePinnedListenAddress(pinnedIP)
+	release()
+	return addr, err
+}
+
+// ReservePinnedListenAddress is PinnedListenAddress holding the port, see
+// utils.ReserveListenAddress.
+func ReservePinnedListenAddress(pinnedIP string) (addr string, release func(), err error) {
 	ip, err := netip.ParseAddr(pinnedIP)
 	if err != nil {
-		return "", fmt.Errorf("PinnedListenAddress: %w", err)
+		return "", func() {}, fmt.Errorf("PinnedListenAddress: %w", err)
 	}
 	// The port only completes the address; no packet is sent to it.
-	addr, err := utils.URLtoListenIPandPort("http://" + netip.AddrPortFrom(ip, 80).String())
+	addr, release, err = utils.ReserveListenAddress("http://" + netip.AddrPortFrom(ip, 80).String())
 	if err != nil {
-		return "", fmt.Errorf("PinnedListenAddress: %w", err)
+		return "", release, fmt.Errorf("PinnedListenAddress: %w", err)
 	}
-	return addr, nil
+	return addr, release, nil
 }
 
 func rendererHTTPClient(location *url.URL, pinned net.IP) *http.Client {

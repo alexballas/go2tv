@@ -42,6 +42,9 @@ func newMediaCardTestScreen(t *testing.T) (*FyneScreen, *mediaSelectionCard) {
 	// the same serialized UI updates as the real application's event loop.
 	fyne.SetCurrentApp(&queuedUIApp{App: app, driver: &serialUIDriver{Driver: app.Driver()}})
 	s := newQueueMediaSelectionTestScreen()
+	// Without a window an error dialog panics and hides the error itself.
+	s.Current = fyne.CurrentApp().NewWindow("Test")
+	t.Cleanup(s.Current.Close)
 	t.Cleanup(func() { s.workers.stop(); s.workers.wait() })
 	s.ExternalMediaURL = widget.NewCheck("", nil)
 	s.MediaBrowse = widget.NewButton("", nil)

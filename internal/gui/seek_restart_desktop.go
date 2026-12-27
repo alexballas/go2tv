@@ -64,11 +64,12 @@ func replayDLNACast(screen *FyneScreen, target playbackTarget, old *soapcalls.TV
 			check(screen, err)
 			startAfreshPlayButton(screen)
 		}
-		listenAddress, err := soapcalls.PinnedListenAddress(target.pinnedIP)
+		listenAddress, releaseListen, err := soapcalls.ReservePinnedListenAddress(target.pinnedIP)
 		if err != nil {
 			fail(err)
 			return
 		}
+		defer releaseListen()
 		callbackPath, err := utils.RandomString()
 		if err != nil {
 			fail(err)

@@ -126,7 +126,7 @@ func TestAirPlayPlayAction(t *testing.T) {
 				requests, prepared = append(requests, req), append(prepared, p)
 				return p, nil
 			}
-			airplayListenAddr = func(string) (string, error) { return "127.0.0.1:0", nil }
+			airplayListenAddr = func(string) (string, func(), error) { return "127.0.0.1:0", func() {}, nil }
 			airplayStartServe = func(string) (*httphandlers.HTTPserver, error) { return srv, nil }
 			airplayWatchHook = func(s *FyneScreen, id uint64, _ *airplaycast.Client) {
 				if id != actionID {
@@ -552,7 +552,7 @@ func TestAirPlayVolumePressWhileLoading(t *testing.T) {
 					PlayType: airplay.MediaTypeFile, Seekable: true, SubtitleTrack: -1,
 				}, nil
 			}
-			airplayListenAddr = func(string) (string, error) { return "127.0.0.1:0", nil }
+			airplayListenAddr = func(string) (string, func(), error) { return "127.0.0.1:0", func() {}, nil }
 			airplayStartServe = func(string) (*httphandlers.HTTPserver, error) { return srv, nil }
 			airplayWatchHook = func(*FyneScreen, uint64, *airplaycast.Client) {}
 
