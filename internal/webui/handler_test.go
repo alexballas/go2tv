@@ -24,10 +24,13 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"go2tv.app/go2tv/v3/airplay"
+	"go2tv.app/go2tv/v3/airplaycast"
 	"go2tv.app/go2tv/v3/internal/controller"
 	"go2tv.app/go2tv/v3/internal/library"
 	"go2tv.app/go2tv/v3/internal/playback"
 	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 func testHandler(t *testing.T) (*Handler, *library.Library, *controller.Controller, string) {
@@ -1089,27 +1092,39 @@ func (s fixedSnapshot) Snapshot(context.Context) (controller.Snapshot, error) {
 	return controller.Snapshot(s), nil
 }
 
-// AirPlay starts wait for the macOS accept prompt and the start verdict; a
-// 15s command context would cancel them.
-func TestCommandWaitCoversAirPlayStart(t *testing.T) {
+func (s fixedSnapshot) StartTimeout(protocol string) time.Duration {
+	c := controller.New(controller.Config{})
+	defer c.Close()
+	return c.StartTimeout(protocol)
+}
+
+// A command context shorter than a slow start cancels a cast that was about
+// to play.
+func TestCommandWaitCoversSlowStart(t *testing.T) {
 	devices := []playback.Device{{ID: "ap", Protocol: "AirPlay"}, {ID: "tv", Protocol: "DLNA"}}
+	// The accept prompt, then an HDR start refused and replayed in SDR.
+	airplayStart := airplay.DefaultAcceptTimeout + 2*airplaycast.TranscodeStartTimeout
 	tt := []struct {
 		name     string
 		kind     string
 		selected string
 		active   string
-		want     time.Duration
+		slowest  time.Duration // 0: not a start, keeps commandWait
 	}{
-		{name: "AirPlay play", kind: "player.play", selected: "ap", want: airplayCommandWait},
-		{name: "AirPlay seek restart", kind: "player.seek", selected: "tv", active: "ap", want: airplayCommandWait},
-		{name: "DLNA play", kind: "player.play", selected: "tv", want: commandWait},
-		{name: "AirPlay volume", kind: "player.volume", selected: "ap", want: commandWait},
+		{name: "AirPlay play", kind: "player.play", selected: "ap", slowest: airplayStart},
+		{name: "AirPlay seek restart", kind: "player.seek", selected: "tv", active: "ap", slowest: airplayStart},
+		{name: "DLNA play", kind: "player.play", selected: "tv", slowest: soapcalls.PlayResponseTimeout},
+		{name: "AirPlay volume", kind: "player.volume", selected: "ap"},
+		{name: "DLNA volume", kind: "player.volume", selected: "tv"},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &hub{controller: fixedSnapshot{Devices: devices, SelectedDeviceID: tc.selected, ActiveDeviceID: tc.active}}
-			if got := h.commandWait(tc.kind); got != tc.want {
-				t.Fatalf("wait = %v, want %v", got, tc.want)
+			switch got := h.commandWait(tc.kind); {
+			case tc.slowest == 0 && got != commandWait:
+				t.Fatalf("wait = %v, want %v", got, commandWait)
+			case got <= tc.slowest:
+				t.Fatalf("wait = %v, want over %v", got, tc.slowest)
 			}
 		})
 	}

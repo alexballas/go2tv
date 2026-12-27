@@ -84,12 +84,13 @@ type fakeFactory struct {
 	loadBlock  chan struct{}
 	stopBlock  chan struct{}
 	pauseBlock chan struct{}
+	playBlock  chan struct{}
 	volume     int
 }
 
 func (f *fakeFactory) Open(_ context.Context, device playback.Device) (Transport, error) {
 	f.log.add("open:" + device.ID)
-	t := &fakeTransport{id: device.ID, log: f.log, loadBlock: f.loadBlock, stopBlock: f.stopBlock, pauseBlock: f.pauseBlock, volume: f.volume}
+	t := &fakeTransport{id: device.ID, log: f.log, loadBlock: f.loadBlock, stopBlock: f.stopBlock, pauseBlock: f.pauseBlock, playBlock: f.playBlock, volume: f.volume}
 	f.mu.Lock()
 	f.opened = append(f.opened, t)
 	f.mu.Unlock()
@@ -113,6 +114,7 @@ type fakeTransport struct {
 	loadBlock  chan struct{}
 	stopBlock  chan struct{}
 	pauseBlock chan struct{}
+	playBlock  chan struct{}
 	stopErr    error
 	closeErr   error
 	reloadErr  error
@@ -156,7 +158,17 @@ func (t *fakeTransport) SuppressCallbackStops(generation uint64, suppress bool) 
 	t.log.add("callbacks:suppress:" + strconv.FormatUint(generation, 10) + ":" + strconv.FormatBool(suppress))
 	return nil
 }
-func (t *fakeTransport) Play(context.Context) error { t.log.add("play:" + t.id); return nil }
+func (t *fakeTransport) Play(ctx context.Context) error {
+	t.log.add("play:" + t.id)
+	if t.playBlock != nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.playBlock:
+		}
+	}
+	return nil
+}
 func (t *fakeTransport) Pause(ctx context.Context) error {
 	t.log.add("pause:" + t.id)
 	if t.pauseBlock != nil {
@@ -1076,6 +1088,27 @@ func TestLoadUsesDisplayNameAndArtwork(t *testing.T) {
 	}
 	if loads != 1 {
 		t.Fatalf("artwork loads = %d", loads)
+	}
+}
+
+// Some TVs probe a large file before they answer Play, for longer than any
+// other step may take. Giving up then tears down a cast about to start.
+func TestSlowDLNAPlayReplyStillStarts(t *testing.T) {
+	factory := &fakeFactory{log: &eventLog{}, playBlock: make(chan struct{})}
+	const step = 100 * time.Millisecond
+	c := New(Config{
+		Discovery:        newFakeDiscovery(playback.Device{ID: "tv", Protocol: "DLNA"}),
+		TransportFactory: factory,
+		MediaServer:      &fakeServer{log: factory.log},
+		OperationTimeout: step,
+	})
+	defer c.Close()
+	awaitDevices(t, c, 1)
+	c.SelectDevice(context.Background(), Mutation{}, "tv")
+	c.SelectMedia(context.Background(), Mutation{}, testMedia("movie.mkv", mediamodel.MediaKindVideo))
+	time.AfterFunc(3*step, func() { close(factory.playBlock) })
+	if result := c.Play(context.Background(), PlayRequest{}); !result.OK() {
+		t.Fatalf("play = %+v, want started", result)
 	}
 }
 
