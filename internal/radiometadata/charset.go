@@ -121,6 +121,10 @@ func (l *language) cost(text string, charset encoding.Encoding) float64 {
 		if r >= utf8.RuneSelf {
 			total += l.runeCost(costs, r, charset)
 		}
+		// Misread UTF-8 has "Ã" before a symbol. Portuguese words end in "Ã" too.
+		if previous == 'Ã' && r >= utf8.RuneSelf && !isLetter(r) && !strings.ContainsRune("\u00a0’…", r) || before == 'Ã' && previous == '…' && isLetter(r) {
+			total += costGlued
+		}
 		if isLetter(r) {
 			adjoining := isLetter(previous)
 			switch {
@@ -138,6 +142,8 @@ func (l *language) cost(text string, charset encoding.Encoding) float64 {
 			}
 			switch {
 			case previous == 'º' || previous == 'ª': // ends words, as in "Nº 5"
+				total += costGlued
+			case (previous == '£' || previous == '×') && isLatin(r): // stand before numbers or alone
 				total += costGlued
 			case !adjoining && previous >= utf8.RuneSelf && isLetter(before) && !strings.ContainsRune("\u00a0–—‘’…·", previous):
 				total += costGlued
@@ -181,7 +187,7 @@ type titleDecoder struct {
 	// regions hold the country and top-level domain of the station.
 	regions []string
 	// known is the last language besides the Western default that a title was
-	// unambiguously in. It counts as another language of the station's region.
+	// unambiguously in.
 	known *language
 }
 
@@ -221,7 +227,7 @@ func (d *titleDecoder) guess(raw []byte, received string) string {
 		charset  encoding.Encoding
 	}
 	var readings []reading
-	home := slices.ContainsFunc(languages, d.atHome)
+	regionKnown, westernRegion := slices.ContainsFunc(languages, d.regional), d.regional(languages[0])
 	for i, l := range languages {
 		charsets := l.charsets
 		if utf8.Valid(raw) {
@@ -234,15 +240,17 @@ func (d *titleDecoder) guess(raw []byte, received string) string {
 			}
 			text := string(decoded)
 			cost := l.cost(text, charset)
-			if !d.atHome(l) {
+			if !d.regional(l) {
 				switch {
-				case i == 0:
+				case i == 0 || l == d.known:
 				case strings.ContainsFunc(l.letters, isLatin):
 					cost += costOtherWest
 				default:
 					cost += costOther
 				}
-				if home {
+				// The known language is as good as a local one, except where
+				// one foreign title would then spoil the Western ones.
+				if regionKnown && (l != d.known || westernRegion) {
 					cost += costElsewhere
 				}
 			}
@@ -263,16 +271,16 @@ func (d *titleDecoder) guess(raw []byte, received string) string {
 	}
 	slices.SortStableFunc(readings, func(a, b reading) int { return cmp.Compare(a.cost, b.cost) })
 	best := readings[0]
-	// Charsets that read this title alike still differ on the next one.
-	rival := slices.IndexFunc(readings, func(r reading) bool { return r.charset != best.charset })
+	// Other languages' charsets that read this title alike differ on the next.
+	rival := slices.IndexFunc(readings, func(r reading) bool { return !slices.Contains(best.language.charsets, r.charset) })
 	if best.language != languages[0] && readings[rival].cost-best.cost >= leadKnown {
 		d.known = best.language
 	}
 	return best.text
 }
 
-func (d *titleDecoder) atHome(l *language) bool {
-	return l == d.known || slices.ContainsFunc(strings.Fields(l.regions), func(region string) bool { return slices.Contains(d.regions, region) })
+func (d *titleDecoder) regional(l *language) bool {
+	return slices.ContainsFunc(strings.Fields(l.regions), func(region string) bool { return slices.Contains(d.regions, region) })
 }
 
 // misreadBytes undoes a station's conversion of legacy bytes to UTF-8 as if

@@ -37,6 +37,10 @@ func TestICYTitleCharset(t *testing.T) {
 		{"garbled UTF-8", Station{}, "BeyoncÃ© - DÃ©jÃ\u00a0 Vu", "Beyoncé - Déjà Vu"},
 		{"garbled UTF-8 with one accent", Station{}, "Thomas MÃ¼ller", "Thomas Müller"},
 
+		{"garbled UTF-8 capitals", Station{}, "BJÃ–RK", "BJÖRK"},
+		{"garbled UTF-8 initial", Station{}, "Ã…sa - Jailer", "Åsa - Jailer"},
+		{"garbled Polish initial", Station{Country: "PL"}, "£ukasz Zagrobelny", "Łukasz Zagrobelny"},
+
 		{"UTF-8", Station{Country: "IL"}, "Mizrahit.Fm - מנגן", "Mizrahit.Fm - מנגן"},
 		{"accented UTF-8 capitals", Station{Country: "BG"}, "CÉLINE DION - POUR QUE TU M'AIME ENCORE", "CÉLINE DION - POUR QUE TU M'AIME ENCORE"},
 		// The bytes of "É’", "É\u00a0" and "Ã…" in Windows-1252 are valid UTF-8 too.
@@ -91,6 +95,8 @@ func TestICYTitleFollowsStreamLanguage(t *testing.T) {
 	const (
 		hebrew    = "\xf0\xe5\xfa\xf0\xe9\xed \xec\xee\xe5\xf1\xe9\xf7\xe4 \xec\xe3\xe1\xf8"
 		hungarian = "Omega - Gy\xf6ngyhaj\xfa l\xe1ny \xf5r\xfclt"
+		croatian  = "Oliver - \xc8uvaj moj \x9eivot, \x9ae\xe6er"
+		romanian  = "Fuego - \xcemi c\xe2nt\xe3 cucu-n cetate \xbai \xfeara"
 		russian   = "\xc8\xf0\xe8\xed\xe0 \xc0\xeb\xeb\xe5\xe3\xf0\xee\xe2\xe0"
 	)
 	tt := []struct {
@@ -103,6 +109,8 @@ func TestICYTitleFollowsStreamLanguage(t *testing.T) {
 	}{
 		{"unknown country", "", hebrew, "\xe1\xe1\xe4", "للن", "בבה"},
 		{"foreign language", "IL", russian, "\xf1\xed\xe5\xe3", "סםוד", "снег"},
+		{"language with two charsets", "", romanian, "Cas\xe3", "Casã", "Casă"},
+		{"Western title on a Western station", "IT", croatian, "Non \xe8 detto", "Non è detto", "Non è detto"},
 		{"Western title on a local station", "HU", hungarian, "Pi\xf9 bella cosa", "Più bella cosa", "Più bella cosa"},
 		{"local title after a Western one", "HU", "Beyonc\xe9 - D\xe9j\xe0 Vu", hungarian, "Omega - Gyöngyhajú lány őrült", "Omega - Gyöngyhajú lány őrült"},
 	}
