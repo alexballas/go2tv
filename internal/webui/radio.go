@@ -504,7 +504,7 @@ func (h *Handler) radioMediaRef(ctx context.Context, station radiobrowser.Statio
 	case strings.HasPrefix(strings.ToLower(inferred), "audio/"):
 		mediaType = inferred
 	}
-	ref := controller.MediaRef{RootID: radioRootID, ID: station.UUID, Name: station.Name, Kind: mediamodel.MediaKindAudio, MIMEType: mediaType, Live: &controller.LiveStream{URL: streamURL, HLS: hls}}
+	ref := controller.MediaRef{RootID: radioRootID, ID: station.UUID, Name: station.Name, Kind: mediamodel.MediaKindAudio, MIMEType: mediaType, Live: &controller.LiveStream{URL: streamURL, HLS: hls, Country: station.CountryCode}}
 	if icon := station.Icon(); !icon.Empty() {
 		ref.LoadArtwork = func(ctx context.Context) (*metadata.ArtworkAsset, error) {
 			asset, err := h.stationIcon(ctx, icon)

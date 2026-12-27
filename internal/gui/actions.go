@@ -1028,7 +1028,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 				mediaFile = mediaURL
 				if radioSelected {
 					_ = mediaURL.Close()
-					mediaFile = httphandlers.RemoteMediaURL{URL: mediaPath, OnTitle: screen.radioRelayTitles(mediaPath)}
+					mediaFile = httphandlers.RemoteMediaURL{URL: mediaPath, OnTitle: screen.radioRelayTitles(mediaPath), Country: screen.radioCountry(mediaPath)}
 				}
 				if strings.Contains(mediaType, "image") {
 					readerToBytes, err := io.ReadAll(mediaURL)
@@ -1539,6 +1539,7 @@ func desktopAirPlayURLInput(ctx context.Context, screen *FyneScreen, in airplayP
 	if _, radio := screen.radioStationForURL(mediaURL); radio {
 		in.Radio, in.Live = true, true
 		in.OnTitle = airplayRadioTitles(screen, mediaURL, in.MediaType)
+		in.Country = screen.radioCountry(mediaURL)
 	} else {
 		// A pasted Icecast URL is live too: no seek, no bogus duration.
 		in.Live = utils.IsEndlessStream(ctx, mediaURL, in.MediaType)
@@ -1813,7 +1814,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 			} else {
 				var input any = stream
 				if tcOpts.AudioOnly {
-					input = httphandlers.RemoteMediaURL{URL: mediaURL, OnTitle: screen.radioRelayTitles(mediaURL)}
+					input = httphandlers.RemoteMediaURL{URL: mediaURL, OnTitle: screen.radioRelayTitles(mediaURL), Country: screen.radioCountry(mediaURL)}
 				}
 				handlerPath, err := url.PathUnescape(mediaFilename)
 				if err != nil {

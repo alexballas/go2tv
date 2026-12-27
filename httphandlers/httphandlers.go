@@ -74,6 +74,7 @@ type osFileType struct {
 	path string
 	// onTitle marks path as a remote station relayed by audio transcoding.
 	onTitle func(string)
+	country string
 }
 
 // AddHandler dynamically adds a new handler. Currently used by the gapless playback logic where we use
@@ -692,7 +693,7 @@ func serveContentWithDLNAOptions(w http.ResponseWriter, r *http.Request, tv *soa
 				serveContentReadClose(w, r, tv, tcOpts, mediaType, false, http.NoBody, dlnaOpts)
 				return
 			}
-			rc, err := utils.StreamURLWithTitles(r.Context(), f.URL, f.OnTitle)
+			rc, err := utils.OpenRemoteAudio(r.Context(), utils.RemoteAudio{URL: f.URL, OnTitle: f.OnTitle, Country: f.Country})
 			if err != nil {
 				if tv != nil {
 					tv.Log().Debug("remote media acquisition failed", "Method", "DLNAMediaHTTP", "Action", "UpstreamError", "Path", r.URL.Path, "Error", err)
@@ -703,7 +704,7 @@ func serveContentWithDLNAOptions(w http.ResponseWriter, r *http.Request, tv *soa
 			serveContentReadClose(w, r, tv, tcOpts, mediaType, false, rc, dlnaOpts)
 			return
 		}
-		serveContentCustomType(w, r, tv, tcOpts, mediaType, transcode, false, osFileType{path: f.URL, onTitle: f.OnTitle}, dlnaOpts)
+		serveContentCustomType(w, r, tv, tcOpts, mediaType, transcode, false, osFileType{path: f.URL, onTitle: f.OnTitle, country: f.Country}, dlnaOpts)
 	case osFileType:
 		serveContentCustomType(w, r, tv, tcOpts, mediaType, transcode, seek, f, dlnaOpts)
 	case MediaReaderSeeker:
@@ -811,6 +812,8 @@ func serveContentReadClose(w http.ResponseWriter, r *http.Request, tv *soapcalls
 type RemoteMediaURL struct {
 	URL     string
 	OnTitle func(string)
+	// Country is the station's ISO 3166 code, if known.
+	Country string
 }
 
 // LiveStream borrows the reader of a live, non-seekable stream for the
@@ -878,7 +881,7 @@ func serveContentCustomType(w http.ResponseWriter, r *http.Request, tv *soapcall
 				w.Header().Set("Access-Control-Allow-Origin", "*")
 			}
 			if f.onTitle != nil {
-				input = utils.RemoteAudio{URL: f.path, OnTitle: f.onTitle}
+				input = utils.RemoteAudio{URL: f.path, OnTitle: f.onTitle, Country: f.country}
 			}
 			serveAudioTranscode(w, r, input, opts)
 

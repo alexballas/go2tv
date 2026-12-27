@@ -53,7 +53,7 @@ func TestRadioProxyRewritesHTTPSHLSReferences(t *testing.T) {
 	previous := streamHTTPClient
 	streamHTTPClient = upstream.Client()
 	defer func() { streamHTTPClient = previous }()
-	proxy, entryURL, err := newAudioStreamProxy(context.Background(), upstream.URL+"/start", nil)
+	proxy, entryURL, err := newAudioStreamProxy(context.Background(), upstream.URL+"/start", RemoteAudio{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestRadioProxyClosesOrdinaryStream(t *testing.T) {
 		io.WriteString(w, "radio bytes")
 	}))
 	defer upstream.Close()
-	proxy, endpoint, err := newAudioStreamProxy(context.Background(), upstream.URL, nil)
+	proxy, endpoint, err := newAudioStreamProxy(context.Background(), upstream.URL, RemoteAudio{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,13 +144,13 @@ func TestRadioProxyRelaysICYTitlesOnPlaybackConnection(t *testing.T) {
 			return
 		}
 		w.Header().Set("icy-metaint", "3")
-		metadata := "StreamTitle='Song';" + strings.Repeat("\x00", 13)
+		metadata := "StreamTitle='M\xeaka';" + strings.Repeat("\x00", 13)
 		w.Header().Set("Content-Length", "38")
 		io.WriteString(w, "rad\x02"+metadata+"io")
 	}))
 	defer upstream.Close()
 	var titles []string
-	proxy, endpoint, err := newAudioStreamProxy(context.Background(), upstream.URL, func(title string) { titles = append(titles, title) })
+	proxy, endpoint, err := newAudioStreamProxy(context.Background(), upstream.URL, RemoteAudio{OnTitle: func(title string) { titles = append(titles, title) }, Country: "PL"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestRadioProxyRelaysICYTitlesOnPlaybackConnection(t *testing.T) {
 	if err != nil || string(body) != "radio" || response.ContentLength == 38 {
 		t.Fatalf("ICY relay = %q (length %d), %v", body, response.ContentLength, err)
 	}
-	if len(titles) != 1 || titles[0] != "Song" || requests.Load() != 1 {
+	if len(titles) != 1 || titles[0] != "Męka" || requests.Load() != 1 {
 		t.Fatalf("titles = %q after %d upstream requests", titles, requests.Load())
 	}
 }
@@ -178,12 +178,12 @@ func TestRadioProxyRoutesRejectForgedTargetsAndSurviveLiveSegments(t *testing.T)
 		_, _ = io.WriteString(w, "radio bytes")
 	}))
 	defer upstream.Close()
-	proxy, endpoint, err := newAudioStreamProxy(context.Background(), upstream.URL+"/live", nil)
+	proxy, endpoint, err := newAudioStreamProxy(context.Background(), upstream.URL+"/live", RemoteAudio{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer proxy.close()
-	other, _, err := newAudioStreamProxy(context.Background(), upstream.URL+"/live", nil)
+	other, _, err := newAudioStreamProxy(context.Background(), upstream.URL+"/live", RemoteAudio{})
 	if err != nil {
 		t.Fatal(err)
 	}

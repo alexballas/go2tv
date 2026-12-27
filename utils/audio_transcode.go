@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go2tv.app/go2tv/v3/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/radiometadata"
 )
 
 // AudioTranscodeMediaType matches the ADTS stream emitted by the native AAC
@@ -24,6 +25,13 @@ const audioHLSProbeTimeout = 2 * time.Second
 type RemoteAudio struct {
 	URL     string
 	OnTitle func(string)
+	// Country is the station's ISO 3166 code, if known. It helps to decode
+	// titles that are not UTF-8.
+	Country string
+}
+
+func (a RemoteAudio) station() radiometadata.Station {
+	return radiometadata.Station{URL: a.URL, Country: a.Country}
 }
 
 // ServeAudioTranscodedStream converts a station/file to stereo AAC without
@@ -76,11 +84,11 @@ func serveAudio(ctx context.Context, w io.Writer, input any, ff *exec.Cmd, opts 
 		return err
 	}
 	var in string
-	var onTitle func(string)
+	var station RemoteAudio
 	switch source := input.(type) {
 	case RemoteAudio:
 		in = mediasource.Input(source.URL)
-		input, onTitle = in, source.OnTitle
+		input, station = in, source
 	case string:
 		in = mediasource.Input(source)
 		input = in
@@ -93,7 +101,7 @@ func serveAudio(ctx context.Context, w io.Writer, input any, ff *exec.Cmd, opts 
 	}
 	var hls bool
 	if strings.HasPrefix(in, "http://") || strings.HasPrefix(in, "https://") {
-		proxy, inputURL, err := newAudioStreamProxy(ctx, in, onTitle)
+		proxy, inputURL, err := newAudioStreamProxy(ctx, in, station)
 		if err != nil {
 			return err
 		}

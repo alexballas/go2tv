@@ -1639,7 +1639,7 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 	}
 	if live != nil {
 		serverRequest.MediaExt = liveExtension(live.URL)
-		serverRequest.Live = &playback.LiveSource{URL: live.URL, OnTitle: c.liveTitles(generation)}
+		serverRequest.Live = &playback.LiveSource{URL: live.URL, OnTitle: c.liveTitles(generation), Country: live.Country}
 		// Transcoding re-encodes the station to AAC for receivers that
 		// cannot play its codec. The AirPlay server picks its own output.
 		if transcode && !airplay {
@@ -1963,7 +1963,7 @@ func (c *Controller) startLiveTitles(session *activeSession) {
 	}
 	ctx, onTitle := session.ctx, c.liveTitles(session.generation)
 	c.goOwned(func() {
-		if err := radiometadata.StreamTitles(ctx, live.URL, onTitle); err != nil && ctx.Err() == nil && c.cfg.Logger != nil {
+		if err := radiometadata.StreamTitles(ctx, radiometadata.Station{URL: live.URL, Country: live.Country}, onTitle); err != nil && ctx.Err() == nil && c.cfg.Logger != nil {
 			c.cfg.Logger.Debug("Live track titles unavailable: " + err.Error())
 		}
 	})

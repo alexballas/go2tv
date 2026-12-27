@@ -164,14 +164,19 @@ func StreamURL(ctx context.Context, s string) (io.ReadCloser, error) {
 // StreamURLWithTitles opens live audio and, when onTitle is set, requests ICY
 // metadata on the same connection. Metadata blocks are stripped from the body.
 func StreamURLWithTitles(ctx context.Context, s string, onTitle func(string)) (io.ReadCloser, error) {
-	if onTitle == nil {
-		return StreamURL(ctx, s)
+	return OpenRemoteAudio(ctx, RemoteAudio{URL: s, OnTitle: onTitle})
+}
+
+// OpenRemoteAudio is StreamURLWithTitles for a station of known country.
+func OpenRemoteAudio(ctx context.Context, source RemoteAudio) (io.ReadCloser, error) {
+	if source.OnTitle == nil {
+		return StreamURL(ctx, source.URL)
 	}
-	resp, err := streamURLResponseHeaders(ctx, s, http.Header{"Icy-MetaData": {"1"}})
+	resp, err := streamURLResponseHeaders(ctx, source.URL, http.Header{"Icy-MetaData": {"1"}})
 	if err != nil {
 		return nil, err
 	}
-	return icyBody(resp, onTitle), nil
+	return icyBody(resp, source), nil
 }
 
 type icyReadCloser struct {
@@ -179,12 +184,12 @@ type icyReadCloser struct {
 	io.Closer
 }
 
-func icyBody(resp *http.Response, onTitle func(string)) io.ReadCloser {
+func icyBody(resp *http.Response, source RemoteAudio) io.ReadCloser {
 	interval, ok := radiometadata.Interval(resp.Header.Get("icy-metaint"))
-	if !ok || onTitle == nil {
+	if !ok || source.OnTitle == nil {
 		return resp.Body
 	}
-	return icyReadCloser{Reader: radiometadata.NewReader(resp.Body, interval, onTitle), Closer: resp.Body}
+	return icyReadCloser{Reader: radiometadata.NewReader(resp.Body, interval, source.station(), source.OnTitle), Closer: resp.Body}
 }
 
 // StreamURLWithMime returns the stream body and inferred media type from

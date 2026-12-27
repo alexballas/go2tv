@@ -118,6 +118,8 @@ type Request struct {
 	ImageDuration time.Duration
 	// OnTitle receives ICY titles of relayed (live HLS) stations.
 	OnTitle func(string)
+	// Country is the station's ISO 3166 code, if known.
+	Country string
 	// LogOutput receives FFmpeg and pipeline logs.
 	LogOutput io.Writer
 	// Speaker prepares for an AirPlay speaker: the source is served or
@@ -417,7 +419,7 @@ func (b *builder) speaker() error {
 		if req.Live && req.OnTitle != nil {
 			// Decoding through the radio proxy reports ICY titles; clients
 			// that only get the URL (server mode) relay the station.
-			station := utils.RemoteAudio{URL: req.Media, OnTitle: req.OnTitle}
+			station := utils.RemoteAudio{URL: req.Media, OnTitle: req.OnTitle, Country: req.Country}
 			p.PCM = func(context.Context, time.Duration) (io.ReadCloser, error) {
 				return openPCM(station, &utils.TranscodeOptions{FFmpegPath: b.ffmpeg, AudioTrack: p.AudioTrack}), nil
 			}
@@ -516,7 +518,7 @@ func (b *builder) liveHLS(pol URLPolicy) error {
 	if err != nil {
 		return err
 	}
-	job, err := startLiveHLS(b.ctx, b.ffmpeg, utils.RemoteAudio{URL: b.req.Media, OnTitle: b.req.OnTitle}, filepath.Join(dir, "hls"), b.opts.Log())
+	job, err := startLiveHLS(b.ctx, b.ffmpeg, utils.RemoteAudio{URL: b.req.Media, OnTitle: b.req.OnTitle, Country: b.req.Country}, filepath.Join(dir, "hls"), b.opts.Log())
 	if err != nil {
 		return err
 	}

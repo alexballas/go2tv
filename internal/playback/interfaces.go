@@ -233,6 +233,8 @@ type ServerRequest struct {
 type LiveSource struct {
 	URL     string
 	OnTitle func(string)
+	// Country is the station's ISO 3166 code, if known.
+	Country string
 }
 
 type RouteRequest struct {

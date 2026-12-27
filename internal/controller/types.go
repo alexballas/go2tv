@@ -388,6 +388,8 @@ type MediaRef struct {
 type LiveStream struct {
 	URL string
 	HLS bool
+	// Country is the station's ISO 3166 code, if known.
+	Country string
 }
 
 func (l *LiveStream) validate() error {

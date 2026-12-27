@@ -321,7 +321,7 @@ func transcode(ctx context.Context, w http.ResponseWriter, input io.ReadCloser, 
 	if live := request.Live; live != nil {
 		// FFmpeg reads the station itself, including HLS playlists.
 		var command exec.Cmd
-		return utils.ServeAudioTranscodedStream(ctx, w, utils.RemoteAudio{URL: live.URL, OnTitle: live.OnTitle}, &command, &utils.TranscodeOptions{FFmpegPath: ffmpeg, AudioOnly: true})
+		return utils.ServeAudioTranscodedStream(ctx, w, utils.RemoteAudio{URL: live.URL, OnTitle: live.OnTitle, Country: live.Country}, &command, &utils.TranscodeOptions{FFmpegPath: ffmpeg, AudioOnly: true})
 	}
 	opts, cleanup, err := transcodeOptions(ctx, request, ffmpeg)
 	if err != nil {
@@ -546,7 +546,7 @@ func (s *runtimeMediaServer) prepareAirPlay(ctx context.Context, request playbac
 	}
 	switch live := request.Live; {
 	case live != nil:
-		req.Media, req.External, req.Live, req.OnTitle = live.URL, true, true, live.OnTitle
+		req.Media, req.External, req.Live, req.OnTitle, req.Country = live.URL, true, true, live.OnTitle, live.Country
 	default:
 		// Media only names the source; the confined opener reads it.
 		req.Media = "media" + strings.ToLower(filepath.Ext("x"+request.MediaExt))

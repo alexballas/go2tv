@@ -701,7 +701,7 @@ func (s *Server) serveLive(w http.ResponseWriter, request *http.Request, r route
 		}
 		return
 	}
-	body, err := utils.StreamURLWithTitles(request.Context(), r.live.URL, onTitle)
+	body, err := utils.OpenRemoteAudio(request.Context(), utils.RemoteAudio{URL: r.live.URL, OnTitle: onTitle, Country: r.live.Country})
 	if err != nil {
 		delete(w.Header(), "icy-metaint")
 		http.Error(w, "live stream unavailable", http.StatusBadGateway)

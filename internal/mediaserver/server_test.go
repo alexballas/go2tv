@@ -680,7 +680,7 @@ func TestArtworkContentAddressedImmutable(t *testing.T) {
 }
 
 func TestLiveRouteRelaysStationAndStripsMetadata(t *testing.T) {
-	block := append([]byte{2}, []byte("StreamTitle='Song A';")...)
+	block := append([]byte{2}, []byte("StreamTitle='M\xeaka A';")...)
 	block = append(block, make([]byte, 33-len(block))...)
 	var upstreamRequests atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -695,7 +695,7 @@ func TestLiveRouteRelaysStationAndStripsMetadata(t *testing.T) {
 	defer upstream.Close()
 	var titles []string
 	server := New(Config{ListenAddr: "127.0.0.1:0"})
-	route := startTestServer(t, server, playback.ServerRequest{MediaExt: ".mp3", MediaType: "audio/mpeg", Target: playback.Device{Protocol: "DLNA"}, Live: &playback.LiveSource{URL: upstream.URL, OnTitle: func(title string) { titles = append(titles, title) }}})
+	route := startTestServer(t, server, playback.ServerRequest{MediaExt: ".mp3", MediaType: "audio/mpeg", Target: playback.Device{Protocol: "DLNA"}, Live: &playback.LiveSource{URL: upstream.URL, OnTitle: func(title string) { titles = append(titles, title) }, Country: "PL"}})
 
 	head, err := http.NewRequest(http.MethodHead, route.URL, nil)
 	if err != nil {
@@ -723,7 +723,7 @@ func TestLiveRouteRelaysStationAndStripsMetadata(t *testing.T) {
 	if string(body) != "abcdefghijklmnop" || response.Header.Get("Content-Type") != "audio/mpeg" {
 		t.Fatalf("relayed body %q (%s), want station audio without metadata", body, response.Header.Get("Content-Type"))
 	}
-	if len(titles) != 1 || titles[0] != "Song A" {
+	if len(titles) != 1 || titles[0] != "Męka A" {
 		t.Fatalf("titles = %q", titles)
 	}
 

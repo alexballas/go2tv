@@ -147,7 +147,7 @@ func StartAirPlayLiveAudioHLS(ctx context.Context, ffmpegPath string, src Remote
 	}
 
 	// The proxy gives FFmpeg Go's TLS (Android) and strips ICY metadata.
-	proxy, in, err := newAudioStreamProxy(jobCtx, src.URL, src.OnTitle)
+	proxy, in, err := newAudioStreamProxy(jobCtx, src.URL, src)
 	if err != nil {
 		return fail(err)
 	}

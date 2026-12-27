@@ -131,7 +131,7 @@ func (s *FyneScreen) startRadioSongMonitor(mediaURL string) {
 		var pendingMu sync.Mutex
 		pending := false
 		latest := ""
-		err := radiometadata.StreamTitles(ctx, mediaURL, func(title string) {
+		err := radiometadata.StreamTitles(ctx, radiometadata.Station{URL: mediaURL, Country: station.CountryCode}, func(title string) {
 			if ctx.Err() != nil {
 				return
 			}

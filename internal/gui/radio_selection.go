@@ -41,6 +41,12 @@ func (s *FyneScreen) radioStationForURL(mediaURL string) (radiobrowser.Station, 
 	return station, station.UUID != "" && station.StreamURL() == strings.TrimSpace(mediaURL)
 }
 
+// radioCountry is the ISO code of the selected station's country, if known.
+func (s *FyneScreen) radioCountry(mediaURL string) string {
+	station, _ := s.radioStationForURL(mediaURL)
+	return station.CountryCode
+}
+
 func (s *FyneScreen) radioMediaType(mediaURL, inferred string, transcode bool) string {
 	station, ok := s.radioStationForURL(mediaURL)
 	if !ok {

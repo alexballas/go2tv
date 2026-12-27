@@ -75,6 +75,8 @@ type airplayPlayInput struct {
 	ImageDuration time.Duration
 	// OnTitle receives ICY titles of relayed stations.
 	OnTitle func(string)
+	// Country is the station's ISO 3166 code, if known.
+	Country string
 	// Screencast casts the desktop capture as live HLS (desktop only).
 	Screencast bool
 }
@@ -130,6 +132,7 @@ func airplayBaseRequest(screen *FyneScreen, in airplayPlayInput) airplaymedia.Re
 		FFmpegPath:       screen.ffmpegPath,
 		ImageDuration:    in.ImageDuration,
 		OnTitle:          in.OnTitle,
+		Country:          in.Country,
 	}
 	switch {
 	case in.SubtitlePath != "":
