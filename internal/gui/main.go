@@ -524,6 +524,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 			s.controlURL, s.eventURL, s.renderingControlURL, s.connectionManagerURL, s.pinnedIP = "", "", "", "", ""
 		}
 
+		s.syncTranscodeForDevice()
 		// Auto-enable transcoding for incompatible Chromecast media
 		s.checkChromecastCompatibility()
 		setPlayPauseView("", s)

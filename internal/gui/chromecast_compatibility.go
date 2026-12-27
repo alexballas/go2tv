@@ -134,7 +134,11 @@ func (s *FyneScreen) checkChromecastCompatibility() {
 				}
 				s.chromecastCheckedFile = path
 				if !utils.IsChromecastCompatible(info) && s.Transcode == transcode {
-					s.TranscodeCheckBox.SetChecked(true)
+					if s.toggleTranscode(true) {
+						s.audio.mu.Lock()
+						s.audio.compatTranscode = true
+						s.audio.mu.Unlock()
+					}
 					s.Transcode = true
 				}
 			})

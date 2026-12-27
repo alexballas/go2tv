@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -733,6 +735,76 @@ func TestStartAirPlayHLSOpenGOPKeepsFrameTimes(t *testing.T) {
 	slices.Sort(pts)
 	if dup := len(pts) - len(slices.Compact(slices.Clone(pts))); dup > 0 {
 		t.Fatalf("%d of %d frames share a presentation time", dup, len(pts))
+	}
+}
+
+// Seeking a video that needs re-encoding while its audio is copied must not
+// play the audio since the last keyframe over a missing picture.
+func TestStartAirPlayHLSTranscodeSeekStartsTogether(t *testing.T) {
+	ffmpeg := requireFFmpegTools(t)
+	ffprobe, err := ResolveFFprobePath(ffmpeg)
+	if err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	// Keyframes every 10s; the tone turns from 1 to 3 kHz at 17s.
+	source := renderTestMedia(t, ffmpeg, "sparse.mkv", "-f", "lavfi", "-i", "testsrc=s=160x96:r=24:d=26",
+		"-f", "lavfi", "-i", "aevalsrc='sin(2*PI*if(lt(t,17),1000,3000)*t)':d=26:s=48000",
+		"-c:v", "mpeg4", "-g", "240", "-sc_threshold", "1000000000", "-c:a", "aac")
+	subs := filepath.Join(t.TempDir(), "subs.srt")
+	if err := os.WriteFile(subs, []byte("1\n00:00:18,000 --> 00:00:20,000\nHello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	for _, burn := range []bool{false, true} {
+		t.Run(fmt.Sprintf("burn=%v", burn), func(t *testing.T) {
+			in := AirPlayDecisionInput{Streams: streams, Ext: "mkv", Subtitle: AirPlaySubtitleNone}
+			opts := &TranscodeOptions{FFmpegPath: ffmpeg, SeekSeconds: 17}
+			if burn {
+				in.Subtitle, in.Burn, opts.SubsPath = AirPlaySubtitleText, true, subs
+			}
+			d := AirPlayDecide(in)
+			if d.Mode != AirPlayTranscode || !d.AudioCopy {
+				t.Fatalf("decision = %+v, want transcoded video with copied audio", d)
+			}
+			dir := filepath.Join(t.TempDir(), "job")
+			job, err := StartAirPlayHLS(t.Context(), source, opts, d, dir)
+			if err != nil {
+				t.Fatalf("StartAirPlayHLS: %v", err)
+			}
+			t.Cleanup(func() { _ = job.Close() })
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			if err := job.Ready(ctx); err != nil {
+				t.Fatalf("Ready: %v", err)
+			}
+			first := firstHLSFragment(t, dir)
+			for _, stream := range []string{"v:0", "a:0"} {
+				out, err := exec.Command(ffprobe, "-v", "error", "-select_streams", stream, "-show_entries", "packet=pts_time", "-of", "csv=p=0", first).Output()
+				if err != nil {
+					t.Fatalf("ffprobe: %v", err)
+				}
+				line, _, _ := strings.Cut(string(out), "\n")
+				if pts, err := strconv.ParseFloat(strings.Trim(line, ", \r"), 64); err != nil || pts > 0.5 {
+					t.Fatalf("%s starts at %q, want within 0.5s", stream, line)
+				}
+			}
+			pcm, err := exec.Command(ffmpeg, "-loglevel", "error", "-ss", "0.5", "-i", first, "-map", "0:a", "-t", "1", "-ac", "1", "-ar", "48000", "-f", "s16le", "-").Output()
+			if err != nil {
+				t.Fatalf("decode audio: %v", err)
+			}
+			crossings := 0
+			for i := 2; i+1 < len(pcm); i += 2 {
+				if (pcm[i+1]^pcm[i-1])&0x80 != 0 {
+					crossings++
+				}
+			}
+			if hz := crossings / 2; hz < 2700 {
+				t.Fatalf("audio is a %d Hz tone, want 3000: it is from before the seek", hz)
+			}
+		})
 	}
 }
 

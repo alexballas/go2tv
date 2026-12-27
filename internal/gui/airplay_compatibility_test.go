@@ -25,22 +25,21 @@ func TestAirPlayCompatibility(t *testing.T) {
 		Audio: []utils.AudioStream{{Codec: "opus", Channels: 2, SampleRate: 48000, Default: true}}}
 
 	tt := []struct {
-		name          string
-		streams       *utils.MediaStreams
-		speaker       bool
-		checks        int
-		wantProbes    int32
-		wantTranscode bool
-		wantNote      string
+		name       string
+		streams    *utils.MediaStreams
+		speaker    bool
+		checks     int
+		wantProbes int32
+		wantNote   string
 	}{
-		{name: "unsupported codecs tick Transcode", streams: transcode, checks: 1,
-			wantProbes: 1, wantTranscode: true, wantNote: "Will transcode for AirPlay"},
-		{name: "a remux leaves Transcode alone", streams: remux, checks: 1,
+		{name: "unsupported codecs transcode", streams: transcode, checks: 1,
+			wantProbes: 1, wantNote: "Will transcode for AirPlay"},
+		{name: "a container change remuxes", streams: remux, checks: 1,
 			wantProbes: 1, wantNote: "Will remux for AirPlay"},
 		{name: "the result is cached per file", streams: remux, checks: 2,
 			wantProbes: 1, wantNote: "Will remux for AirPlay"},
-		// go2tv decodes speaker audio itself: a remux or transcode note, or a
-		// ticked Transcode, would be wrong.
+		// go2tv decodes speaker audio itself: a remux or transcode note would
+		// be wrong.
 		{name: "speaker needs no decision", streams: transcode, speaker: true, checks: 1},
 	}
 	for _, tc := range tt {
@@ -69,8 +68,9 @@ func TestAirPlayCompatibility(t *testing.T) {
 			if got := probes.Load(); got != tc.wantProbes {
 				t.Fatalf("probes = %d, want %d", got, tc.wantProbes)
 			}
-			if s.Transcode != tc.wantTranscode || s.TranscodeCheckBox.Checked != tc.wantTranscode {
-				t.Fatalf("Transcode = %v (box %v), want %v", s.Transcode, s.TranscodeCheckBox.Checked, tc.wantTranscode)
+			// A ticked box would re-encode the next file too.
+			if s.Transcode || s.TranscodeCheckBox.Checked {
+				t.Fatalf("Transcode = %v (box %v), want off", s.Transcode, s.TranscodeCheckBox.Checked)
 			}
 			if s.airplayCompatibilityPending() {
 				t.Fatal("probe still pending")

@@ -28,7 +28,7 @@ func (s *FyneScreen) playbackRequirement() string {
 		}
 		return lang.L("Select a device")
 	}
-	// A transcode verdict may still tick Transcode; Pause never waits.
+	// Cast waits for the AirPlay decision, shown as a note; Pause never does.
 	if state != "Playing" && state != "Paused" && s.airplayCompatibilityPending() {
 		return lang.L("Checking media compatibility…")
 	}

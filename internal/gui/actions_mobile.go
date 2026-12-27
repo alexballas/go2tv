@@ -1022,9 +1022,11 @@ func stopAction(screen *FyneScreen) {
 	screen.stopRequests.Add(1)
 	screen.cancelMobilePlayback()
 	if screen.stopPlaybackStartup() {
+		screen.syncTranscodeAfterCast()
 		return
 	}
 	stopActionInternal(screen, false)
+	screen.syncTranscodeAfterCast()
 }
 
 func stopActionInternal(screen *FyneScreen, wait bool) {
@@ -1333,6 +1335,7 @@ func startAfreshPlayButton(screen *FyneScreen) {
 	})
 	screen.ffmpegSeek = 0
 	screen.mediaDuration = 0
+	screen.syncTranscodeAfterCast()
 }
 
 // airplayVolumeTarget reports that the volume buttons drive the AirPlay
@@ -1424,7 +1427,7 @@ func airplayMobileFileInput(ctx context.Context, screen *FyneScreen) (airplayPla
 		screen.resolveCurrentMobileGUIArtwork(screen.mediafile, mediaType, media)
 	}
 	audioMedia, _ := screen.audioTrackMedia()
-	audioTrack, transcode := screen.audioCast(audioMedia, mediaTranscodeEnabled(screen, mediaType) && !isAudioMediaType(mediaType))
+	audioTrack, transcode := screen.airplayAudioCast(audioMedia, mediaTranscodeEnabled(screen, mediaType) && !isAudioMediaType(mediaType))
 	start := computeChromecastResumeStart(0, screen.prepareResumeSession(mediaType))
 	in := airplayPlayInput{
 		MediaType:  mediaType,

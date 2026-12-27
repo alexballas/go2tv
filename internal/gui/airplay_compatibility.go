@@ -38,9 +38,10 @@ func (s *FyneScreen) airplayCompatibilityPending() bool {
 	return rt.compatProbe != nil && rt.compatProbe.key == key
 }
 
-// checkAirPlayCompatibility probes path in the background and decides how
-// AirPlay plays it. Only a transcode ticks Transcode (a remux is automatic
-// and cheap); a user's later choice is kept. Results are cached per file.
+// checkAirPlayCompatibility probes path in the background for the readiness
+// note on how AirPlay will play it. It leaves Transcode alone: casts decide per
+// file, and a ticked box would also re-encode later files that only need a
+// remux. Results are cached per file.
 func checkAirPlayCompatibility(screen *FyneScreen, path string) {
 	fyne.Do(func() {
 		ffmpeg, deviceType := screen.ffmpegPath, screen.selectedDeviceType
@@ -74,7 +75,6 @@ func checkAirPlayCompatibility(screen *FyneScreen, path string) {
 		probe := &airplayCompatProbe{key: key, cancel: cancel}
 		rt.compatProbe = probe
 		rt.mu.Unlock()
-		transcode := screen.Transcode
 		setPlayPauseView("", screen)
 
 		go func() {
@@ -105,18 +105,7 @@ func checkAirPlayCompatibility(screen *FyneScreen, path string) {
 			if !current {
 				return
 			}
-			fyne.Do(func() {
-				defer setPlayPauseView("", screen)
-				if err != nil || airplayCompatMediaKey(screen) != path ||
-					screen.selectedDeviceType != deviceType || screen.ffmpegPath != ffmpeg {
-					return
-				}
-				if d.Mode == utils.AirPlayTranscode && !screen.Transcode && screen.Transcode == transcode &&
-					screen.TranscodeCheckBox != nil {
-					screen.TranscodeCheckBox.SetChecked(true)
-					screen.Transcode = true
-				}
-			})
+			fyne.Do(func() { setPlayPauseView("", screen) })
 		}()
 	})
 }
