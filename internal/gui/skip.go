@@ -127,7 +127,7 @@ func restartDLNATranscode(s *FyneScreen, tv *soapcalls.TVPayload, seconds int) {
 	target := s.dlnaCastTarget(tv)
 	restart, stops := s.seekRestarts.Add(1), s.stopRequests.Load()
 	s.ffmpegSeek = seconds
-	s.dlnaSeekRestart = true
+	s.dlnaSeekRestart.Store(true)
 	tv.Log().Debug("", "Method", "DLNATranscodeSeek", "Action", "Restart", "Offset", seconds)
 	stopActionSync(s)
 	if s.seekRestarts.Load() != restart {
@@ -138,6 +138,7 @@ func restartDLNATranscode(s *FyneScreen, tv *soapcalls.TVPayload, seconds int) {
 	}
 	if !s.playAfterCompatibilityCheck(target) && s.seekRestarts.Load() == restart {
 		// A later cast must not start here.
-		s.ffmpegSeek, s.dlnaSeekRestart = 0, false
+		s.ffmpegSeek = 0
+		s.dlnaSeekRestart.Store(false)
 	}
 }

@@ -71,7 +71,7 @@ func (s *FyneScreen) refreshPlaybackStatus() {
 	state := s.getScreenState()
 	playing := state == "Playing" || state == "Paused"
 	busy := s.mobilePlaybackBusy()
-	active := playing || s.dlnaSeekRestart || busy
+	active := playing || s.dlnaSeekRestart.Load() || busy
 	if s.Stop != nil {
 		if active {
 			s.Stop.Enable()
