@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -306,9 +308,14 @@ func streamTitle(block []byte) ([]byte, bool) {
 	return value[1 : end+1], true
 }
 
+// Some stations send HTML character references. Without the semicolon, HTML
+// would also read "&reggae" as "®gae".
+var htmlReference = regexp.MustCompile(`&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);`)
+
 func cleanTitle(title string) string {
+	title = htmlReference.ReplaceAllStringFunc(title, html.UnescapeString)
 	title = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || r == '\ufeff' {
 			return -1
 		}
 		return r

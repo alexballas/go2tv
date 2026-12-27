@@ -49,6 +49,33 @@ func TestICYTitleCharset(t *testing.T) {
 	}
 }
 
+func TestICYTitleHTMLReferences(t *testing.T) {
+	tt := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"with legacy letters", "Ezerarcok - H\xe9tf&#337;i angyalok", "Ezerarcok - Hétfői angyalok"},
+		{"whole words", "&#1513;&#1489;&#1511; &#1505; - &#x5EA;&#x5E4;&#x5D5;&#x5E1;", "שבק ס - תפוס"},
+		{"punctuation", "OFENBACH - SET ME FREE (HANGIN&#8217; ON)", "OFENBACH - SET ME FREE (HANGIN’ ON)"},
+		{"named", "Simon &amp; Garfunkel - Caf&eacute;", "Simon & Garfunkel - Café"},
+		{"invisible characters", "&#65279;&#8238;evil&#10;", "evil"},
+		{"plain ampersands", "Drum &reggae - R&B; Rock & Roll", "Drum &reggae - R&B; Rock & Roll"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			var got string
+			reader := NewReader(bytes.NewReader(icyPacket(4, "StreamTitle='"+tc.raw+"';")), 4, Station{Country: "HU"}, func(title string) { got = title })
+			if _, err := io.Copy(io.Discard, reader); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("title = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // A title too short to identify its language follows the stream's earlier ones.
 func TestICYShortTitleFollowsStreamCharset(t *testing.T) {
 	const ambiguous = "\xe1\xe1\xe4" // Hebrew בבה, or a few Arabic letters
