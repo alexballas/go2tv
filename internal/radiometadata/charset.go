@@ -15,6 +15,7 @@ import (
 	"golang.org/x/text/encoding/korean"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/traditionalchinese"
+	unicodeenc "golang.org/x/text/encoding/unicode"
 )
 
 // ICY titles carry no charset, and a title is too short for general-purpose
@@ -27,7 +28,8 @@ import (
 const (
 	costForeign  = 14.0 // letter or symbol the language does not use
 	costInvalid  = 25.0 // undefined byte or control character
-	costPunct    = 8.0  // typographic punctuation
+	costPunct    = 8.0  // punctuation or symbol common in any language
+	costGlued    = 8.0  // symbol inside a word
 	costMixed    = 10.0 // Latin and non-Latin letters in one word
 	costSwitch   = 3.0  // non-Latin word next to a Latin one
 	costCase     = 5.0  // case change inside a word
@@ -40,8 +42,8 @@ const (
 	costElsewhere = 4.0  // language not spoken where the station is
 	costOldCode   = 6.0  // charset seldom used for the language
 	costRepair    = 12.0 // title was garbled before the station sent it
-	costChange    = 4.0  // language differs from the stream's earlier titles
-	leadKnown     = 8.0  // lead over other readings that settles the language
+	costRepairUTF = 9.0  // same, but the garbled text was UTF-8
+	leadKnown     = 8.0  // lead over other charsets that settles the language
 )
 
 type language struct {
@@ -67,7 +69,7 @@ var (
 
 // languages starts with the Western default.
 var languages = []*language{
-	{first: 6, step: 0.15, letters: "éäøáíöóåãçüèúàæñêïëßôâõìîòù", regions: "ad ar at au be bo br ca ch cl cr de dk do ec es fi fr gb gt hn ie it li lu mc mx nl no nz pe pt py se sv uk us uy va ve za", charsets: western},
+	{first: 6, step: 0.15, letters: "éäøáíöóåãçüèúàæñêïëßôâõìîòù", regions: "ad ar at au be bo br ca ch cl co cr cu de dk do ec es fi fr gb gt hn ie it li lu mc mx ni nl no nz pa pe pr pt py se sv uk us uy va ve za", charsets: western},
 	{first: 6, step: 0.25, letters: "íðóáöúþæéýø", regions: "fo is", charsets: western},
 	{first: 5, step: 0.4, letters: "ıüçşğöâîû", regions: "az cy tr", charsets: []encoding.Encoding{charmap.Windows1254}},
 	{first: 5, step: 0.4, letters: "łóęńżśąźć", regions: "pl", charsets: centralEuropean},
@@ -113,7 +115,7 @@ var letterCosts = sync.OnceValue(func() map[*language]map[rune]float64 {
 func (l *language) cost(text string, charset encoding.Encoding) float64 {
 	costs := letterCosts()[l]
 	total := 0.0
-	var previous, letter rune // previous character, previous letter
+	var before, previous, letter rune // last two characters, last letter
 	upperRun := 0
 	for _, r := range text {
 		if r >= utf8.RuneSelf {
@@ -130,8 +132,15 @@ func (l *language) cost(text string, charset encoding.Encoding) float64 {
 			case adjoining && r >= utf8.RuneSelf && previous >= utf8.RuneSelf && isLatin(r):
 				total += costAdjacent
 			}
-			if adjoining && (unicode.IsUpper(r) && unicode.IsLower(previous) || unicode.IsLower(r) && upperRun > 1) {
+			// "ß" also stands in capitalized words.
+			if adjoining && r != 'ß' && previous != 'ß' && (unicode.IsUpper(r) && unicode.IsLower(previous) || unicode.IsLower(r) && upperRun > 1) {
 				total += costCase
+			}
+			switch {
+			case previous == 'º' || previous == 'ª': // ends words, as in "Nº 5"
+				total += costGlued
+			case !adjoining && previous >= utf8.RuneSelf && isLetter(before) && !strings.ContainsRune("\u00a0–—‘’…·", previous):
+				total += costGlued
 			}
 			letter = r
 		}
@@ -140,7 +149,7 @@ func (l *language) cost(text string, charset encoding.Encoding) float64 {
 		} else {
 			upperRun = 0
 		}
-		previous = r
+		before, previous = previous, r
 	}
 	return total
 }
@@ -152,7 +161,7 @@ func (l *language) runeCost(costs map[rune]float64, r rune, charset encoding.Enc
 	switch {
 	case r == utf8.RuneError || unicode.IsControl(r):
 		return costInvalid
-	case strings.ContainsRune("\u00a0–—‘’‚“”„…•«»´°·№™®©¡¿、。・「」『』（）！？：", r):
+	case strings.ContainsRune("\u00a0–—‘’‚“”„…•«»´°·№™®©¡¿ºª£½×、。・「」『』（）！？：", r):
 		return costPunct
 	case l.everyday[1] == 0:
 		return costForeign
@@ -171,7 +180,8 @@ func isLatin(r rune) bool { return unicode.Is(unicode.Latin, r) }
 type titleDecoder struct {
 	// regions hold the country and top-level domain of the station.
 	regions []string
-	// known is the language of earlier titles, once one was unambiguous.
+	// known is the last language besides the Western default that a title was
+	// unambiguously in. It counts as another language of the station's region.
 	known *language
 }
 
@@ -179,7 +189,10 @@ func newTitleDecoder(station Station) titleDecoder {
 	regions := []string{strings.ToLower(strings.TrimSpace(station.Country))}
 	if parsed, err := url.Parse(station.URL); err == nil {
 		host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
-		regions = append(regions, host[strings.LastIndexByte(host, '.')+1:])
+		// Few .me and .ly sites are from Montenegro and Libya.
+		if domain := host[strings.LastIndexByte(host, '.')+1:]; domain != "me" && domain != "ly" {
+			regions = append(regions, domain)
+		}
 	}
 	return titleDecoder{regions: regions}
 }
@@ -187,14 +200,10 @@ func newTitleDecoder(station Station) titleDecoder {
 func (d *titleDecoder) decode(raw []byte) string {
 	text := string(raw)
 	if utf8.Valid(raw) {
-		original, ok := misreadBytes(text)
-		switch {
-		case !ok:
-			return text
-		case utf8.Valid(original):
-			return string(original)
+		if original, ok := misreadBytes(text); ok {
+			return d.guess(original, text)
 		}
-		return d.guess(original, text)
+		return text
 	}
 	if damagedUTF8(raw) {
 		return strings.TrimSuffix(strings.ToValidUTF8(text, "\ufffd"), "\ufffd")
@@ -209,11 +218,16 @@ func (d *titleDecoder) guess(raw []byte, received string) string {
 		text     string
 		cost     float64
 		language *language
+		charset  encoding.Encoding
 	}
 	var readings []reading
 	home := slices.ContainsFunc(languages, d.atHome)
 	for i, l := range languages {
-		for j, charset := range l.charsets {
+		charsets := l.charsets
+		if utf8.Valid(raw) {
+			charsets = append(slices.Clip(charsets), unicodeenc.UTF8)
+		}
+		for j, charset := range charsets {
 			decoded, err := charset.NewDecoder().Bytes(raw)
 			if err != nil {
 				continue
@@ -232,31 +246,33 @@ func (d *titleDecoder) guess(raw []byte, received string) string {
 					cost += costElsewhere
 				}
 			}
-			if j > 0 {
+			if j > 0 && charset != unicodeenc.UTF8 {
 				cost += costOldCode
 			}
-			if d.known != nil && d.known != l {
-				cost += costChange
-			}
-			if received != "" && text != received {
+			switch {
+			case received == "" || text == received:
+			case charset == unicodeenc.UTF8:
+				cost += costRepairUTF
+			default:
 				cost += costRepair
 			}
 			// A title cut to a byte limit can end in half a character.
 			text = strings.TrimSuffix(text, "\ufffd")
-			readings = append(readings, reading{text, cost, l})
+			readings = append(readings, reading{text, cost, l, charset})
 		}
 	}
 	slices.SortStableFunc(readings, func(a, b reading) int { return cmp.Compare(a.cost, b.cost) })
 	best := readings[0]
-	rival := slices.IndexFunc(readings, func(r reading) bool { return r.text != best.text })
-	if rival < 0 || readings[rival].cost-best.cost >= leadKnown {
+	// Charsets that read this title alike still differ on the next one.
+	rival := slices.IndexFunc(readings, func(r reading) bool { return r.charset != best.charset })
+	if best.language != languages[0] && readings[rival].cost-best.cost >= leadKnown {
 		d.known = best.language
 	}
 	return best.text
 }
 
 func (d *titleDecoder) atHome(l *language) bool {
-	return slices.ContainsFunc(strings.Fields(l.regions), func(region string) bool { return slices.Contains(d.regions, region) })
+	return l == d.known || slices.ContainsFunc(strings.Fields(l.regions), func(region string) bool { return slices.Contains(d.regions, region) })
 }
 
 // misreadBytes undoes a station's conversion of legacy bytes to UTF-8 as if

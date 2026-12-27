@@ -25,6 +25,7 @@ import (
 const (
 	MaxInterval   = 256 << 10
 	maxTitleRunes = 256
+	maxTitleBytes = 2 << 10 // undecoded
 	readTimeout   = 45 * time.Second
 )
 
@@ -151,6 +152,7 @@ func (r *Reader) readMetadata() error {
 	}
 	r.remaining = r.interval
 	raw, found := streamTitle(r.block[:n])
+	raw = raw[:min(len(raw), maxTitleBytes)]
 	if !found || bytes.Equal(raw, r.lastRaw) {
 		return nil
 	}
@@ -308,14 +310,26 @@ func streamTitle(block []byte) ([]byte, bool) {
 	return value[1 : end+1], true
 }
 
-// Some stations send HTML character references. Without the semicolon, HTML
-// would also read "&reggae" as "®gae".
+// Some stations send HTML character references.
 var htmlReference = regexp.MustCompile(`&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);`)
 
+func unescapeReference(reference string) string {
+	text := html.UnescapeString(reference)
+	// HTML also reads "&reggae;" as "®gae;".
+	if len(text) > 1 && strings.HasSuffix(text, ";") {
+		return reference
+	}
+	return text
+}
+
 func cleanTitle(title string) string {
-	title = htmlReference.ReplaceAllStringFunc(title, html.UnescapeString)
+	title = htmlReference.ReplaceAllStringFunc(title, unescapeReference)
+	title = strings.ReplaceAll(title, "\r\n", "\n")
 	title = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || r == '\ufeff' {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			return ' '
+		case unicode.IsControl(r) || r == '\ufeff':
 			return -1
 		}
 		return r

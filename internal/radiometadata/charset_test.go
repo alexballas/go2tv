@@ -3,7 +3,6 @@ package radiometadata
 import (
 	"bytes"
 	"io"
-	"reflect"
 	"testing"
 )
 
@@ -25,6 +24,8 @@ func TestICYTitleCharset(t *testing.T) {
 		{"Japanese", Station{}, "\x83u\x83\x89\x83\x93\x83f\x83B\x83b\x83V\x83\x85\x82R for PC98", "ブランディッシュ３ for PC98"},
 		{"Western", Station{}, "Caf\xe9 \x93Live\x94", "Café “Live”"},
 		{"Western word of one letter", Station{}, "Lucio Battisti - Non \xe8 Francesca", "Lucio Battisti - Non è Francesca"},
+		{"Western symbols", Station{}, "Lou Bega - Mambo N\xba 5 (\xa3100 Mix)", "Lou Bega - Mambo Nº 5 (£100 Mix)"},
+		{"German capitals", Station{}, "FU\xdfBALL", "FUßBALL"},
 		{"Western artist in Greece", Station{Country: "GR"}, "Beyonc\xe9 - D\xe9j\xe0 Vu", "Beyoncé - Déjà Vu"},
 
 		{"cut UTF-8", Station{Country: "BY"}, "Смысловые галлюцинации - Розовые о\xd1", "Смысловые галлюцинации - Розовые о"},
@@ -34,9 +35,16 @@ func TestICYTitleCharset(t *testing.T) {
 		{"garbled Thai", Station{URL: "http://station.net/", Country: "TH"}, "Only Monday - ·Ø¡¤ÇÒÁ·Ã§¨Ó", "Only Monday - ทุกความทรงจำ"},
 		{"garbled Korean", Station{Country: "KR"}, "ÁÁÀº¾¾¾Ñ OLD&NEW-±â»µÇÏ½Ã³×", "좋은씨앗 OLD&NEW-기뻐하시네"},
 		{"garbled UTF-8", Station{}, "BeyoncÃ© - DÃ©jÃ\u00a0 Vu", "Beyoncé - Déjà Vu"},
+		{"garbled UTF-8 with one accent", Station{}, "Thomas MÃ¼ller", "Thomas Müller"},
 
 		{"UTF-8", Station{Country: "IL"}, "Mizrahit.Fm - מנגן", "Mizrahit.Fm - מנגן"},
 		{"accented UTF-8 capitals", Station{Country: "BG"}, "CÉLINE DION - POUR QUE TU M'AIME ENCORE", "CÉLINE DION - POUR QUE TU M'AIME ENCORE"},
+		// The bytes of "É’", "É\u00a0" and "Ã…" in Windows-1252 are valid UTF-8 too.
+		{"UTF-8 accent before apostrophe", Station{}, "BEYONCÉ’S GREATEST HITS", "BEYONCÉ’S GREATEST HITS"},
+		{"UTF-8 accent before space", Station{Country: "FR"}, "LIBERTÉ\u00a0!", "LIBERTÉ\u00a0!"},
+		{"UTF-8 accent before ellipsis", Station{Country: "PT"}, "AMANHÃ…", "AMANHÃ…"},
+		{"UTF-8 symbols in Romania", Station{Country: "RO"}, "Nº 1", "Nº 1"},
+		{"UTF-8 symbols in Poland", Station{Country: "PL"}, "£100", "£100"},
 		{"accented UTF-8", Station{Country: "GR"}, "Sigur Rós - Hoppípolla • À Thérèse", "Sigur Rós - Hoppípolla • À Thérèse"},
 	}
 	for _, tc := range tt {
@@ -60,7 +68,8 @@ func TestICYTitleHTMLReferences(t *testing.T) {
 		{"punctuation", "OFENBACH - SET ME FREE (HANGIN&#8217; ON)", "OFENBACH - SET ME FREE (HANGIN’ ON)"},
 		{"named", "Simon &amp; Garfunkel - Caf&eacute;", "Simon & Garfunkel - Café"},
 		{"invisible characters", "&#65279;&#8238;evil&#10;", "evil"},
-		{"plain ampersands", "Drum &reggae - R&B; Rock & Roll", "Drum &reggae - R&B; Rock & Roll"},
+		{"plain ampersands", "Drum &reggae; Bass &reggae - R&B; Rock & Roll", "Drum &reggae; Bass &reggae - R&B; Rock & Roll"},
+		{"line break", "Κομματι της ζωης μου\r\nΑπεργης Νικος", "Κομματι της ζωης μου Απεργης Νικος"},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -76,26 +85,47 @@ func TestICYTitleHTMLReferences(t *testing.T) {
 	}
 }
 
-// A title too short to identify its language follows the stream's earlier ones.
-func TestICYShortTitleFollowsStreamCharset(t *testing.T) {
-	const ambiguous = "\xe1\xe1\xe4" // Hebrew בבה, or a few Arabic letters
-	titles := func(raw ...string) []string {
-		var data []byte
-		for _, title := range raw {
-			data = append(data, icyPacket(4, "StreamTitle='"+title+"';")...)
-		}
-		var got []string
-		reader := NewReader(bytes.NewReader(data), 4, Station{}, func(title string) { got = append(got, title) })
-		if _, err := io.Copy(io.Discard, reader); err != nil {
-			t.Fatal(err)
-		}
-		return got
+// A title too short to identify its language follows the stream's earlier ones,
+// which must not cost the station the titles it reads correctly.
+func TestICYTitleFollowsStreamLanguage(t *testing.T) {
+	const (
+		hebrew    = "\xf0\xe5\xfa\xf0\xe9\xed \xec\xee\xe5\xf1\xe9\xf7\xe4 \xec\xe3\xe1\xf8"
+		hungarian = "Omega - Gy\xf6ngyhaj\xfa l\xe1ny \xf5r\xfclt"
+		russian   = "\xc8\xf0\xe8\xed\xe0 \xc0\xeb\xeb\xe5\xe3\xf0\xee\xe2\xe0"
+	)
+	tt := []struct {
+		name    string
+		country string
+		earlier string
+		raw     string
+		alone   string
+		want    string
+	}{
+		{"unknown country", "", hebrew, "\xe1\xe1\xe4", "للن", "בבה"},
+		{"foreign language", "IL", russian, "\xf1\xed\xe5\xe3", "סםוד", "снег"},
+		{"Western title on a local station", "HU", hungarian, "Pi\xf9 bella cosa", "Più bella cosa", "Più bella cosa"},
+		{"local title after a Western one", "HU", "Beyonc\xe9 - D\xe9j\xe0 Vu", hungarian, "Omega - Gyöngyhajú lány őrült", "Omega - Gyöngyhajú lány őrült"},
 	}
-	if got := titles(ambiguous); reflect.DeepEqual(got, []string{"בבה"}) {
-		t.Fatal("title is not ambiguous on its own")
-	}
-	got := titles("\xf0\xe5\xfa\xf0\xe9\xed \xec\xee\xe5\xf1\xe9\xf7\xe4 \xec\xe3\xe1\xf8", ambiguous)
-	if want := []string{"נותנים למוסיקה לדבר", "בבה"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("titles = %q, want %q", got, want)
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			last := func(raw ...string) string {
+				var data []byte
+				for _, title := range raw {
+					data = append(data, icyPacket(4, "StreamTitle='"+title+"';")...)
+				}
+				var got string
+				reader := NewReader(bytes.NewReader(data), 4, Station{Country: tc.country}, func(title string) { got = title })
+				if _, err := io.Copy(io.Discard, reader); err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			if got := last(tc.raw); got != tc.alone {
+				t.Fatalf("title alone = %q, want %q", got, tc.alone)
+			}
+			if got := last(tc.earlier, tc.raw); got != tc.want {
+				t.Fatalf("title after %q = %q, want %q", tc.earlier, got, tc.want)
+			}
+		})
 	}
 }
