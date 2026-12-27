@@ -165,6 +165,10 @@ func TestStopDuringSeekRestartEndsCast(t *testing.T) {
 	go func() { restartDLNATranscode(s, s.tvdata, 60); close(done) }()
 	awaitAction(t, actions, "Stop")
 	stopAction(s)
+	// The next cast need not wait for the old renderer.
+	next := devType{addr: "http://next:8009", deviceType: devices.DeviceTypeChromecast}
+	s.setActiveDevice(next)
+	nextAction := s.nextChromecastActionID()
 	close(stopping)
 	select {
 	case <-done:
@@ -178,6 +182,9 @@ func TestStopDuringSeekRestartEndsCast(t *testing.T) {
 		}
 	}
 	fyne.DoAndWait(func() {})
+	if s.getActiveDevice() != next || !s.isChromecastActionCurrent(nextAction) {
+		t.Fatal("the ended restart stopped the next cast")
+	}
 	if s.dlnaSeekRestart || s.ffmpegSeek != 0 || s.SlideBar.Value != 0 {
 		t.Fatalf("next cast would start at %ds, slider at %v", s.ffmpegSeek, s.SlideBar.Value)
 	}

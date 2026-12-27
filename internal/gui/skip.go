@@ -134,11 +134,7 @@ func restartDLNATranscode(s *FyneScreen, tv *soapcalls.TVPayload, seconds int) {
 		return // a newer seek takes over
 	}
 	if s.stopRequests.Load() != stops {
-		// The user pressed Stop while the renderer answered ours. Finish what
-		// that left out for a restart, such as resetting the timeline.
-		s.dlnaSeekRestart = false
-		stopActionInternal(s, false)
-		return
+		return // Stop was pressed meanwhile, and another cast may run by now
 	}
 	if !s.playAfterCompatibilityCheck(target) && s.seekRestarts.Load() == restart {
 		// A later cast must not start here.

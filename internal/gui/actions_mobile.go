@@ -993,6 +993,7 @@ func removeTempFile(path *string) {
 
 func stopAction(screen *FyneScreen) {
 	screen.stopRequests.Add(1)
+	screen.dlnaSeekRestart = false // ends a restart too
 	screen.cancelMobilePlayback()
 	if screen.stopPlaybackStartup() {
 		screen.syncTranscodeAfterCast()
