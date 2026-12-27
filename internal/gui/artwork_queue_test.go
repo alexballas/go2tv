@@ -99,7 +99,7 @@ func TestQueueNextArtworkLifecycleDistinctCovers(t *testing.T) {
 	assertGUIArtworkRoute(t, screen.httpserver, artworkTwo, http.StatusOK)
 
 	screen.promoteQueuedArtwork(guiArtworkIdentity(trackTwo), screen.httpserver)
-	screen.mediafile = trackTwo
+	screen.mediafile, screen.tvdata.MediaPath = trackTwo, trackTwo // as when the renderer moves on
 	assertGUIArtworkRoute(t, screen.httpserver, artworkOne, http.StatusNotFound)
 	assertGUIArtworkRoute(t, screen.httpserver, artworkTwo, http.StatusOK)
 

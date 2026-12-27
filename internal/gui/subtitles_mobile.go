@@ -3,7 +3,9 @@
 package gui
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"path/filepath"
 
 	"github.com/alexballas/refyne/v2/lang"
@@ -66,7 +68,11 @@ func registerMobileChromecastSubtitles(screen *FyneScreen, host string, offset i
 		return "", fmt.Errorf("open subtitles: %w", err)
 	}
 	defer source.Close()
-	data, err := utils.SubtitlesReaderForPlaybackContext(screen.playbackStartupContext(), source, filepath.Ext(screen.SubsText.Text), offset, screen.ffmpegPath)
+	return serveMobileCaptions(screen, screen.playbackStartupContext(), host, source, filepath.Ext(screen.SubsText.Text), offset)
+}
+
+func serveMobileCaptions(screen *FyneScreen, ctx context.Context, host string, source io.Reader, ext string, offset int) (string, error) {
+	data, err := utils.SubtitlesReaderForPlaybackContext(ctx, source, ext, offset, screen.ffmpegPath)
 	if err != nil {
 		return "", fmt.Errorf("subtitle conversion: %w", err)
 	}

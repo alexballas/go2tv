@@ -43,7 +43,7 @@ func (c *startupTestConn) Close() error {
 	return nil
 }
 
-func newStartupTestCastClient(t *testing.T, addr string, conn *startupTestConn) *castprotocol.CastClient {
+func newStartupTestCastClient(t *testing.T, addr string, conn cast.Conn) *castprotocol.CastClient {
 	t.Helper()
 	client := newConnectedCastClientForTest(t, addr)
 	value := reflectValueElem(t, client)
