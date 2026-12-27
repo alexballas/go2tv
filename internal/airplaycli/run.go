@@ -206,7 +206,7 @@ func run(ctx context.Context, cfg Config, ui UI, d deps) error {
 		r.srv = nil
 		return fmt.Errorf("Run: %w", err)
 	}
-	r.base = "http://" + listen
+	r.base = utils.ListenBaseURL(listen)
 
 	req := airplaymedia.Request{
 		Media:            cmp.Or(cfg.MediaURL, cfg.MediaPath),

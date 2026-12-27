@@ -58,6 +58,6 @@ func RegisterContext(ctx context.Context, server *httphandlers.HTTPserver, host,
 		return captions, fmt.Errorf("subtitle conversion: %w", err)
 	}
 	server.AddHandler("/subtitles.vtt", nil, nil, data)
-	captions.SubtitleURL = "http://" + host + "/subtitles.vtt"
+	captions.SubtitleURL = utils.ListenBaseURL(host) + "/subtitles.vtt"
 	return captions, nil
 }

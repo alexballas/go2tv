@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // routePrefix namespaces AirPlay routes; a random segment per item keeps a
@@ -71,7 +72,7 @@ func unregister(srv *httphandlers.HTTPserver, route string, hls bool) {
 func serverBase(base string, srv *httphandlers.HTTPserver) string {
 	base = strings.TrimRight(strings.TrimSpace(base), "/")
 	if base == "" {
-		base = srv.GetAddr()
+		return utils.ListenBaseURL(srv.GetAddr())
 	}
 	if !strings.Contains(base, "://") {
 		base = "http://" + base

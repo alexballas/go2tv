@@ -704,9 +704,9 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 		RenderingControlURL:         target.renderingControlURL,
 		ConnectionManagerURL:        target.connectionManagerURL,
 		PinnedIP:                    target.pinnedIP,
-		MediaURL:                    "http://" + whereToListen + "/" + utils.ConvertFilename(screen.MediaText.Text),
-		SubtitlesURL:                "http://" + whereToListen + "/" + utils.ConvertFilename(screen.SubsText.Text),
-		CallbackURL:                 "http://" + whereToListen + "/" + callbackPath,
+		MediaURL:                    utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(screen.MediaText.Text),
+		SubtitlesURL:                utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(screen.SubsText.Text),
+		CallbackURL:                 utils.ListenBaseURL(whereToListen) + "/" + callbackPath,
 		MediaType:                   mediaType,
 		MediaPath:                   mediaPath,
 		CurrentTimers:               make(map[string]*time.Timer),
@@ -939,7 +939,7 @@ func startChromecastMediaServer(screen *FyneScreen, deviceAddr, mediaName string
 	// form instead makes every name containing a space - most music files -
 	// unreachable, and the device gets a 404 instead of the media. Parsing back
 	// what we hand out is what keeps the two in step, as the DLNA path does.
-	mediaURL := "http://" + whereToListen + "/" + utils.ConvertFilename(mediaName)
+	mediaURL := utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(mediaName)
 	parsedMediaURL, err := url.Parse(mediaURL)
 	if err != nil {
 		return "", nil, fmt.Errorf("chromecast media url: %w", err)

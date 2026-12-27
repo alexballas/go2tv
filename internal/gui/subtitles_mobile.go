@@ -77,5 +77,5 @@ func serveMobileCaptions(screen *FyneScreen, ctx context.Context, host string, s
 		return "", fmt.Errorf("subtitle conversion: %w", err)
 	}
 	screen.httpserver.AddHandler("/subtitles.vtt", nil, nil, data)
-	return "http://" + host + "/subtitles.vtt", nil
+	return utils.ListenBaseURL(host) + "/subtitles.vtt", nil
 }

@@ -1088,9 +1088,9 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 				RenderingControlURL:         target.renderingControlURL,
 				ConnectionManagerURL:        target.connectionManagerURL,
 				PinnedIP:                    target.pinnedIP,
-				MediaURL:                    "http://" + whereToListen + "/rtmp/playlist.m3u8",
-				SubtitlesURL:                "http://" + whereToListen + "/rtmp/subs.srt",
-				CallbackURL:                 "http://" + whereToListen + "/" + callbackPath,
+				MediaURL:                    utils.ListenBaseURL(whereToListen) + "/rtmp/playlist.m3u8",
+				SubtitlesURL:                utils.ListenBaseURL(whereToListen) + "/rtmp/subs.srt",
+				CallbackURL:                 utils.ListenBaseURL(whereToListen) + "/" + callbackPath,
 				MediaType:                   mediaType,
 				MediaPath:                   mediaPath,
 				CurrentTimers:               make(map[string]*time.Timer),
@@ -1108,9 +1108,9 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 				RenderingControlURL:         target.renderingControlURL,
 				ConnectionManagerURL:        target.connectionManagerURL,
 				PinnedIP:                    target.pinnedIP,
-				MediaURL:                    "http://" + whereToListen + "/" + utils.ConvertFilename(mediaPath),
-				SubtitlesURL:                "http://" + whereToListen + "/" + utils.ConvertFilename(screen.subsfile),
-				CallbackURL:                 "http://" + whereToListen + "/" + callbackPath,
+				MediaURL:                    utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(mediaPath),
+				SubtitlesURL:                utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(screen.subsfile),
+				CallbackURL:                 utils.ListenBaseURL(whereToListen) + "/" + callbackPath,
 				MediaType:                   mediaType,
 				MediaPath:                   mediaPath,
 				CurrentTimers:               make(map[string]*time.Timer),
@@ -1307,7 +1307,7 @@ func startChromecastScreencast(screen *FyneScreen, device devType) (string, stri
 	screen.mediaDuration = 0
 	screen.SetMediaType("application/vnd.apple.mpegurl")
 
-	return "http://" + whereToListen + "/live/playlist.m3u8", "application/vnd.apple.mpegurl", serverStoppedCTX, nil
+	return utils.ListenBaseURL(whereToListen) + "/live/playlist.m3u8", "application/vnd.apple.mpegurl", serverStoppedCTX, nil
 }
 
 // dlnaScreencastPlayAction starts desktop mirroring on DLNA devices. It
@@ -1373,9 +1373,9 @@ func dlnaScreencastPlayAction(ctx context.Context, screen *FyneScreen, target pl
 		RenderingControlURL:         target.renderingControlURL,
 		ConnectionManagerURL:        target.connectionManagerURL,
 		PinnedIP:                    target.pinnedIP,
-		MediaURL:                    "http://" + whereToListen + "/screencast",
-		SubtitlesURL:                "http://" + whereToListen + "/.",
-		CallbackURL:                 "http://" + whereToListen + "/" + callbackPath,
+		MediaURL:                    utils.ListenBaseURL(whereToListen) + "/screencast",
+		SubtitlesURL:                utils.ListenBaseURL(whereToListen) + "/.",
+		CallbackURL:                 utils.ListenBaseURL(whereToListen) + "/" + callbackPath,
 		MediaType:                   dlnaScreencastMediaType,
 		MediaPath:                   "screencast",
 		Metadata:                    metadata.Media{Title: lang.L("Cast Desktop Live Stream")},
@@ -1821,7 +1821,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 			mediaFilename := "/" + utils.ConvertFilename(mediaURL)
 			if screen.rtmpServerCheck != nil && screen.rtmpServerCheck.Checked {
 				screen.httpserver.AddHLSHandler("/live/", screen.rtmpServer.TempDir())
-				mediaURL = "http://" + whereToListen + "/live/playlist.m3u8"
+				mediaURL = utils.ListenBaseURL(whereToListen) + "/live/playlist.m3u8"
 				mediaType = "application/vnd.apple.mpegurl"
 			} else {
 				var input any = stream
@@ -1835,7 +1835,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 					return
 				}
 				screen.httpserver.AddHandler(handlerPath, nil, tcOpts, input)
-				mediaURL = "http://" + whereToListen + mediaFilename
+				mediaURL = utils.ListenBaseURL(whereToListen) + mediaFilename
 			}
 
 			go func() {
@@ -1996,7 +1996,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 			return
 		}
 
-		mediaURL = "http://" + whereToListen + "/" + utils.ConvertFilename(screen.mediafile)
+		mediaURL = utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(screen.mediafile)
 	}
 
 	// Keep the receiver's subtitle styling identical during transcoding.
@@ -2158,7 +2158,7 @@ func chromecastTranscodedSeek(screen *FyneScreen, seekPos int) {
 			check(screen, err)
 			return
 		}
-		mediaURL := "http://" + whereToListen + "/" + utils.ConvertFilename(source.path)
+		mediaURL := utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(source.path)
 		// Load media on existing connection (skips 2-second receiver launch delay)
 		subtitleURL, err := registerChromecastSubtitlesContext(workCtx, server, whereToListen, source.captions, seekPos, screen.ffmpegPath)
 		if err != nil {
@@ -2817,7 +2817,7 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 					return
 				}
 
-				mediaURL = "http://" + whereToListen + "/" + utils.ConvertFilename(targetMediaPath)
+				mediaURL = utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(targetMediaPath)
 
 			} else {
 				// NON-TRANSCODING PATH: Just update handlers on existing server
@@ -2835,7 +2835,7 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 				server.AddHandler(newHandlerPath, nil, nil, targetMediaPath)
 
 				// Build media URL using URL-encoded filename (for special chars like brackets)
-				mediaURL = "http://" + whereToListen + "/" + utils.ConvertFilename(targetMediaPath)
+				mediaURL = utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(targetMediaPath)
 
 				// Use existing server context
 				serverStoppedCTX = screen.serverStopCTX

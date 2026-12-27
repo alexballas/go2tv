@@ -429,7 +429,7 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 		serverStarted := make(chan error)
 		if needsMediaServer {
 			mediaFilename := "/" + utils.ConvertFilename(mediaPath)
-			mediaURL = "http://" + whereToListen + mediaFilename
+			mediaURL = utils.ListenBaseURL(whereToListen) + mediaFilename
 
 			if stream, isStream := mediaFile.(io.ReadCloser); isStream {
 				httpServer.AddHandler(mediaFilename, nil, tcOpts, stream)

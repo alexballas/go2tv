@@ -166,7 +166,7 @@ func registerChromecastSubtitlesContext(ctx context.Context, server *httphandler
 		return "", fmt.Errorf("subtitle conversion: %w", err)
 	}
 	server.AddHandler("/subtitles.vtt", nil, nil, data)
-	return "http://" + host + "/subtitles.vtt", nil
+	return utils.ListenBaseURL(host) + "/subtitles.vtt", nil
 }
 
 func (screen *FyneScreen) chromecastSubtitleBurnPath(transcoded bool) string {

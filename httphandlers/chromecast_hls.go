@@ -56,7 +56,7 @@ func (s *HTTPserver) StartChromecastHLS(c utils.ChromecastHLSCandidate, opts *ut
 	s.prefixRoutes[route.prefix] = route
 	s.mu.Unlock()
 	closeChromecastHLS(old)
-	return "http://" + s.GetAddr() + route.prefix + utils.ChromecastHLSPlaylist
+	return utils.ListenBaseURL(s.GetAddr()) + route.prefix + utils.ChromecastHLSPlaylist
 }
 
 // StopChromecastHLS ends the HLS job of a cast replaced by media that needs

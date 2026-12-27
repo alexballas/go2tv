@@ -64,6 +64,7 @@ type TVPayload struct {
 	ConnectionManagerURL string
 	RenderingControlURL  string
 	PinnedIP             string
+	listenAddress        string
 	Metadata             metadata.Media
 	mu                   sync.RWMutex
 	initLogOnce          sync.Once

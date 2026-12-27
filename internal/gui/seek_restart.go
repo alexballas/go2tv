@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"net/url"
+	"strings"
 	"time"
 
 	"go2tv.app/go2tv/v3/soapcalls"
@@ -80,7 +81,7 @@ func replayPayload(s *FyneScreen, old *soapcalls.TVPayload, target playbackTarge
 		PinnedIP:                    target.pinnedIP,
 		MediaURL:                    withHost(old.MediaURL, listenAddress),
 		SubtitlesURL:                withHost(old.SubtitlesURL, listenAddress),
-		CallbackURL:                 "http://" + listenAddress + "/" + callbackPath,
+		CallbackURL:                 utils.ListenBaseURL(listenAddress) + "/" + callbackPath,
 		MediaType:                   old.MediaType,
 		MediaPath:                   old.MediaPath,
 		CurrentTimers:               make(map[string]*time.Timer),
@@ -114,12 +115,13 @@ func transcodeOptionsAt(opts *utils.TranscodeOptions, seconds int) *utils.Transc
 	}
 }
 
-func withHost(rawURL, host string) string {
+// withHost is rawURL served from listenAddress.
+func withHost(rawURL, listenAddress string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return rawURL
 	}
-	u.Host = host
+	u.Host = strings.TrimPrefix(utils.ListenBaseURL(listenAddress), "http://")
 	return u.String()
 }
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -137,7 +136,7 @@ func LoadDevicesFromPinnedLocation(ctx context.Context, location string, pinned 
 	if err != nil || host.Unmap() != pinned.Unmap() {
 		return nil, errors.New("LoadDevicesFromPinnedLocation: location host differs from pinned address")
 	}
-	devices, err := fetchDevices(ctx, location, u, net.IP(pinned.Unmap().AsSlice()), true)
+	devices, err := fetchDevices(ctx, location, u, pinned.Unmap(), true)
 	if err != nil {
 		return nil, fmt.Errorf("LoadDevicesFromPinnedLocation: %w", err)
 	}
@@ -147,7 +146,7 @@ func LoadDevicesFromPinnedLocation(ctx context.Context, location string, pinned 
 // fetchDevices GETs a description through a client that only dials pinned and
 // returns its AVTransport devices whose service endpoints pass
 // validateServiceEndpoints.
-func fetchDevices(ctx context.Context, raw string, location *url.URL, pinned net.IP, literalOnly bool) ([]*DMRextracted, error) {
+func fetchDevices(ctx context.Context, raw string, location *url.URL, pinned netip.Addr, literalOnly bool) ([]*DMRextracted, error) {
 	client := rendererHTTPClient(location, pinned)
 	req, err := http.NewRequestWithContext(ctx, "GET", raw, nil)
 	if err != nil {
