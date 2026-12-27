@@ -46,12 +46,18 @@ func (s *FyneScreen) waitChromecastCompatibility(ctx context.Context) bool {
 
 // playAfterCompatibilityCheck starts selected media without a press on Play,
 // which stays disabled during the check: playback would drop the request.
-// Stop, Play or another selection cancels it. Call it off the UI thread.
-func (s *FyneScreen) playAfterCompatibilityCheck(target playbackTarget) {
+// Another selection cancels it, and so do Stop, Play and Next, which it reports
+// as superseded. Call it off the UI thread.
+func (s *FyneScreen) playAfterCompatibilityCheck(target playbackTarget) (started, superseded bool) {
 	actionID := s.cancelDLNAFollowup()
-	if s.waitChromecastCompatibility(context.Background()) && s.dlnaActionID.Load() == actionID {
+	selected := s.waitChromecastCompatibility(context.Background())
+	if s.dlnaActionID.Load() != actionID {
+		return false, true
+	}
+	if selected {
 		playActionOnTarget(s, target)
 	}
+	return selected, false
 }
 
 // Called on the UI thread. Only Cast waits; device selection stays available.
@@ -128,7 +134,11 @@ func (s *FyneScreen) checkChromecastCompatibility() {
 				}
 				s.chromecastCheckedFile = path
 				if !utils.IsChromecastCompatible(info) && s.Transcode == transcode {
-					s.TranscodeCheckBox.SetChecked(true)
+					if s.toggleTranscode(true) {
+						s.audio.mu.Lock()
+						s.audio.compatTranscode = true
+						s.audio.mu.Unlock()
+					}
 					s.Transcode = true
 				}
 			})

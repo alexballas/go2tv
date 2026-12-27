@@ -72,7 +72,7 @@ func TestMobileReplacementWaitsForTorrentCancellation(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(renderer.Close)
-	s.controlURL, s.eventlURL = renderer.URL, renderer.URL
+	s.controlURL, s.eventlURL, s.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 
 	replacement := torrentTestReplacementImage(t)
 	// Hold cancellation until Play has had a chance to run. A second cancel
@@ -94,7 +94,7 @@ func TestMobileReplacementWaitsForTorrentCancellation(t *testing.T) {
 	}
 	playDone := make(chan struct{})
 	go func() {
-		playMobileAction(s, false)
+		playMobileAction(s, nil, false)
 		close(playDone)
 	}()
 	premature := false
@@ -161,7 +161,7 @@ func TestMobileTorrentCancelDuringDLNAStartup(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			}))
 			t.Cleanup(renderer.Close)
-			s.controlURL, s.eventlURL = renderer.URL, renderer.URL
+			s.controlURL, s.eventlURL, s.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 			s.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 			t.Cleanup(func() { stopActionSync(s) })
 			var entered string
@@ -171,7 +171,7 @@ func TestMobileTorrentCancelDuringDLNAStartup(t *testing.T) {
 				t.Fatal("first Play rejected")
 			}
 			playDone := make(chan struct{})
-			go func() { playMobileAction(s, false); close(playDone) }()
+			go func() { playMobileAction(s, nil, false); close(playDone) }()
 			waitForTorrentTestProbe(t, entered)
 			if tc.stop {
 				stopAction(s)

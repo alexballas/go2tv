@@ -191,7 +191,8 @@ func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
 
 	// Probe failed or ffprobe missing.
 	if s == nil || s.Video == nil {
-		if AirPlayDirectExt(ext) {
+		// Direct play has no say in the audio track.
+		if AirPlayDirectExt(ext) && in.AudioTrack <= 0 {
 			return AirPlayDecision{Mode: AirPlayDirect, Reason: "Media not probed: playing directly"}
 		}
 		return t.decide(true, "Unknown media format: transcoding")

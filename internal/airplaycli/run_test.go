@@ -239,7 +239,7 @@ func newTestDeps(rcv *fakeReceiver, media *fakeMedia, tty io.ReadCloser) deps {
 			}
 			return tty, nil
 		},
-		listen: func(string) (string, error) { return "127.0.0.1:0", nil },
+		listen: func(string) (string, func(), error) { return "127.0.0.1:0", func() {}, nil },
 	}
 }
 

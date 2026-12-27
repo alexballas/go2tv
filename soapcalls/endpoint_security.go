@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"go2tv.app/go2tv/v3/utils"
 )
 
 const (
@@ -47,6 +49,31 @@ func validateRendererLocation(ctx context.Context, raw string) (*url.URL, net.IP
 	// reached through a router are legitimate, and Android blocks interface
 	// enumeration outright, which made such a check reject every device.
 	return u, addresses[0], nil
+}
+
+// PinnedListenAddress returns the local ip:port to serve media from for the
+// renderer at pinnedIP (DMRextracted.PinnedIP). It never resolves a name: a
+// second lookup could answer differently and serve from another interface than
+// the one control traffic uses.
+func PinnedListenAddress(pinnedIP string) (string, error) {
+	addr, release, err := ReservePinnedListenAddress(pinnedIP)
+	release()
+	return addr, err
+}
+
+// ReservePinnedListenAddress is PinnedListenAddress holding the port, see
+// utils.ReserveListenAddress.
+func ReservePinnedListenAddress(pinnedIP string) (addr string, release func(), err error) {
+	ip, err := netip.ParseAddr(pinnedIP)
+	if err != nil {
+		return "", func() {}, fmt.Errorf("PinnedListenAddress: %w", err)
+	}
+	// The port only completes the address; no packet is sent to it.
+	addr, release, err = utils.ReserveListenAddress("http://" + netip.AddrPortFrom(ip, 80).String())
+	if err != nil {
+		return "", release, fmt.Errorf("PinnedListenAddress: %w", err)
+	}
+	return addr, release, nil
 }
 
 func rendererHTTPClient(location *url.URL, pinned net.IP) *http.Client {

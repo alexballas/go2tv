@@ -401,10 +401,11 @@ func runChromecastCLI(ctx context.Context, cancel context.CancelFunc, deviceURL,
 	mediaMetadata := metadata.Media{Title: mediaPath}
 
 	if needsLocalServer {
-		whereToListen, err := utils.URLtoListenIPandPort(deviceURL)
+		whereToListen, releaseListen, err := utils.ReserveListenAddress(deviceURL)
 		if err != nil {
 			return fmt.Errorf("chromecast listen addr: %w", err)
 		}
+		defer releaseListen()
 
 		httpServer = httphandlers.NewServer(whereToListen)
 		defer httpServer.StopServer()

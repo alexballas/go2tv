@@ -91,7 +91,7 @@ type deps struct {
 	pair      pairFunc
 	prepare   func(context.Context, airplaymedia.Request) (*airplaymedia.Prepared, error)
 	openTTY   func() (io.ReadCloser, error)
-	listen    func(deviceURL string) (string, error)
+	listen    func(deviceURL string) (addr string, release func(), err error)
 	// receiver is what discovery knows of the receiver at an http address.
 	receiver func(addr string) (airplay.ReceiverInfo, bool)
 	// probe reads /info of a receiver discovery missed; nil skips it.
@@ -106,7 +106,7 @@ func defaultDeps() deps {
 		pair:      airplaycast.Pair,
 		prepare:   airplaymedia.Prepare,
 		openTTY:   OpenTTY,
-		listen:    utils.URLtoListenIPandPort,
+		listen:    utils.ReserveListenAddress,
 		receiver:  devices.AirPlayReceiver,
 		probe:     airplay.Probe,
 	}
@@ -194,10 +194,11 @@ func run(ctx context.Context, cfg Config, ui UI, d deps) error {
 	}
 	r.sess.Client = r.client
 
-	listen, err := d.listen(addr)
+	listen, releaseListen, err := d.listen(addr)
 	if err != nil {
 		return fmt.Errorf("Run: %w", err)
 	}
+	defer releaseListen()
 	r.srv = httphandlers.NewServer(listen)
 	started := make(chan error, 1)
 	go r.srv.StartServing(started)

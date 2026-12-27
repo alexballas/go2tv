@@ -40,7 +40,6 @@ type Options struct {
 
 type Session struct {
 	client     *torrent.Client
-	storage    storage.ClientImplCloser
 	torrent    *torrent.Torrent
 	dir        string
 	ctx        context.Context
@@ -126,8 +125,14 @@ func openWithConfig(ctx context.Context, magnet string, mi *metainfo.MetaInfo, c
 	cfg.Seed = false
 	cfg.DisableWebtorrent = true
 	cfg.Slogger = slog.New(slog.NewTextHandler(io.Discard, nil))
-	s.storage = storage.NewFileOpts(storage.NewFileClientOpts{ClientBaseDir: dir, Logger: cfg.Slogger})
-	cfg.DefaultStorage = s.storage
+	// Never closed: the client closes the torrent's files, and closing this only
+	// clears the in-memory completion. A piece hasher can outlive Client.Close
+	// and panics when its completion is gone.
+	cfg.DefaultStorage = storage.NewFileOpts(storage.NewFileClientOpts{
+		ClientBaseDir:   dir,
+		PieceCompletion: storage.NewMapPieceCompletion(),
+		Logger:          cfg.Slogger,
+	})
 	s.client, err = torrent.NewClient(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("torrent client: %w", err)
@@ -239,9 +244,6 @@ func (s *Session) Close() error {
 		s.mu.Unlock()
 		if s.client != nil {
 			s.closeErr = errors.Join(s.client.Close()...)
-		}
-		if s.storage != nil {
-			s.closeErr = errors.Join(s.closeErr, s.storage.Close())
 		}
 		s.closeErr = errors.Join(s.closeErr, os.RemoveAll(s.dir))
 	})

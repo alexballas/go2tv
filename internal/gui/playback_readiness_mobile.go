@@ -28,7 +28,7 @@ func (s *FyneScreen) playbackRequirement() string {
 		}
 		return lang.L("Select a device")
 	}
-	// A transcode verdict may still tick Transcode; Pause never waits.
+	// Cast waits for the AirPlay decision, shown as a note; Pause never does.
 	if state != "Playing" && state != "Paused" && s.airplayCompatibilityPending() {
 		return lang.L("Checking media compatibility…")
 	}
@@ -71,7 +71,7 @@ func (s *FyneScreen) refreshPlaybackStatus() {
 	state := s.getScreenState()
 	playing := state == "Playing" || state == "Paused"
 	busy := s.mobilePlaybackBusy()
-	active := playing || s.dlnaSeekRestart || busy
+	active := playing || s.dlnaSeekRestart.Load() || busy
 	if s.Stop != nil {
 		if active {
 			s.Stop.Enable()
@@ -141,7 +141,7 @@ func (s *FyneScreen) clearDeviceSelection() {
 	s.selectedDevice = devType{}
 	s.selectedDeviceType = ""
 	s.connectingDevice = ""
-	s.controlURL, s.eventlURL, s.renderingControlURL, s.connectionManagerURL = "", "", "", ""
+	s.controlURL, s.eventlURL, s.renderingControlURL, s.connectionManagerURL, s.pinnedIP = "", "", "", "", ""
 	if s.DeviceList != nil {
 		s.DeviceList.UnselectAll()
 	}

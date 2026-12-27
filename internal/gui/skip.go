@@ -109,11 +109,7 @@ func seekToPosition(s *FyneScreen, seconds int) {
 	finishSeek := s.beginDLNASeek(tv)
 	defer finishSeek()
 	if tv.Transcode {
-		s.ffmpegSeek = seconds
-		s.dlnaSeekRestart = true
-		tv.Log().Debug("", "Method", "DLNATranscodeSeek", "Action", "Restart", "Offset", seconds)
-		stopActionSync(s)
-		playAction(s)
+		restartDLNATranscode(s, tv, seconds)
 		return
 	}
 	if err := tv.SeekSoapCall(utils.SecondsToClockTime(seconds)); err != nil {

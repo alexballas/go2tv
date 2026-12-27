@@ -48,7 +48,7 @@ func (s *FyneScreen) beginPlaybackStartupContext(parentCtx context.Context, path
 		// The startup work is over; shutdown must not wait on the UI queue.
 		done()
 		refreshPlaybackControls("", s)
-		fyne.DoAndWait(func() {})
+		fyne.DoAndWait(s.syncTranscodeForDevice)
 		close(startup.done)
 	}, true
 }

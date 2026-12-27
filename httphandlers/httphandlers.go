@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -170,7 +169,7 @@ func (s *HTTPserver) StartSimpleServerWithTranscode(
 
 	s.Mux.HandleFunc("/", s.ServeMediaHandler())
 
-	ln, err := net.Listen("tcp", s.http.Addr)
+	ln, err := utils.ListenReserved(s.http.Addr)
 	if err != nil {
 		serverStarted <- fmt.Errorf("server listen error: %w", err)
 		return
@@ -185,7 +184,7 @@ func (s *HTTPserver) StartSimpleServerWithTranscode(
 func (s *HTTPserver) StartServing(serverStarted chan<- error) {
 	s.Mux.HandleFunc("/", s.ServeMediaHandler())
 
-	ln, err := net.Listen("tcp", s.http.Addr)
+	ln, err := utils.ListenReserved(s.http.Addr)
 	if err != nil {
 		serverStarted <- fmt.Errorf("server listen error: %w", err)
 		return
@@ -243,7 +242,7 @@ func (s *HTTPserver) StartServer(serverStarted chan<- error, media, subtitles an
 	s.Mux.HandleFunc("/", s.ServeMediaHandler())
 	s.Mux.HandleFunc(callbackURL.Path, s.callbackHandler(tvpayload, screen))
 
-	ln, err := net.Listen("tcp", s.http.Addr)
+	ln, err := utils.ListenReserved(s.http.Addr)
 	if err != nil {
 		serverStarted <- fmt.Errorf("server listen error: %w", err)
 		return

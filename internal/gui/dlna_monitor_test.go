@@ -106,7 +106,7 @@ func TestDLNACompletionOrdersStopBeforeAutoplay(t *testing.T) {
 			}))
 			t.Cleanup(func() { unblock(); stopActionSync(s); renderer.Close() })
 			s.tvdata.ControlURL, s.tvdata.EventURL = renderer.URL, renderer.URL
-			s.controlURL, s.eventURL = renderer.URL, renderer.URL
+			s.controlURL, s.eventURL, s.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 			s.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 			s.setActiveDevice(s.selectedDevice)
 			s.NextMediaCheck.SetChecked(true)
@@ -180,7 +180,7 @@ func TestDLNAVerifiedCompletionCleansSubscriptionsBeforeAutoplay(t *testing.T) {
 	t.Cleanup(func() { unblock(); stopActionSync(s); renderer.Close() })
 	s.tvdata.ControlURL, s.tvdata.EventURL = renderer.URL, renderer.URL
 	s.tvdata.MediaRenderersStates = map[string]*soapcalls.States{"original": {}}
-	s.controlURL, s.eventURL = renderer.URL, renderer.URL
+	s.controlURL, s.eventURL, s.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 	s.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 	s.setActiveDevice(s.selectedDevice)
 	s.NextMediaCheck.SetChecked(true)
@@ -310,7 +310,7 @@ func TestDLNAQueuedSkipIsCanceledByStop(t *testing.T) {
 	}))
 	t.Cleanup(renderer.Close)
 	s.tvdata.ControlURL = renderer.URL
-	target := playbackTarget{device: devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}, controlURL: renderer.URL, eventURL: renderer.URL}
+	target := playbackTarget{device: devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}, controlURL: renderer.URL, eventURL: renderer.URL, pinnedIP: "127.0.0.1"}
 	queue, _ := s.queueSnapshot()
 	next, _ := queue.Item(1)
 	fyne.DoAndWait(func() {

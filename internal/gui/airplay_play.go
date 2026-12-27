@@ -184,7 +184,7 @@ func airplayRT(screen *FyneScreen) *airplayRuntime {
 // Test seams.
 var (
 	airplayPrepare    = airplaymedia.Prepare
-	airplayListenAddr = utils.URLtoListenIPandPort
+	airplayListenAddr = utils.ReserveListenAddress
 	airplayStartServe = func(listen string) (*httphandlers.HTTPserver, error) {
 		srv := httphandlers.NewServer(listen)
 		started := make(chan error, 1)
@@ -362,10 +362,11 @@ func airplayLoadPrepared(ctx context.Context, screen *FyneScreen, actionID uint6
 // network, starting one when needed. Items share it: each registers its own
 // random route.
 func airplayEnsureServer(screen *FyneScreen, actionID uint64, dev devType) (*httphandlers.HTTPserver, error) {
-	listen, err := airplayListenAddr(dev.addr)
+	listen, releaseListen, err := airplayListenAddr(dev.addr)
 	if err != nil {
 		return nil, fmt.Errorf("airplayEnsureServer: %w", err)
 	}
+	defer releaseListen()
 	ip, _, _ := net.SplitHostPort(listen)
 	rt := airplayRT(screen)
 	rt.mu.Lock()

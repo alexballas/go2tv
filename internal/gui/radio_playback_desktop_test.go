@@ -78,7 +78,7 @@ func TestRadioDLNAPlaybackFromSelection(t *testing.T) {
 			screen.ffmpegPath = ffmpeg
 			screen.TranscodeCheckBox = widget.NewCheck("Transcode", func(value bool) { screen.Transcode = value })
 			screen.TranscodeCheckBox.SetChecked(tc.transcode)
-			screen.controlURL, screen.eventURL = renderer.URL, renderer.URL
+			screen.controlURL, screen.eventURL, screen.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 			screen.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 			screen.selectedDeviceType = devices.DeviceTypeDLNA
 			radioWindow(ctx, screen)

@@ -301,6 +301,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		}
 		s.selectedDevice = data[id]
 		s.selectedDeviceType = data[id].deviceType
+		s.syncTranscodeForDevice()
 
 		// Reset device state when switching, but preserve active Chromecast session
 		// so user can still control it while browsing other devices
@@ -315,7 +316,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		switch data[id].deviceType {
 		case devices.DeviceTypeDLNA:
 			// Play stays disabled until this renderer's URLs arrive.
-			s.controlURL, s.eventlURL, s.renderingControlURL, s.connectionManagerURL = "", "", "", ""
+			s.controlURL, s.eventlURL, s.renderingControlURL, s.connectionManagerURL, s.pinnedIP = "", "", "", "", ""
 			device := data[id]
 			s.connectingDevice = device.addr
 			go func() {
@@ -336,9 +337,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 					s.eventlURL = t.AvtransportEventSubURL
 					s.renderingControlURL = t.RenderingControlURL
 					s.connectionManagerURL = t.ConnectionManagerURL
-					if s.tvdata != nil {
-						s.tvdata.RenderingControlURL = s.renderingControlURL
-					}
+					s.pinnedIP = t.PinnedIP
 					s.refreshPlaybackReadiness()
 				})
 			}()
@@ -349,6 +348,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 			s.eventlURL = ""
 			s.renderingControlURL = ""
 			s.connectionManagerURL = ""
+			s.pinnedIP = ""
 			checkAirPlayCompatibility(s, airplayCompatMediaKey(s))
 		}
 	}
@@ -551,6 +551,7 @@ func checkMutefunc(s *FyneScreen) {
 			}
 			renderingURL = s.renderingControlURL
 			payload = renderingPayload(s)
+			payload.LogOutput = nil // a poll every second would flood the debug log
 		})
 		if payload == nil {
 			checkMuteCounter = 0

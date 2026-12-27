@@ -144,6 +144,7 @@ type FyneScreen struct {
 	controlURL               string
 	renderingControlURL      string
 	connectionManagerURL     string
+	pinnedIP                 string // address the control URLs were checked against
 	currentmfolder           string
 	ffmpegPath               string
 	ffmpegSeek               int
@@ -173,7 +174,11 @@ type FyneScreen struct {
 	audio                    audioTrackState
 	audioPicker              audioPicker
 	skips                    skipState
-	dlnaSeekRestart          bool
+	dlnaSeekRestart          atomic.Bool
+	chromecastTranscode      *chromecastSource // the running progressive transcode
+	dlnaCastDevice           devType           // the device tvdata is for
+	stopRequests             atomic.Uint64     // stops other than a restart's own
+	seekRestarts             atomic.Uint64
 	imageAutoSkipTimeout     int
 	Transcode                bool
 	Screencast               bool

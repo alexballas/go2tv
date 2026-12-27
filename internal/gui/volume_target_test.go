@@ -50,14 +50,24 @@ func TestSoundControlsFollowSelectedDLNADevice(t *testing.T) {
 
 			// A cast plays elsewhere; its payload must not capture the controls.
 			s := &FyneScreen{
-				State:               "Playing",
-				MuteUnmute:          widget.NewButton("", nil),
-				tvdata:              &soapcalls.TVPayload{RenderingControlURL: renderer("tv")},
-				selectedDevice:      devType{name: "Pi", addr: "http://pi", deviceType: devices.DeviceTypeDLNA},
-				selectedDeviceType:  devices.DeviceTypeDLNA,
-				renderingControlURL: renderer("pi"),
+				State:              "Playing",
+				MuteUnmute:         widget.NewButton("", nil),
+				tvdata:             &soapcalls.TVPayload{RenderingControlURL: renderer("tv")},
+				selectedDevice:     devType{name: "Pi", addr: "http://pi", deviceType: devices.DeviceTypeDLNA},
+				selectedDeviceType: devices.DeviceTypeDLNA,
+				// The name does not resolve: commands must dial the pinned address.
+				renderingControlURL: strings.Replace(renderer("pi"), "127.0.0.1", "pi.invalid", 1),
+				pinnedIP:            "127.0.0.1",
 			}
 			tc.press(s)
+			// The press still updates the UI after the call under test.
+			t.Cleanup(func() {
+				waitUI(t, 5*time.Second, func() bool {
+					s.renderGate.mu.Lock()
+					defer s.renderGate.mu.Unlock()
+					return s.renderGate.permits == 0
+				})
+			})
 
 			for {
 				select {

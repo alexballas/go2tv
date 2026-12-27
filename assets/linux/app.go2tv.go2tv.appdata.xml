@@ -56,7 +56,7 @@
   </branding>
 
   <releases>
-      <release version="3.0.0" date="2026-12-26" type="stable">
+      <release version="3.0.0" date="2026-12-27" type="stable">
         <description>
           <ul>
             <li>New: AirPlay 2! Cast video, music, photos, radio and torrents to Apple TV, AirPlay 2 smart TVs, Macs and HomePod and other AirPlay 2 speakers, from Linux, Windows, macOS and Android.</li>
@@ -71,11 +71,15 @@
             <li>Fixed transcoded Chromecast casts of 60fps video stalling when encoding in software.</li>
             <li>Fixed Chromecast casts of files whose type can't be detected, such as some .m2ts videos, doing nothing; they now play with transcoding on or show an error.</li>
             <li>Fixed the CLI waiting forever after a Chromecast cast failed to load instead of exiting with the error.</li>
+            <li>Fixed jumping to another point in a transcoded DLNA cast moving playback to another device selected in the device list.</li>
+            <li>Fixed jumping to another point in some transcoded casts switching to another file selected while the first one was playing.</li>
+            <li>Fixed casting to IPv6 addresses failing with a "missing ']' in address" error.</li>
             <li>Fixed devices jumping to different rows in the device list as new devices were found.</li>
             <li>Fixed file names containing hidden text-direction characters showing misleading, reversed titles.</li>
             <li>Desktop App: Choosing None for subtitles now stops DLNA TVs from showing a video's embedded subtitles.</li>
             <li>Desktop App: Improved how quickly the file picker responds when selecting, searching and scrolling in large folders.</li>
             <li>Desktop App: Fixed Cast Desktop failing to start with FFmpeg 9.</li>
+            <li>Desktop App: Fixed a crash, or the app staying on "Loading media…", when selecting another device while a DLNA cast was starting.</li>
             <li>Desktop App: Fixed the window freezing while opening or skipping to media on a slow network share or disk.</li>
             <li>Desktop App: Fixed keyboard shortcuts not working after clicking the device list, a toggle, a dropdown or the seek bar.</li>
             <li>Desktop App: Fixed volume and mute controlling the DLNA device that was playing instead of the one selected in the device list.</li>
@@ -87,6 +91,7 @@
             <li>Android: Fixed the seek bar being squeezed to a small sliver next to the playback times.</li>
             <li>Android: Fixed the stop and volume buttons being pushed off the screen while casting an image.</li>
             <li>Web UI: Fixed pause, seek, volume and other controls failing with "operation busy" while a cast was still starting.</li>
+            <li>Web UI: Fixed casts being cancelled after 15 seconds on DLNA TVs that are slow to start large files, such as LG webOS.</li>
           </ul>
         </description>
         <url type="details">https://github.com/alexballas/go2tv/releases/tag/v3.0.0</url>

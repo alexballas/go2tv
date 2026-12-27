@@ -473,7 +473,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		// Also don't reset tvdata if something is currently playing - user should be able
 		// to pause/resume the active session even when browsing other devices.
 		currentState := s.getScreenState()
-		isActivePlayback := currentState == "Playing" || currentState == "Paused"
+		isActivePlayback := s.castInProgress()
 		if airplaySelectionResetsMute(s.selectedDevice, data[id], currentState) {
 			airplayShowMuted(s, false)
 		}
@@ -483,6 +483,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 			s.eventURL = ""
 			s.renderingControlURL = ""
 			s.connectionManagerURL = ""
+			s.pinnedIP = ""
 			s.tvdata = nil
 
 			if s.shouldCloseChromecastClientOnSelectionChange() {
@@ -509,22 +510,21 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 			t, err := soapcalls.DMRextractor(context.Background(), data[id].addr)
 			check(s, err)
 			// A failed lookup must not leave controls on the previous device.
-			s.controlURL, s.eventURL, s.renderingControlURL, s.connectionManagerURL = "", "", "", ""
+			s.controlURL, s.eventURL, s.renderingControlURL, s.connectionManagerURL, s.pinnedIP = "", "", "", "", ""
 			if err == nil {
 				s.controlURL = t.AvtransportControlURL
 				s.eventURL = t.AvtransportEventSubURL
 				s.renderingControlURL = t.RenderingControlURL
 				s.connectionManagerURL = t.ConnectionManagerURL
-				if s.tvdata != nil && !isActivePlayback {
-					s.tvdata.RenderingControlURL = s.renderingControlURL
-				}
+				s.pinnedIP = t.PinnedIP
 			}
 		case devices.DeviceTypeChromecast, devices.DeviceTypeAirPlay:
 			// No DLNA control URLs: the mute poll must not show another
 			// renderer's state, and controls go through the cast session.
-			s.controlURL, s.eventURL, s.renderingControlURL, s.connectionManagerURL = "", "", "", ""
+			s.controlURL, s.eventURL, s.renderingControlURL, s.connectionManagerURL, s.pinnedIP = "", "", "", "", ""
 		}
 
+		s.syncTranscodeForDevice()
 		// Auto-enable transcoding for incompatible Chromecast media
 		s.checkChromecastCompatibility()
 		setPlayPauseView("", s)
@@ -708,7 +708,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 func (s *FyneScreen) clearDeviceSelection() {
 	s.selectedDevice = devType{}
 	s.selectedDeviceType = ""
-	s.controlURL, s.eventURL, s.renderingControlURL, s.connectionManagerURL = "", "", "", ""
+	s.controlURL, s.eventURL, s.renderingControlURL, s.connectionManagerURL, s.pinnedIP = "", "", "", "", ""
 	s.DeviceList.UnselectAll()
 }
 
@@ -804,7 +804,7 @@ func checkMutefunc(s *FyneScreen) {
 		}
 
 		// No LogOutput: a poll every 2s would flood the debug log.
-		payload := &soapcalls.TVPayload{RenderingControlURL: s.renderingControlURL}
+		payload := &soapcalls.TVPayload{RenderingControlURL: s.renderingControlURL, PinnedIP: s.pinnedIP}
 		isMuted, err := payload.GetMuteSoapCall()
 		if err != nil {
 			checkMuteCounter++

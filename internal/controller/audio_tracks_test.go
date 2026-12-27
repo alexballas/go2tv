@@ -52,6 +52,9 @@ func TestAudioTrackSelectionAppliesToNextLoad(t *testing.T) {
 		{"chromecast non-default transcodes", "Chromecast", 2, false, 2, true},
 		{"transcode toggle keeps track", "DLNA", 2, true, 2, true},
 		{"source default plays direct", "DLNA", 1, false, 0, false},
+		// Transcoding would re-encode the video too, losing 4K and HDR.
+		{"airplay non-default keeps the video", "AirPlay", 2, false, 2, false},
+		{"airplay user transcode applies", "AirPlay", 2, true, 2, true},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,6 +82,41 @@ func TestAudioTrackSelectionAppliesToNextLoad(t *testing.T) {
 				t.Fatalf("Transcode shown as %v, want %v", after.Transcode, tc.wantTranscode)
 			}
 		})
+	}
+}
+
+func TestAudioTrackTranscodeFollowsDevice(t *testing.T) {
+	log := &eventLog{}
+	server := &fakeServer{log: log}
+	c := New(Config{
+		Discovery:        newFakeDiscovery(playback.Device{ID: "cast", Protocol: "Chromecast"}, playback.Device{ID: "atv", Protocol: "AirPlay"}),
+		TransportFactory: &fakeFactory{log: log},
+		MediaServer:      server,
+		OperationTimeout: time.Second,
+		AudioTracksProbe: func(context.Context, playback.SourceOpener) ([]utils.AudioTrack, error) {
+			return []utils.AudioTrack{{Number: 1, Default: true}, {Number: 2}}, nil
+		},
+	})
+	t.Cleanup(c.Close)
+	awaitDevices(t, c, 2)
+	ctx := t.Context()
+	c.SelectDevice(ctx, Mutation{}, "cast")
+	c.SelectMedia(ctx, Mutation{}, testMedia("movie.mkv", mediamodel.MediaKindVideo))
+	awaitAudioTracks(t, c)
+	c.SelectAudioTrack(ctx, Mutation{}, 2)
+	for _, tc := range []struct {
+		device        string
+		wantTranscode bool
+	}{{"cast", true}, {"atv", false}, {"cast", true}} {
+		c.SelectDevice(ctx, Mutation{}, tc.device)
+		if s, _ := c.Snapshot(ctx); s.Transcode != tc.wantTranscode || s.SelectedAudioTrack != 2 {
+			t.Fatalf("%s: transcode=%v track=%d, want %v 2", tc.device, s.Transcode, s.SelectedAudioTrack, tc.wantTranscode)
+		}
+	}
+	c.SelectDevice(ctx, Mutation{}, "atv")
+	c.SetTranscode(ctx, Mutation{}, false)
+	if s, _ := c.Snapshot(ctx); s.SelectedAudioTrack != 2 {
+		t.Fatalf("Transcode off dropped the AirPlay track: %d", s.SelectedAudioTrack)
 	}
 }
 

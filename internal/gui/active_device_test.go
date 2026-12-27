@@ -45,6 +45,7 @@ func TestTraversalPlaybackTargetPrefersActiveDevice(t *testing.T) {
 					EventURL:             "http://active-dlna/event",
 					RenderingControlURL:  "http://active-dlna/rendering",
 					ConnectionManagerURL: "http://active-dlna/connection",
+					PinnedIP:             "192.0.2.10",
 				},
 			},
 			want: playbackTarget{
@@ -53,6 +54,7 @@ func TestTraversalPlaybackTargetPrefersActiveDevice(t *testing.T) {
 				eventURL:             "http://active-dlna/event",
 				renderingControlURL:  "http://active-dlna/rendering",
 				connectionManagerURL: "http://active-dlna/connection",
+				pinnedIP:             "192.0.2.10",
 			},
 		},
 		{

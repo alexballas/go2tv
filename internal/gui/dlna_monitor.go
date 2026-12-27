@@ -148,7 +148,7 @@ func (s *FyneScreen) dlnaKnownDuration(payload *soapcalls.TVPayload) (int, bool)
 }
 
 func (s *FyneScreen) prepareDLNAMonitor(ctx context.Context, payload *soapcalls.TVPayload) *dlnaPlaybackSession {
-	if s.Screencast || strings.HasPrefix(payload.MediaType, "image/") {
+	if strings.HasPrefix(payload.MediaType, "image/") {
 		return nil
 	}
 	session := &dlnaPlaybackSession{
@@ -485,6 +485,7 @@ func (s *dlnaPlaybackSession) fail(event playback.MonitorEvent, epoch uint64) {
 	s.rendererStopped.Store(event.DLNAStopped)
 	s.cancelDLNAFollowup()
 	stopActionInternal(s.FyneScreen, false)
+	s.syncTranscodeAfterCast()
 	if event.Err != nil {
 		check(s.FyneScreen, event.Err)
 	}
@@ -564,14 +565,20 @@ func (s *FyneScreen) beginDLNAFollowup(target playbackTarget, nextPath string, e
 			s.dlnaQueueMu.Lock()
 			current := s.dlnaMonitor == expected
 			s.dlnaQueueMu.Unlock()
-			if followupCtx.Err() != nil || !current || nextPath == "" {
+			if followupCtx.Err() != nil || !current {
 				cancel()
+				return
+			}
+			if nextPath == "" {
+				cancel()
+				s.syncTranscodeForDevice()
 				return
 			}
 			if !preserveSource {
 				if err := setCurrentMediaPath(s, nextPath); err != nil {
 					cancel()
 					check(s, err)
+					s.syncTranscodeForDevice()
 					return
 				}
 			}
