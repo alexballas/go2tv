@@ -100,7 +100,7 @@ func TestChromecastCompatibilityDoesNotBlockWaitingTorrent(t *testing.T) {
 					tc.change(s)
 				}
 			})
-			nextUI()
+			drainUI()
 			if !responsive || s.TranscodeCheckBox.Checked && !tc.initialTranscode {
 				t.Fatal("pending codec probe blocked UI or changed transcoding early")
 			}
@@ -109,7 +109,10 @@ func TestChromecastCompatibilityDoesNotBlockWaitingTorrent(t *testing.T) {
 			} else {
 				release()
 			}
-			nextUI()
+			// Other tests' late updates can land in this queue too.
+			for s.chromecastProbe != nil {
+				nextUI()
+			}
 			if s.TranscodeCheckBox.Checked != tc.apply || s.Transcode != tc.apply {
 				t.Fatalf("transcoding enabled = %v, want %v", s.TranscodeCheckBox.Checked, tc.apply)
 			}
