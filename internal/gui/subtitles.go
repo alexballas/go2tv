@@ -18,8 +18,10 @@ import (
 	"go2tv.app/go2tv/v3/utils"
 )
 
-func extractChromecastSubtitles(screen *FyneScreen) error {
-	err := prepareDesktopSubtitles(screen, screen.mediafile, screen.Transcode && screen.castBurnSubtitles, true)
+// extractChromecastSubtitles prepares captions for a cast that transcodes or
+// not, which an audio track can decide regardless of the Transcode box.
+func extractChromecastSubtitles(screen *FyneScreen, transcode bool) error {
+	err := prepareDesktopSubtitles(screen, screen.mediafile, transcode && screen.castBurnSubtitles, true)
 	if errors.Is(err, utils.ErrBitmapSubtitles) {
 		return fmt.Errorf("%w. %s", utils.ErrBitmapSubtitles, lang.L("Enable Transcode and Burn Subtitles (Chromecast/AirPlay) in Settings → Playback, or select an external text subtitle file."))
 	}

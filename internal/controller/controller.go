@@ -699,7 +699,12 @@ func (c *Controller) SelectDevice(ctx context.Context, mutation Mutation, id str
 			return fail(mutation.RequestID, s.revision, ErrNotFound)
 		}
 		s.selectedID = id
+		transcode := s.transcode
+		s.syncAudioTranscode()
 		s.commit()
+		if s.transcode != transcode {
+			s.reconcileGapless()
+		}
 		return Result{RequestID: mutation.RequestID, Revision: s.revision}
 	})
 }
@@ -769,9 +774,26 @@ func (s *actorState) audioOverride() int {
 	return utils.AudioTrackOverride(s.audioTracks, s.audioTrack)
 }
 
+// syncAudioTranscode turns Transcode on while another audio track is chosen,
+// which needs FFmpeg, and undoes that otherwise. The AirPlay server plays any
+// track without it, and would re-encode the video too.
+func (s *actorState) syncAudioTranscode() {
+	switch needed := s.audioOverride() > 0 && !s.airplaySelected(); {
+	case needed && !s.transcode:
+		s.transcode, s.audioTranscode = true, true
+	case !needed && s.audioTranscode:
+		s.transcode, s.audioTranscode = false, false
+	}
+}
+
+func (s *actorState) airplaySelected() bool {
+	return slices.ContainsFunc(s.devices, func(device playback.Device) bool {
+		return device.ID == s.selectedID && device.Protocol == protocolAirPlay
+	})
+}
+
 // SelectAudioTrack chooses a one-based audio Number of the selected media for
-// its next load. Zero restores the source default. Another track needs
-// FFmpeg, so it turns Transcode on; returning to the default undoes that.
+// its next load. Zero restores the source default.
 func (c *Controller) SelectAudioTrack(ctx context.Context, mutation Mutation, track int) Result {
 	return c.mutate(ctx, mutation, func(s *actorState) Result {
 		if result := s.check(mutation); !result.OK() {
@@ -781,12 +803,7 @@ func (c *Controller) SelectAudioTrack(ctx context.Context, mutation Mutation, tr
 			return fail(mutation.RequestID, s.revision, ErrInvalidAudioTrack)
 		}
 		s.audioTrack = track
-		switch override := s.audioOverride() > 0; {
-		case override && !s.transcode:
-			s.transcode, s.audioTranscode = true, true
-		case !override && s.audioTranscode:
-			s.transcode, s.audioTranscode = false, false
-		}
+		s.syncAudioTranscode()
 		s.commit()
 		s.reconcileGapless()
 		return Result{RequestID: mutation.RequestID, Revision: s.revision}
@@ -820,14 +837,15 @@ func (c *Controller) SelectSubtitle(ctx context.Context, mutation Mutation, subt
 }
 
 // SetTranscode controls transcoding for subsequent loads. Turning it off
-// returns to the source's default audio track.
+// returns to the source's default audio track, except for AirPlay, which plays
+// any track without it.
 func (c *Controller) SetTranscode(ctx context.Context, mutation Mutation, enabled bool) Result {
 	return c.mutate(ctx, mutation, func(s *actorState) Result {
 		if result := s.check(mutation); !result.OK() {
 			return result
 		}
 		s.transcode, s.audioTranscode = enabled, false
-		if !enabled {
+		if !enabled && !s.airplaySelected() {
 			s.audioTrack = 0
 		}
 		s.commit()
@@ -1464,11 +1482,14 @@ func (s *actorState) beginPlay(request PlayRequest, response chan<- Result) {
 	if s.policy.AutoPlayNext && s.policy.ImageDurationSeconds > 0 {
 		imageDuration = time.Duration(s.policy.ImageDurationSeconds) * time.Second
 	}
-	transcode, subtitle := s.transcode || request.forceTranscode, s.subtitle
+	airplay := target.Protocol == protocolAirPlay
+	// Transcode turned on for an audio track is not meant for AirPlay.
+	transcode := s.transcode && !(airplay && s.audioTranscode) || request.forceTranscode
+	subtitle := s.subtitle
 	// A non-default audio track is transcoded through FFmpeg. The AirPlay
 	// server remuxes it with only the audio re-encoded.
 	audioTrack := s.audioOverride()
-	if audioTrack > 0 && target.Protocol != protocolAirPlay {
+	if audioTrack > 0 && !airplay {
 		transcode = true
 	}
 	s.controller.goOwned(func() {

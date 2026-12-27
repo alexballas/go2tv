@@ -301,6 +301,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		}
 		s.selectedDevice = data[id]
 		s.selectedDeviceType = data[id].deviceType
+		s.syncTranscodeForDevice()
 
 		// Reset device state when switching, but preserve active Chromecast session
 		// so user can still control it while browsing other devices

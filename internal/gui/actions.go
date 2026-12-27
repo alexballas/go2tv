@@ -1500,7 +1500,7 @@ func desktopAirPlayInput(ctx context.Context, screen *FyneScreen) (airplayPlayIn
 	screen.clearResumeSession()
 	screen.captureChromecastSubtitleSettings()
 	audioMedia, _ := screen.audioTrackMedia()
-	audioTrack, transcode := screen.audioCast(audioMedia, screen.Transcode)
+	audioTrack, transcode := screen.airplayAudioCast(audioMedia, screen.Transcode)
 	in := airplayPlayInput{Burn: screen.castBurnSubtitles, Transcode: transcode, AudioTrack: audioTrack}
 	if screen.Screencast {
 		if err := screen.validateFFmpeg(); err != nil {
@@ -1639,7 +1639,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 	_, transcode := screen.audioCast(audioMedia, screen.Transcode)
 	ffmpegSeek := screen.ffmpegSeek
 
-	if err := extractChromecastSubtitles(screen); err != nil {
+	if err := extractChromecastSubtitles(screen, transcode); err != nil {
 		if startupCtx.Err() != nil {
 			return
 		}
@@ -2509,6 +2509,7 @@ func startAfreshPlayButton(screen *FyneScreen) {
 	screen.ffmpegSeek = 0
 	screen.mediaDuration = 0
 	screen.refreshTraversalControls()
+	screen.syncTranscodeAfterCast()
 }
 
 func clearmediaAction(screen *FyneScreen) {
@@ -2900,9 +2901,11 @@ func stopAction(screen *FyneScreen) {
 	screen.cancelDLNAFollowup()
 	screen.cancelPendingTorrentPlayback()
 	if screen.stopPlaybackStartup() {
+		screen.syncTranscodeAfterCast()
 		return
 	}
 	stopActionInternal(screen, false)
+	screen.syncTranscodeAfterCast()
 }
 
 func stopActionInternal(screen *FyneScreen, wait bool) {

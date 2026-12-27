@@ -163,6 +163,10 @@ func TestAirPlayDecide(t *testing.T) {
 			mode: AirPlayTranscode, tag: "avc1", audio: "aac", track: 1, webVTT: true},
 		{name: "row15 unprobed mp4 plays directly", ext: ".MP4", kind: "video",
 			mode: AirPlayDirect},
+		// Direct play would silently use the default track.
+		{name: "row15 unprobed mp4 with a chosen track transcodes", ext: "mp4", kind: "video",
+			in:   AirPlayDecisionInput{AudioTrack: 2},
+			mode: AirPlayTranscode, tag: "avc1", audio: "aac", track: 2},
 		{name: "row15 unprobed avi needs ffmpeg", ext: "avi", kind: "video",
 			mode: AirPlayTranscode, tag: "avc1", audio: "aac"},
 	}
