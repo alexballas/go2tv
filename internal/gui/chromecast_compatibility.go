@@ -46,12 +46,15 @@ func (s *FyneScreen) waitChromecastCompatibility(ctx context.Context) bool {
 
 // playAfterCompatibilityCheck starts selected media without a press on Play,
 // which stays disabled during the check: playback would drop the request.
-// Stop, Play or another selection cancels it. Call it off the UI thread.
-func (s *FyneScreen) playAfterCompatibilityCheck(target playbackTarget) {
+// Stop, Play or another selection cancels it, which it reports as false. Call it
+// off the UI thread.
+func (s *FyneScreen) playAfterCompatibilityCheck(target playbackTarget) bool {
 	actionID := s.cancelDLNAFollowup()
-	if s.waitChromecastCompatibility(context.Background()) && s.dlnaActionID.Load() == actionID {
-		playActionOnTarget(s, target)
+	if !s.waitChromecastCompatibility(context.Background()) || s.dlnaActionID.Load() != actionID {
+		return false
 	}
+	playActionOnTarget(s, target)
+	return true
 }
 
 // Called on the UI thread. Only Cast waits; device selection stays available.

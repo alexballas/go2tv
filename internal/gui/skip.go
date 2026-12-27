@@ -7,6 +7,7 @@ import (
 	"github.com/alexballas/refyne/v2"
 
 	"go2tv.app/go2tv/v3/internal/playback"
+	"go2tv.app/go2tv/v3/soapcalls"
 	"go2tv.app/go2tv/v3/utils"
 )
 
@@ -109,11 +110,7 @@ func seekToPosition(s *FyneScreen, seconds int) {
 	finishSeek := s.beginDLNASeek(tv)
 	defer finishSeek()
 	if tv.Transcode {
-		s.ffmpegSeek = seconds
-		s.dlnaSeekRestart = true
-		tv.Log().Debug("", "Method", "DLNATranscodeSeek", "Action", "Restart", "Offset", seconds)
-		stopActionSync(s)
-		playAction(s)
+		restartDLNATranscode(s, tv, seconds)
 		return
 	}
 	if err := tv.SeekSoapCall(utils.SecondsToClockTime(seconds)); err != nil {
@@ -121,4 +118,27 @@ func seekToPosition(s *FyneScreen, seconds int) {
 	}
 	s.noteDLNASeek(tv, seconds, 0)
 	s.notifyMPRISSeek(seconds)
+}
+
+// restartDLNATranscode seeks a transcoded DLNA cast by restarting its stream at
+// seconds, on the device that plays it: another one may be selected by now.
+// Call it off the UI thread.
+func restartDLNATranscode(s *FyneScreen, tv *soapcalls.TVPayload, seconds int) {
+	target := s.dlnaCastTarget(tv)
+	restart, stops := s.seekRestarts.Add(1), s.stopRequests.Load()
+	s.ffmpegSeek = seconds
+	s.dlnaSeekRestart.Store(true)
+	tv.Log().Debug("", "Method", "DLNATranscodeSeek", "Action", "Restart", "Offset", seconds)
+	stopActionSync(s)
+	if s.seekRestarts.Load() != restart {
+		return // a newer seek takes over
+	}
+	if s.stopRequests.Load() != stops {
+		return // Stop was pressed meanwhile, and another cast may run by now
+	}
+	if !s.playAfterCompatibilityCheck(target) && s.seekRestarts.Load() == restart {
+		// A later cast must not start here.
+		s.ffmpegSeek = 0
+		s.dlnaSeekRestart.Store(false)
+	}
 }

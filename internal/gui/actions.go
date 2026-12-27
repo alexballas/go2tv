@@ -651,15 +651,6 @@ func subsAction(screen *FyneScreen) {
 	showFilePicker(fd, w)
 }
 
-type playbackTarget struct {
-	device               devType
-	controlURL           string
-	eventURL             string
-	renderingControlURL  string
-	connectionManagerURL string
-	pinnedIP             string
-}
-
 func selectedPlaybackTarget(screen *FyneScreen) playbackTarget {
 	return playbackTarget{
 		device:               screen.selectedDevice,
@@ -671,38 +662,12 @@ func selectedPlaybackTarget(screen *FyneScreen) playbackTarget {
 	}
 }
 
-func activeSessionPlaybackTarget(screen *FyneScreen) (playbackTarget, bool) {
-	activeDevice := screen.getActiveDevice()
-	if activeDevice.addr == "" {
-		return playbackTarget{}, false
-	}
-
-	target := playbackTarget{device: activeDevice}
-	if activeDevice.deviceType == devices.DeviceTypeDLNA && screen.tvdata != nil {
-		target.controlURL = screen.tvdata.ControlURL
-		target.eventURL = screen.tvdata.EventURL
-		target.renderingControlURL = screen.tvdata.RenderingControlURL
-		target.connectionManagerURL = screen.tvdata.ConnectionManagerURL
-		target.pinnedIP = screen.tvdata.PinnedIP
-	}
-
-	return target, true
-}
-
 func traversalPlaybackTarget(screen *FyneScreen) playbackTarget {
 	switch screen.getScreenState() {
 	case "Playing", "Paused":
 		if target, ok := activeSessionPlaybackTarget(screen); ok {
 			return target
 		}
-	}
-
-	return selectedPlaybackTarget(screen)
-}
-
-func autoPlayPlaybackTarget(screen *FyneScreen) playbackTarget {
-	if target, ok := activeSessionPlaybackTarget(screen); ok {
-		return target
 	}
 
 	return selectedPlaybackTarget(screen)
@@ -976,11 +941,11 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 		audioMedia, _ := screen.audioTrackMedia()
 		audioTrack, transcodeEnabled := screen.audioCast(audioMedia, screen.Transcode)
 		existingSeek := 0
-		seekRestart := screen.dlnaSeekRestart
+		seekRestart := screen.dlnaSeekRestart.Load()
 		if seekRestart {
 			existingSeek = screen.ffmpegSeek
 		}
-		screen.dlnaSeekRestart = false
+		screen.dlnaSeekRestart.Store(false)
 		screen.ffmpegSeek = existingSeek
 		screen.clearResumeSession()
 
@@ -1101,6 +1066,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 		}
 		screen.mediaDuration = mediaDuration
 		screen.dlnaQueueMu.Lock()
+		screen.dlnaCastDevice = target.device
 		if screen.rtmpServerCheck != nil && screen.rtmpServerCheck.Checked {
 			// The playlist route is exact, so it shadows the /rtmp/ directory
 			// handler: serve the live on-disk playlist, not the display label.
@@ -1210,6 +1176,9 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 			// Something failed when sent Play1 to the TV.
 			// Just force the user to re-select a device.
 			fyne.Do(func() {
+				if screen.selectedDevice.addr != target.device.addr {
+					return
+				}
 				lsize := screen.DeviceList.Length()
 				for i := 0; i <= lsize; i++ {
 					screen.DeviceList.Unselect(lsize - 1)
@@ -2905,6 +2874,8 @@ func previewmedia(screen *FyneScreen) {
 }
 
 func stopAction(screen *FyneScreen) {
+	screen.stopRequests.Add(1)
+	screen.dlnaSeekRestart.Store(false) // ends a restart too
 	screen.cancelDLNAFollowup()
 	screen.cancelPendingTorrentPlayback()
 	if screen.stopPlaybackStartup() {
@@ -3025,7 +2996,7 @@ func stopActionInternal(screen *FyneScreen, wait bool) {
 
 	// A transcode seek restart keeps its timeline; any other stop or finish
 	// clears it. sliderUpdate skips the reset while ffmpegSeek is set.
-	if !screen.dlnaSeekRestart {
+	if !screen.dlnaSeekRestart.Load() {
 		screen.ffmpegSeek = 0
 		fyne.Do(func() {
 			if screen.SlideBar != nil {
