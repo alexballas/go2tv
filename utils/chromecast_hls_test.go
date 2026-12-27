@@ -145,7 +145,12 @@ func (f *fakeHLSEncoder) run(ctx context.Context, runDir string, first, count in
 			return ctx.Err()
 		case <-time.After(f.step):
 		}
-		if err := os.WriteFile(filepath.Join(runDir, chromecastHLSSegmentName(n)), []byte(strconv.Itoa(n)), 0o644); err != nil {
+		// Like FFmpeg's temp_file: a segment only appears once complete.
+		path := filepath.Join(runDir, chromecastHLSSegmentName(n))
+		if err := os.WriteFile(path+".tmp", []byte(strconv.Itoa(n)), 0o644); err != nil {
+			return err
+		}
+		if err := os.Rename(path+".tmp", path); err != nil {
 			return err
 		}
 	}
