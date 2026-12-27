@@ -473,7 +473,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		// Also don't reset tvdata if something is currently playing - user should be able
 		// to pause/resume the active session even when browsing other devices.
 		currentState := s.getScreenState()
-		isActivePlayback := currentState == "Playing" || currentState == "Paused"
+		isActivePlayback := s.castInProgress()
 		if airplaySelectionResetsMute(s.selectedDevice, data[id], currentState) {
 			airplayShowMuted(s, false)
 		}
