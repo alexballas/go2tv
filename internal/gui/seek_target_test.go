@@ -59,7 +59,9 @@ func TestDLNATranscodeSeekStaysOnPlayingDevice(t *testing.T) {
 				s.selectedDeviceType = selected
 				s.controlURL, s.eventURL, s.pinnedIP = other.URL, other.URL, "127.0.0.1"
 
+				old := s.tvdata
 				seek(s)
+				awaitRestart(t, s, old)
 
 				deadline := time.After(5 * time.Second)
 				for {
@@ -68,7 +70,6 @@ func TestDLNATranscodeSeekStaysOnPlayingDevice(t *testing.T) {
 						if action != "SetAVTransportURI" {
 							continue
 						}
-						waitUI(t, 5*time.Second, func() bool { return !s.playbackStartupPending() })
 						if got := s.getActiveDevice().addr; got != playing.URL {
 							t.Fatalf("active device = %q, want the playing one", got)
 						}
@@ -125,6 +126,33 @@ func newSeekRestartTest(t *testing.T, stopping chan struct{}) (s *FyneScreen, pl
 	return s, playing, other, playingActions, otherActions
 }
 
+// awaitRestart waits until the cast that replaces old's has started and all its
+// startup work is over, UI updates included. Call it right after the seek.
+func awaitRestart(t *testing.T, s *FyneScreen, old *soapcalls.TVPayload) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Microsecond) {
+		s.torrent.mu.Lock()
+		startup := s.torrent.startup
+		s.torrent.mu.Unlock()
+		if startup != nil {
+			select {
+			case <-startup.done:
+				return
+			case <-time.After(10 * time.Second):
+				t.Fatal("restart did not finish")
+			}
+		}
+		s.dlnaQueueMu.Lock()
+		replaced := s.tvdata != nil && s.tvdata != old
+		s.dlnaQueueMu.Unlock()
+		if replaced && !s.playbackStartupPending() {
+			fyne.DoAndWait(func() {})
+			return
+		}
+	}
+	t.Fatal("cast was not restarted")
+}
+
 func awaitAction(t *testing.T, actions chan string, want string) {
 	t.Helper()
 	deadline := time.After(5 * time.Second)
@@ -148,6 +176,7 @@ func TestDLNASeekDuringRestartStaysOnPlayingDevice(t *testing.T) {
 	s.dlnaCastDevice = s.getActiveDevice()
 	s.clearActiveDevice()
 	restartDLNATranscode(s, tv, 60)
+	awaitRestart(t, s, tv)
 	awaitAction(t, actions, "SetAVTransportURI")
 	waitUI(t, 5*time.Second, func() bool { return s.getActiveDevice().addr == playing.URL })
 	select {
@@ -202,7 +231,9 @@ func TestFailedSeekRestartKeepsSelectedDevice(t *testing.T) {
 	t.Cleanup(refuse.Close)
 	s.tvdata.ControlURL, s.tvdata.EventURL = refuse.URL, refuse.URL
 	s.setActiveDevice(devType{addr: refuse.URL, deviceType: devices.DeviceTypeDLNA})
-	restartDLNATranscode(s, s.tvdata, 60)
+	refused := s.tvdata
+	restartDLNATranscode(s, refused, 60)
+	awaitRestart(t, s, refused)
 	waitUI(t, 10*time.Second, func() bool { return !s.playbackStartupPending() && s.getScreenState() == "Stopped" })
 	fyne.DoAndWait(func() {})
 	if s.controlURL != other.URL || s.selectedDevice.addr != other.URL {
