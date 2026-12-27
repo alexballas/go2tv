@@ -92,7 +92,9 @@ func TestDLNATranscodeSeekKeepsPlayingMedia(t *testing.T) {
 			fyne.DoAndWait(func() { tc.selected(s) })
 			selected := s.mediafile
 
+			old := s.tvdata
 			seekToPosition(s, 60)
+			awaitRestart(t, s, old)
 
 			deadline := time.After(5 * time.Second)
 			for action := ""; action != "SetAVTransportURI"; {
@@ -102,7 +104,6 @@ func TestDLNATranscodeSeekKeepsPlayingMedia(t *testing.T) {
 					t.Fatal("cast was not restarted")
 				}
 			}
-			waitUI(t, 5*time.Second, func() bool { return !s.playbackStartupPending() })
 			wantSubs := subs
 			if tc.wantSubs != "" {
 				wantSubs = filepath.Join(filepath.Dir(movie), tc.wantSubs)
@@ -144,9 +145,10 @@ func TestDLNATranscodeSeekQueuesItemAfterPlayingOne(t *testing.T) {
 	t.Cleanup(func() { preferences.RemoveValue("Gapless") })
 	s.mediafile = paths[1]
 
+	old := s.tvdata
 	seekToPosition(s, 60)
+	awaitRestart(t, s, old)
 	awaitAction(t, actions, "SetNextAVTransportURI")
-	waitUI(t, 5*time.Second, func() bool { return !s.playbackStartupPending() })
 	if s.tvdata.ControlURL != playing.URL || s.tvdata.MediaPath != paths[0] {
 		t.Fatalf("restarted %q on %q", s.tvdata.MediaPath, s.tvdata.ControlURL)
 	}
@@ -164,12 +166,13 @@ func TestDLNATranscodeSeekKeepsMediaPickedOverDuringStop(t *testing.T) {
 	if err := os.WriteFile(other, []byte("other"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	old := s.tvdata
 	go seekToPosition(s, 60)
 	awaitAction(t, actions, "Stop")
 	fyne.DoAndWait(func() { s.mediafile = other })
 	close(stopping)
+	awaitRestart(t, s, old)
 	awaitAction(t, actions, "SetAVTransportURI")
-	waitUI(t, 5*time.Second, func() bool { return !s.playbackStartupPending() })
 	if s.tvdata.MediaPath != movie || s.tvdata.FFmpegSeek != 60 || s.mediafile != other {
 		t.Fatalf("restarted %q at %ds with %q selected", s.tvdata.MediaPath, s.tvdata.FFmpegSeek, s.mediafile)
 	}
