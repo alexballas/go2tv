@@ -2890,6 +2890,7 @@ func previewmedia(screen *FyneScreen) {
 
 func stopAction(screen *FyneScreen) {
 	screen.stopRequests.Add(1)
+	screen.dlnaSeekRestart = false // ends a restart too
 	screen.cancelDLNAFollowup()
 	screen.cancelPendingTorrentPlayback()
 	if screen.stopPlaybackStartup() {
