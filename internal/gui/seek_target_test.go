@@ -185,7 +185,7 @@ func TestStopDuringSeekRestartEndsCast(t *testing.T) {
 	if s.getActiveDevice() != next || !s.isChromecastActionCurrent(nextAction) {
 		t.Fatal("the ended restart stopped the next cast")
 	}
-	if s.dlnaSeekRestart || s.ffmpegSeek != 0 || s.SlideBar.Value != 0 {
+	if s.dlnaSeekRestart.Load() || s.ffmpegSeek != 0 || s.SlideBar.Value != 0 {
 		t.Fatalf("next cast would start at %ds, slider at %v", s.ffmpegSeek, s.SlideBar.Value)
 	}
 }

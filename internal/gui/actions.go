@@ -939,11 +939,11 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 		audioMedia, _ := screen.audioTrackMedia()
 		audioTrack, transcodeEnabled := screen.audioCast(audioMedia, screen.Transcode)
 		existingSeek := 0
-		seekRestart := screen.dlnaSeekRestart
+		seekRestart := screen.dlnaSeekRestart.Load()
 		if seekRestart {
 			existingSeek = screen.ffmpegSeek
 		}
-		screen.dlnaSeekRestart = false
+		screen.dlnaSeekRestart.Store(false)
 		screen.ffmpegSeek = existingSeek
 		screen.clearResumeSession()
 
@@ -2890,7 +2890,7 @@ func previewmedia(screen *FyneScreen) {
 
 func stopAction(screen *FyneScreen) {
 	screen.stopRequests.Add(1)
-	screen.dlnaSeekRestart = false // ends a restart too
+	screen.dlnaSeekRestart.Store(false) // ends a restart too
 	screen.cancelDLNAFollowup()
 	screen.cancelPendingTorrentPlayback()
 	if screen.stopPlaybackStartup() {
@@ -3011,7 +3011,7 @@ func stopActionInternal(screen *FyneScreen, wait bool) {
 
 	// A transcode seek restart keeps its timeline; any other stop or finish
 	// clears it. sliderUpdate skips the reset while ffmpegSeek is set.
-	if !screen.dlnaSeekRestart {
+	if !screen.dlnaSeekRestart.Load() {
 		screen.ffmpegSeek = 0
 		fyne.Do(func() {
 			if screen.SlideBar != nil {

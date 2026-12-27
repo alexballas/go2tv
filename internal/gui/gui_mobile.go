@@ -115,7 +115,7 @@ type FyneScreen struct {
 	audioPicker            audioPicker
 	tracks                 mobileTracks
 	skips                  skipState
-	dlnaSeekRestart        bool
+	dlnaSeekRestart        atomic.Bool
 	castSource             *mobileCastSource // the running transcode, to restart it on seeks
 	dlnaCastDevice         devType           // the device tvdata is for
 	stopRequests           atomic.Uint64     // stops other than a restart's own

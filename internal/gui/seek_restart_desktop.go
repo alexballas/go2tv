@@ -47,7 +47,7 @@ func replayDLNACast(screen *FyneScreen, target playbackTarget, old *soapcalls.TV
 		releasePermit()
 		return false
 	}
-	screen.dlnaSeekRestart = false
+	screen.dlnaSeekRestart.Store(false)
 	setPlayPauseView("", screen)
 	go func() {
 		defer finishStartup()

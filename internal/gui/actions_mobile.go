@@ -503,10 +503,10 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 	}
 
 	existingSeek := 0
-	if screen.dlnaSeekRestart {
+	if screen.dlnaSeekRestart.Load() {
 		existingSeek = screen.ffmpegSeek
 	}
-	screen.dlnaSeekRestart = false
+	screen.dlnaSeekRestart.Store(false)
 	screen.ffmpegSeek = existingSeek
 	// One snapshot: another device may be selected while media is prepared.
 	target := selectedPlaybackTarget(screen)
@@ -1020,7 +1020,7 @@ func removeTempFile(path *string) {
 
 func stopAction(screen *FyneScreen) {
 	screen.stopRequests.Add(1)
-	screen.dlnaSeekRestart = false // ends a restart too
+	screen.dlnaSeekRestart.Store(false) // ends a restart too
 	screen.cancelMobilePlayback()
 	if screen.stopPlaybackStartup() {
 		screen.syncTranscodeAfterCast()
@@ -1031,7 +1031,7 @@ func stopAction(screen *FyneScreen) {
 }
 
 func stopActionInternal(screen *FyneScreen, wait bool) {
-	preserveSeek := screen.dlnaSeekRestart
+	preserveSeek := screen.dlnaSeekRestart.Load()
 	screen.persistDisplayedResumeProgress(true)
 	screen.clearResumeSession()
 	screen.nextChromecastActionID()
@@ -1060,7 +1060,7 @@ func stopActionInternal(screen *FyneScreen, wait bool) {
 			screen.CurrentPos.Set("00:00:00")
 			screen.EndPos.Set("00:00:00")
 		})
-		screen.dlnaSeekRestart = false
+		screen.dlnaSeekRestart.Store(false)
 		screen.ffmpegSeek = 0
 		screen.mediaDuration = 0
 	}
