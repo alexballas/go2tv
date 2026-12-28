@@ -437,9 +437,13 @@ func TestTorrentCancellationPreservesUnrelatedPlayback(t *testing.T) {
 			if result := control.SelectDevice(ctx, controller.Mutation{}, "renderer"); !result.OK() {
 				t.Fatal(result)
 			}
-			local := control.AddQueueItem(ctx, controller.QueueAddRequest{Media: torrentTestLocalMedia(t), Select: true})
+			media := torrentTestLocalMedia(t)
+			local := control.AddQueueItem(ctx, controller.QueueAddRequest{Media: media, Select: true})
 			if !local.OK() {
 				t.Fatal(local)
+			}
+			if result := control.SelectSubtitle(ctx, controller.Mutation{}, controller.SubtitleRef{RootID: "local", ID: "captions", Name: "local.srt", Open: media.OpenDirect}); !result.OK() {
+				t.Fatal(result)
 			}
 			if result := control.Play(ctx, controller.PlayRequest{}); !result.OK() {
 				t.Fatal(result)
@@ -470,6 +474,9 @@ func TestTorrentCancellationPreservesUnrelatedPlayback(t *testing.T) {
 			}
 			if len(after.Queue) != 1 || after.Queue[0].ID != local.ItemID || !after.Queue[0].IsSelected || !after.Queue[0].IsActive || h.torrentSnapshot().Active != nil {
 				t.Fatalf("torrent cancellation did not restore local selection: %#v", after)
+			}
+			if after.SelectedSubtitle != "local.srt" {
+				t.Fatalf("torrent cancellation lost the playing captions: %q", after.SelectedSubtitle)
 			}
 		})
 	}

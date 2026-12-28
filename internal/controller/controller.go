@@ -73,12 +73,21 @@ const (
 	actorCallCanceled
 )
 
+// mediaChoice is the captions and audio track for media that plays or loads,
+// kept for when it is selected again or replayed. The actor updates it when the
+// selection moves on (setSelectedMedia).
+type mediaChoice struct {
+	media      MediaRef
+	subtitle   SubtitleRef
+	audioTrack int
+}
+
 type activeSession struct {
 	generation uint64
 	target     playback.Device
 	itemID     string
 	media      MediaRef
-	subtitle   SubtitleRef
+	choice     *mediaChoice
 	kind       mediamodel.MediaKind
 	transport  Transport
 	server     playback.ServerRequest
@@ -105,10 +114,11 @@ type activeSession struct {
 }
 
 type gaplessCandidate struct {
-	item      mediamodel.QueueItem
-	media     MediaRef
-	subtitle  SubtitleRef
-	transcode bool
+	item       mediamodel.QueueItem
+	media      MediaRef
+	subtitle   SubtitleRef
+	audioTrack int
+	transcode  bool
 }
 
 type gaplessSession struct {
@@ -130,6 +140,7 @@ const (
 
 type playOperation struct {
 	generation uint64
+	choice     *mediaChoice
 	cancel     context.CancelCauseFunc
 	// superseded: a newer start cancelled this load; it ends quietly.
 	superseded atomic.Bool
@@ -190,7 +201,8 @@ type actorState struct {
 	artworkID    string
 	// streamTitle is the current track of the live stream started by generation.
 	streamTitle string
-	// audioTracks belong to media; audioTrack is the chosen Number (0 = default).
+	// audioTracks belong to media, nil until probed; audioTrack is the chosen
+	// Number (0 = default).
 	audioTracks []utils.AudioTrack
 	audioTrack  int
 	audioProbe  uint64
@@ -718,10 +730,14 @@ func (c *Controller) SelectMedia(ctx context.Context, mutation Mutation, media M
 		if !media.valid() {
 			return fail(mutation.RequestID, s.revision, ErrInvalidOperation)
 		}
-		s.setSelectedMedia(cloneMediaRef(media))
+		staged := s.nextGapless()
+		s.selectMedia(cloneMediaRef(media))
 		s.mediaQueueID = ""
 		s.artworkID = ""
 		s.commit()
+		if !sameGaplessCandidate(staged, s.nextGapless()) {
+			s.reconcileGapless()
+		}
 		return Result{RequestID: mutation.RequestID, Revision: s.revision}
 	})
 }
@@ -731,11 +747,42 @@ func (c *Controller) SelectMedia(ctx context.Context, mutation Mutation, media M
 func (s *actorState) setSelectedMedia(media MediaRef) {
 	changed := !sameMediaPath(s.media, media)
 	if s.media.valid() && changed {
+		if choice := s.runningChoice(s.media); choice != nil {
+			choice.subtitle, choice.audioTrack = s.subtitle, s.audioOverride()
+		}
 		s.subtitle = SubtitleRef{}
 	}
 	s.media = media
 	if changed {
 		s.probeAudioTracks()
+	}
+}
+
+// runningChoice is the choice for media while it loads or plays, else nil.
+func (s *actorState) runningChoice(media MediaRef) *mediaChoice {
+	if s.pending != nil && s.pending.choice != nil && sameMediaPath(s.pending.choice.media, media) {
+		return s.pending.choice
+	}
+	if s.active != nil && s.active.choice != nil && sameMediaPath(s.active.choice.media, media) {
+		return s.active.choice
+	}
+	return nil
+}
+
+// selectMedia is setSelectedMedia, but going back to what loads or plays brings
+// back the captions and audio track chosen for it.
+func (s *actorState) selectMedia(media MediaRef) {
+	s.restoreSelection(media, s.runningChoice(media))
+}
+
+// restoreSelection selects media with choice, nil for none. While that media is
+// still selected, its current captions and audio track stay.
+func (s *actorState) restoreSelection(media MediaRef, choice *mediaChoice) {
+	changed := !sameMediaPath(s.media, media)
+	s.setSelectedMedia(media)
+	if changed && choice != nil {
+		s.subtitle, s.audioTrack = choice.subtitle, choice.audioTrack
+		s.syncAudioTranscode()
 	}
 }
 
@@ -771,6 +818,10 @@ func (s *actorState) probeAudioTracks() {
 
 // audioOverride is the track to re-stream, or zero for the source default.
 func (s *actorState) audioOverride() int {
+	if s.audioTracks == nil {
+		// Only restoreSelection sets a track before the probe ends: an override.
+		return s.audioTrack
+	}
 	return utils.AudioTrackOverride(s.audioTracks, s.audioTrack)
 }
 
@@ -868,8 +919,12 @@ func (c *Controller) AddQueueItem(ctx context.Context, request QueueAddRequest) 
 		if item, ok := s.queueItemByMedia(request.Media); ok {
 			itemID = item.ID()
 			if request.Select {
+				staged := s.nextGapless()
 				s.selectQueueMedia(item, request.Media)
 				s.commit()
+				if !sameGaplessCandidate(staged, s.nextGapless()) {
+					s.reconcileGapless()
+				}
 			}
 			return Result{RequestID: request.RequestID, Revision: s.revision}
 		}
@@ -969,7 +1024,7 @@ func (s *actorState) selectQueueMedia(item mediamodel.QueueItem, media MediaRef)
 	}
 	media = cloneMediaRef(media)
 	s.queueRefs[item.ID()] = media
-	s.setSelectedMedia(media)
+	s.selectMedia(media)
 	s.mediaQueueID = item.ID()
 	s.artworkID = ""
 }
@@ -990,7 +1045,7 @@ func (s *actorState) appendQueueItem(item mediamodel.QueueItem, media MediaRef, 
 	}
 	s.queueRefs[item.ID()] = media
 	if selectItem {
-		s.setSelectedMedia(media)
+		s.selectMedia(media)
 		s.mediaQueueID = item.ID()
 		s.artworkID = ""
 	}
@@ -1008,11 +1063,7 @@ func (c *Controller) ClearQueue(ctx context.Context, mutation Mutation) Result {
 				item, _ := s.queue.Item(index)
 				s.queue = mediamodel.NewQueue([]mediamodel.QueueItem{item}, 0)
 				s.queueRefs = map[string]MediaRef{item.ID(): s.active.media}
-				if !sameMediaPath(s.media, s.active.media) {
-					// Selection returns to the playing item and its captions.
-					s.subtitle = s.active.subtitle
-				}
-				s.media = s.active.media
+				s.restoreSelection(s.active.media, s.active.choice)
 				s.mediaQueueID = item.ID()
 				s.artworkID = mediaArtworkID(s.active.media)
 				s.commit()
@@ -1046,7 +1097,7 @@ func (c *Controller) SelectQueueItem(ctx context.Context, mutation Mutation, id 
 			return fail(mutation.RequestID, s.revision, ErrNotFound)
 		}
 		s.queue.SetCurrentIndex(index)
-		s.setSelectedMedia(media)
+		s.selectMedia(media)
 		s.mediaQueueID = id
 		s.artworkID = ""
 		s.commit()
@@ -1142,6 +1193,14 @@ func queueIndex(queue *mediamodel.Queue, id string) int {
 // support). Observing it disqualifies the renderer from gapless queueing.
 const gaplessUnsupportedURI = "NOT_IMPLEMENTED"
 
+// nextGapless is what the running session should stage, nil for nothing.
+func (s *actorState) nextGapless() *gaplessCandidate {
+	if s.active == nil {
+		return nil
+	}
+	return s.desiredGapless(s.active.itemID, s.active.target)
+}
+
 func (s *actorState) desiredGapless(itemID string, target playback.Device) *gaplessCandidate {
 	if !s.policy.AutoPlayNext || !s.policy.GaplessEnabled || target.Protocol != "DLNA" || s.queue == nil {
 		return nil
@@ -1167,25 +1226,28 @@ func (s *actorState) desiredGapless(itemID string, target playback.Device) *gapl
 	if !ok {
 		return nil
 	}
-	subtitle := s.subtitle
+	subtitle, audioTrack := s.subtitle, s.audioOverride()
+	transcode := s.transcode || audioTrack > 0
 	if !sameMediaPath(s.media, media) {
-		subtitle = SubtitleRef{}
+		// Transcode turned on for the selected media's track is not meant for
+		// this item either.
+		subtitle, audioTrack, transcode = SubtitleRef{}, 0, s.transcode && !s.audioTranscode
 	}
-	return &gaplessCandidate{item: item, media: media, subtitle: subtitle, transcode: s.transcode}
+	return &gaplessCandidate{item: item, media: media, subtitle: subtitle, audioTrack: audioTrack, transcode: transcode}
 }
 
 func gaplessMatches(candidate *gaplessCandidate, queued *gaplessSession) bool {
 	if candidate == nil || queued == nil {
 		return candidate == nil && queued == nil
 	}
-	return candidate.item.ID() == queued.itemID && candidate.transcode == queued.transcode && candidate.subtitle.ID == queued.subtitle.ID
+	return candidate.item.ID() == queued.itemID && candidate.transcode == queued.transcode && candidate.audioTrack == queued.server.AudioTrack && candidate.subtitle.ID == queued.subtitle.ID
 }
 
 func sameGaplessCandidate(a, b *gaplessCandidate) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	return a.item.ID() == b.item.ID() && a.transcode == b.transcode && a.subtitle.ID == b.subtitle.ID
+	return a.item.ID() == b.item.ID() && a.transcode == b.transcode && a.audioTrack == b.audioTrack && a.subtitle.ID == b.subtitle.ID
 }
 
 func (s *actorState) selectedDevice() (playback.Device, bool) {
@@ -1464,7 +1526,7 @@ func (s *actorState) beginPlay(request PlayRequest, response chan<- Result) {
 	} else {
 		s.mediaQueueID = ""
 	}
-	s.setSelectedMedia(media)
+	s.selectMedia(media)
 	s.artworkID = ""
 	s.streamTitle = ""
 	// The old item's progress must not show while this one loads or fails.
@@ -1492,6 +1554,7 @@ func (s *actorState) beginPlay(request PlayRequest, response chan<- Result) {
 	if audioTrack > 0 && !airplay {
 		transcode = true
 	}
+	operation.choice = &mediaChoice{media: media, subtitle: subtitle, audioTrack: audioTrack}
 	s.controller.goOwned(func() {
 		s.controller.playIO(opCtx, operation, target, item, media, old, request, response, transcode, subtitle, audioTrack, gapless, automaticTorrentSubtitles, burnSubtitles, imageDuration)
 	})
@@ -1504,6 +1567,8 @@ type playCompletion struct {
 	err        error
 	request    PlayRequest
 	response   chan<- Result
+	// gapless is the next item playIO staged, or tried to.
+	gapless *gaplessCandidate
 	// retry replays a failed load transcoded; see airplayRetry.
 	retry *playRetry
 }
@@ -1777,7 +1842,7 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 		c.completePlay(completion)
 		return
 	}
-	session := &activeSession{generation: generation, target: target, itemID: item.ID(), media: media, subtitle: subtitle, kind: item.MediaKind(), transport: transport, server: serverRequest, load: loadRequest, hdr: route.HDR, routeIDs: routeIDs, ctx: ctx, cancel: operation.cancel, reusable: true, imageReady: !rendererReportsImage(target), expectedDuration: int(loadRequest.Duration)}
+	session := &activeSession{generation: generation, target: target, itemID: item.ID(), media: media, choice: operation.choice, kind: item.MediaKind(), transport: transport, server: serverRequest, load: loadRequest, hdr: route.HDR, routeIDs: routeIDs, ctx: ctx, cancel: operation.cancel, reusable: true, imageReady: !rendererReportsImage(target), expectedDuration: int(loadRequest.Duration)}
 	if gapless != nil {
 		queued, queueErr := c.queueGapless(ioCtx, session, gapless)
 		if queueErr != nil {
@@ -1790,7 +1855,7 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 			session.gaplessActive.Store(true)
 		}
 	}
-	c.completePlay(playCompletion{generation: generation, operation: operation, session: session, request: request, response: response})
+	c.completePlay(playCompletion{generation: generation, operation: operation, session: session, request: request, response: response, gapless: gapless})
 }
 
 // applyRouteForm adopts the media form a server produced, e.g. AirPlay HLS.
@@ -2075,11 +2140,12 @@ func (c *Controller) queueGapless(ctx context.Context, active *activeSession, ca
 		}
 	}
 	serverRequest := playback.ServerRequest{
-		Media:     opener,
-		MediaExt:  candidate.media.extension(),
-		MediaType: mediaMIME(candidate.media, candidate.item.MediaKind()),
-		Transcode: candidate.transcode,
-		Target:    active.target,
+		Media:      opener,
+		MediaExt:   candidate.media.extension(),
+		MediaType:  mediaMIME(candidate.media, candidate.item.MediaKind()),
+		Transcode:  candidate.transcode,
+		Target:     active.target,
+		AudioTrack: candidate.audioTrack,
 	}
 	if candidate.transcode && c.cfg.DurationProbe != nil {
 		if duration, probeErr := c.cfg.DurationProbe(ctx, candidate.media.OpenDirect); probeErr == nil && duration > 0 {
@@ -2141,7 +2207,8 @@ func (c *Controller) removeRoutes(ctx context.Context, ids []string) {
 
 func (s *actorState) reconcileGapless() {
 	active := s.active
-	if active == nil || active.gaplessQueueing {
+	// A pending load replaces the session; completePlay catches up.
+	if active == nil || active.gaplessQueueing || s.pending != nil {
 		return
 	}
 	desired := s.desiredGapless(active.itemID, active.target)
@@ -2187,7 +2254,8 @@ func (s *actorState) reconcileGapless() {
 			}
 		}
 		_ = s.controller.enqueueInternal(message{fn: func(current *actorState) {
-			if current.active != active {
+			// A pending load tears active down off the actor: hands off.
+			if current.active != active || current.pending != nil {
 				if queued != nil {
 					current.controller.goOwned(func() {
 						cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), current.controller.cfg.OperationTimeout)
@@ -2212,7 +2280,7 @@ func (s *actorState) reconcileGapless() {
 				current.controller.cfg.Logger.Debug("DLNA gapless playback update detail: " + err.Error())
 			}
 			now := current.desiredGapless(active.itemID, active.target)
-			if queued != nil && !gaplessMatches(now, queued) || err != nil && !sameGaplessCandidate(now, desired) {
+			if err == nil && !gaplessMatches(now, active.queued) || err != nil && !sameGaplessCandidate(now, desired) {
 				current.reconcileGapless()
 			}
 		}})
@@ -2376,7 +2444,7 @@ func (c *Controller) completePlay(completion playCompletion) {
 				}
 				completion.operation.finish()
 				actorResponded = true
-				request := s.replayRequest(retry.target, retry.itemID, retry.media)
+				request := s.replayRequest(retry.target, retry.itemID, retry.media, completion.operation.choice)
 				request.RequestID, request.ctx, request.forceTranscode, request.forceSDR = completion.request.RequestID, completion.request.ctx, true, retry.sdr
 				request.transport = retry.transport
 				generation := s.generation
@@ -2416,6 +2484,10 @@ func (c *Controller) completePlay(completion playCompletion) {
 			c.cfg.Logger.Info("Playback started: " + completion.session.media.Name)
 		}
 		completion.operation.finish()
+		if !sameGaplessCandidate(s.desiredGapless(completion.session.itemID, completion.session.target), completion.gapless) {
+			// Settings or the queue changed during the load.
+			s.reconcileGapless()
+		}
 		c.startMonitor(completion.session)
 		c.startLiveTitles(completion.session)
 		actorResponded = true
@@ -3093,7 +3165,7 @@ func (s *actorState) promoteGapless() bool {
 	oldRoutes := slices.Clone(active.routeIDs)
 	active.itemID = queued.itemID
 	active.media = queued.media
-	active.subtitle = queued.subtitle
+	active.choice = &mediaChoice{media: queued.media, subtitle: queued.subtitle, audioTrack: queued.server.AudioTrack}
 	active.kind = queued.kind
 	active.server = queued.server
 	active.load = queued.load
@@ -3187,7 +3259,7 @@ func (s *actorState) followup(previous *activeSession) bool {
 	}
 	targetCopy := previous.target
 	if s.policy.LoopSelected {
-		request := s.replayRequest(previous.target, previous.itemID, previous.media)
+		request := s.replayRequest(previous.target, previous.itemID, previous.media, previous.choice)
 		response := make(chan Result, 1)
 		generation := s.generation
 		s.beginPlay(request, response)
@@ -3218,8 +3290,10 @@ func (s *actorState) followup(previous *activeSession) bool {
 	return s.mutation && s.generation > generation
 }
 
-// replayRequest plays itemID again, or media when it left the queue.
-func (s *actorState) replayRequest(target playback.Device, itemID string, media MediaRef) PlayRequest {
+// replayRequest plays itemID again, or media when it left the queue. It first
+// restores the selection, which beginPlay takes captions and audio track from.
+func (s *actorState) replayRequest(target playback.Device, itemID string, media MediaRef, choice *mediaChoice) PlayRequest {
+	s.restoreSelection(media, choice)
 	request := PlayRequest{target: &target}
 	if queueIndex(s.queue, itemID) >= 0 {
 		request.QueueItemID = itemID
@@ -3243,7 +3317,7 @@ func (s *actorState) retryTranscoded(previous *activeSession, err error) bool {
 	if s.controller.cfg.Logger != nil {
 		s.controller.cfg.Logger.Warning(retryMessage(previous.media.Name, sdr))
 	}
-	request := s.replayRequest(previous.target, previous.itemID, previous.media)
+	request := s.replayRequest(previous.target, previous.itemID, previous.media, previous.choice)
 	request.forceTranscode, request.forceSDR = true, sdr
 	response := make(chan Result, 1)
 	generation := s.generation

@@ -367,6 +367,96 @@ func TestDLNAGaplessFallsBackWhenRendererCannotStageNext(t *testing.T) {
 	}
 }
 
+// A Transcode change made while an item loads reaches the item staged after
+// it, and leaves the session being replaced alone.
+func TestTranscodeChangeDuringLoadRestagesNext(t *testing.T) {
+	c, log, factory := newTestController(playback.Device{ID: "renderer", Protocol: "DLNA"})
+	defer c.Close()
+	awaitDevices(t, c, 1)
+	ctx := t.Context()
+	c.SelectDevice(ctx, Mutation{}, "renderer")
+	addTestQueue(t, c, testMedia("a.mp4", mediamodel.MediaKindVideo), testMedia("b.mp4", mediamodel.MediaKindVideo))
+	queued, _ := c.Snapshot(ctx)
+	c.SetPolicy(ctx, PolicyRequest{Policy: Policy{AutoPlayNext: true, GaplessEnabled: true}})
+	if result := c.Play(ctx, PlayRequest{QueueItemID: queued.Queue[0].ID}); !result.OK() {
+		t.Fatal(result)
+	}
+	block := make(chan struct{})
+	factory.loadBlock = block
+	played := make(chan Result, 1)
+	go func() { played <- c.Play(ctx, PlayRequest{QueueItemID: queued.Queue[1].ID}) }()
+	awaitSnapshotState(t, c, func(Snapshot) bool { return count(log.snapshot(), "load:renderer") == 2 })
+	if result := c.SetTranscode(ctx, Mutation{}, true); !result.OK() {
+		t.Fatal(result)
+	}
+	close(block)
+	if result := awaitResult(t, "play", played); !result.OK() {
+		t.Fatal(result)
+	}
+	awaitStaged(t, c.cfg.MediaServer.(*fakeServer), func(r playback.ServerRequest) bool {
+		return r.Transcode && count(log.snapshot(), "next:a.mp4") == 2
+	})
+	if events := log.snapshot(); count(events, "next:b.mp4") != 1 {
+		t.Fatalf("staged on the replaced session: %v", events)
+	}
+}
+
+// A renderer that refused the next item is asked again only for a change to it.
+func TestRefusedGaplessNotRetriedUnchanged(t *testing.T) {
+	c, _, factory := newTestController(playback.Device{ID: "renderer", Protocol: "DLNA"})
+	defer c.Close()
+	factory.nextErr = errors.New("refused")
+	awaitDevices(t, c, 1)
+	ctx := t.Context()
+	c.SelectDevice(ctx, Mutation{}, "renderer")
+	addTestQueue(t, c, testMedia("a.mp4", mediamodel.MediaKindVideo), testMedia("b.mp4", mediamodel.MediaKindVideo))
+	queued, _ := c.Snapshot(ctx)
+	c.SetPolicy(ctx, PolicyRequest{Policy: Policy{AutoPlayNext: true, GaplessEnabled: true}})
+	for _, result := range []Result{
+		c.Play(ctx, PlayRequest{QueueItemID: queued.Queue[0].ID}),
+		c.SelectMedia(ctx, Mutation{}, testMedia("c.mp4", mediamodel.MediaKindVideo)),
+		c.AddQueueItem(ctx, QueueAddRequest{Media: testMedia("a.mp4", mediamodel.MediaKindVideo), Select: true}).Result,
+		c.SetTranscode(ctx, Mutation{}, true),
+	} {
+		if !result.OK() {
+			t.Fatal(result)
+		}
+	}
+	server := c.cfg.MediaServer.(*fakeServer)
+	awaitStaged(t, server, func(r playback.ServerRequest) bool { return r.Transcode })
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	// The playing item has a route too.
+	if offers := server.routes - 1; offers != 2 {
+		t.Fatalf("next item offered %d times, want once per setting", offers)
+	}
+}
+
+// Gapless turned off and on again while the renderer still drops the next item.
+func TestGaplessBackOnRestagesNext(t *testing.T) {
+	c, log, factory := newTestController(playback.Device{ID: "renderer", Protocol: "DLNA"})
+	defer c.Close()
+	block := make(chan struct{})
+	factory.clearBlock = block
+	awaitDevices(t, c, 1)
+	ctx := t.Context()
+	c.SelectDevice(ctx, Mutation{}, "renderer")
+	addTestQueue(t, c, testMedia("a.mp4", mediamodel.MediaKindVideo), testMedia("b.mp4", mediamodel.MediaKindVideo))
+	queued, _ := c.Snapshot(ctx)
+	gapless := func(on bool) Result {
+		return c.SetPolicy(ctx, PolicyRequest{Policy: Policy{AutoPlayNext: true, GaplessEnabled: on}})
+	}
+	for _, result := range []Result{gapless(true), c.Play(ctx, PlayRequest{QueueItemID: queued.Queue[0].ID}), gapless(false)} {
+		if !result.OK() {
+			t.Fatal(result)
+		}
+	}
+	awaitSnapshotState(t, c, func(Snapshot) bool { return count(log.snapshot(), "next:clear") == 1 })
+	gapless(true)
+	close(block)
+	awaitSnapshotState(t, c, func(Snapshot) bool { return count(log.snapshot(), "next:b.mp4") == 2 })
+}
+
 func TestAutoplayTransitionAnchorsActiveQueueID(t *testing.T) {
 	for _, protocol := range []string{"DLNA", "Chromecast"} {
 		t.Run(protocol, func(t *testing.T) {

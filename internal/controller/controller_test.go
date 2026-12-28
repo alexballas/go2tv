@@ -85,12 +85,14 @@ type fakeFactory struct {
 	stopBlock  chan struct{}
 	pauseBlock chan struct{}
 	playBlock  chan struct{}
+	nextErr    error
+	clearBlock chan struct{}
 	volume     int
 }
 
 func (f *fakeFactory) Open(_ context.Context, device playback.Device) (Transport, error) {
 	f.log.add("open:" + device.ID)
-	t := &fakeTransport{id: device.ID, log: f.log, loadBlock: f.loadBlock, stopBlock: f.stopBlock, pauseBlock: f.pauseBlock, playBlock: f.playBlock, volume: f.volume}
+	t := &fakeTransport{id: device.ID, log: f.log, loadBlock: f.loadBlock, stopBlock: f.stopBlock, pauseBlock: f.pauseBlock, playBlock: f.playBlock, nextErr: f.nextErr, clearBlock: f.clearBlock, volume: f.volume}
 	f.mu.Lock()
 	f.opened = append(f.opened, t)
 	f.mu.Unlock()
@@ -118,6 +120,8 @@ type fakeTransport struct {
 	stopErr    error
 	closeErr   error
 	reloadErr  error
+	nextErr    error // refuses gapless items
+	clearBlock chan struct{}
 	load       playback.LoadRequest
 	next       playback.LoadRequest
 	volume     int
@@ -215,11 +219,14 @@ func (t *fakeTransport) Position(context.Context) (playback.Position, error) {
 func (t *fakeTransport) SetNext(_ context.Context, request playback.LoadRequest) error {
 	t.next = request
 	t.log.add("next:" + request.Metadata.Title)
-	return nil
+	return t.nextErr
 }
 func (t *fakeTransport) NextURI(context.Context) (string, error) { return "", nil }
 func (t *fakeTransport) ClearNext(context.Context) error {
 	t.log.add("next:clear")
+	if t.clearBlock != nil {
+		<-t.clearBlock
+	}
 	return nil
 }
 
