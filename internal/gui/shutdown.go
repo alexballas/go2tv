@@ -78,8 +78,14 @@ func (s *FyneScreen) shutdownWait() <-chan struct{} {
 	return s.shutdownWaitCh
 }
 
-// stopActionSync waits for DLNA teardown before a transcoded seek restart.
+// stopActionSync stops the cast and waits for its teardown.
 func stopActionSync(screen *FyneScreen) {
+	screen.endSeeks()
+	stopCastSync(screen)
+}
+
+// stopCastSync is stopActionSync for a seek restart, which it leaves running.
+func stopCastSync(screen *FyneScreen) {
 	if done := screen.cancelPlaybackStartup(); done != nil {
 		<-done
 	}

@@ -12,7 +12,7 @@ import (
 )
 
 func (s *FyneScreen) progressSeekingAllowed() bool {
-	return !strings.HasPrefix(s.castingMediaType, "image/")
+	return !s.castingImage()
 }
 
 func (s *FyneScreen) rendererPermit(bool) (func(), bool) {

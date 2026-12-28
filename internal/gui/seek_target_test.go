@@ -13,6 +13,7 @@ import (
 
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/data/binding"
+	"github.com/alexballas/refyne/v2/test"
 	"github.com/alexballas/refyne/v2/widget"
 
 	"go2tv.app/go2tv/v3/devices"
@@ -93,8 +94,10 @@ func TestDLNATranscodeSeekStaysOnPlayingDevice(t *testing.T) {
 // it is closed.
 func newSeekRestartTest(t *testing.T, stopping chan struct{}) (s *FyneScreen, playing, other *httptest.Server, playingActions, otherActions chan string) {
 	t.Helper()
+	ended := make(chan struct{})
 	s, _ = newMediaCardTestScreen(t)
 	s.playbackStatus = newPlaybackStatusLabel("")
+	s.Stop = widget.NewButton("Stop", func() { stopAction(s) })
 	s.Current = fyne.CurrentApp().NewWindow("Seek")
 	t.Cleanup(s.Current.Close)
 	s.TranscodeCheckBox = widget.NewCheck("", nil)
@@ -111,12 +114,16 @@ func newSeekRestartTest(t *testing.T, stopping chan struct{}) (s *FyneScreen, pl
 		stop := strings.Contains(r.Header.Get("SOAPAction"), "#Stop\"")
 		renderer.Config.Handler.ServeHTTP(w, r)
 		if stop && stopping != nil {
-			<-stopping
+			select {
+			case <-stopping:
+			case <-ended: // a failed test never closes stopping
+			}
 		}
 	}))
 	t.Cleanup(playing.Close)
 	other, otherActions = dlnaTestRenderer(t, "STOPPED")
 	t.Cleanup(func() { stopActionSync(s) })
+	t.Cleanup(func() { close(ended) })
 	s.tvdata = &soapcalls.TVPayload{ControlURL: playing.URL, EventURL: playing.URL, PinnedIP: "127.0.0.1", MediaPath: s.mediafile, Transcode: true, MediaDuration: 120}
 	s.setActiveDevice(devType{addr: playing.URL, deviceType: devices.DeviceTypeDLNA})
 	s.State = "Playing"
@@ -175,7 +182,7 @@ func TestDLNASeekDuringRestartStaysOnPlayingDevice(t *testing.T) {
 	tv := s.tvdata
 	s.dlnaCastDevice = s.getActiveDevice()
 	s.clearActiveDevice()
-	restartDLNATranscode(s, tv, 60)
+	restartDLNATranscode(s, tv, 60, s.seekEpoch.Load())
 	awaitRestart(t, s, tv)
 	awaitAction(t, actions, "SetAVTransportURI")
 	waitUI(t, 5*time.Second, func() bool { return s.getActiveDevice().addr == playing.URL })
@@ -191,9 +198,10 @@ func TestStopDuringSeekRestartEndsCast(t *testing.T) {
 	s, _, _, actions, _ := newSeekRestartTest(t, stopping)
 	fyne.DoAndWait(func() { s.SlideBar.SetValue(50) })
 	done := make(chan struct{})
-	go func() { restartDLNATranscode(s, s.tvdata, 60); close(done) }()
+	go func() { restartDLNATranscode(s, s.tvdata, 60, s.seekEpoch.Load()); close(done) }()
 	awaitAction(t, actions, "Stop")
-	stopAction(s)
+	fyne.DoAndWait(func() {})
+	fyne.DoAndWait(func() { test.Tap(s.Stop) })
 	// The next cast need not wait for the old renderer.
 	next := devType{addr: "http://next:8009", deviceType: devices.DeviceTypeChromecast}
 	s.setActiveDevice(next)
@@ -219,6 +227,124 @@ func TestStopDuringSeekRestartEndsCast(t *testing.T) {
 	}
 }
 
+// Another cast started while the TV still answers the restart's Stop replaces
+// it: the old cast must not come back, nor get the next item.
+func TestCastDuringSeekRestartReplacesIt(t *testing.T) {
+	stopping := make(chan struct{})
+	s, playing, _, actions, _ := newSeekRestartTest(t, stopping)
+	s.selectedDevice, s.selectedDeviceType = devType{addr: "http://127.0.0.1:1", deviceType: devices.DeviceTypeChromecast}, devices.DeviceTypeChromecast
+	done := make(chan struct{})
+	go func() { restartDLNATranscode(s, s.tvdata, 60, s.seekEpoch.Load()); close(done) }()
+	awaitAction(t, actions, "Stop")
+	waitUI(t, 5*time.Second, func() bool { return s.PlayPause.Disabled() && !s.Stop.Disabled() })
+	fyne.DoAndWait(func() { playAction(s) })
+	close(stopping)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("restart did not end")
+	}
+	if target := traversalPlaybackTarget(s); target.device.addr == playing.URL {
+		t.Fatal("Next would go to the replaced cast's TV")
+	}
+	fyne.DoAndWait(func() { stopAction(s) })
+	waitUI(t, 10*time.Second, func() bool { return !s.playbackStartupPending() })
+	for len(actions) > 0 {
+		if action := <-actions; action == "SetAVTransportURI" || action == "Play" {
+			t.Fatalf("replaced cast went on: %s", action)
+		}
+	}
+}
+
+// Selecting a TV while the running cast starts over must not take the Transcode
+// away that go2tv turned on for it: the seek would start from the beginning.
+func TestSeekRestartKeepsAutomaticTranscode(t *testing.T) {
+	stopping := make(chan struct{})
+	s, _, _, actions, _ := newSeekRestartTest(t, stopping)
+	s.TranscodeCheckBox = widget.NewCheck("", func(on bool) { s.Transcode = on; s.audioTranscodeToggled(on) })
+	fyne.DoAndWait(func() { s.toggleTranscode(true) })
+	s.audio.mu.Lock()
+	s.audio.compatTranscode = true
+	s.audio.mu.Unlock()
+	old := s.tvdata
+	go restartDLNATranscode(s, old, 60, s.seekEpoch.Load())
+	awaitAction(t, actions, "Stop")
+	waitUI(t, 5*time.Second, func() bool { return s.getScreenState() == "Stopped" })
+	fyne.DoAndWait(s.syncTranscodeForDevice)
+	close(stopping)
+	awaitRestart(t, s, old)
+	if got := s.tvdata; !got.Transcode || got.FFmpegSeek != 60 {
+		t.Fatalf("restarted with Transcode %v from %ds", got.Transcode, got.FFmpegSeek)
+	}
+}
+
+// Cast on another TV during a restart starts that cast from the beginning, not at
+// the position the old one was seeking to.
+func TestCastOnOtherTVDuringSeekRestart(t *testing.T) {
+	stopping := make(chan struct{})
+	s, playing, other, actions, _ := newSeekRestartTest(t, stopping)
+	old := s.tvdata
+	go restartDLNATranscode(s, old, 60, s.seekEpoch.Load())
+	awaitAction(t, actions, "Stop")
+	waitUI(t, 5*time.Second, func() bool { return s.getScreenState() == "Stopped" })
+	fyne.DoAndWait(func() { playAction(s) })
+	close(stopping)
+	awaitRestart(t, s, old)
+	if got := s.tvdata; got.ControlURL != other.URL || got.FFmpegSeek != 0 {
+		t.Fatalf("cast on %s from %ds, want the selected TV from the start (old: %s)", got.ControlURL, got.FFmpegSeek, playing.URL)
+	}
+}
+
+// Nothing is left to stop once a restart could not start.
+func TestFailedSeekRestartDisablesStop(t *testing.T) {
+	s, _, _, _, _ := newSeekRestartTest(t, nil)
+	s.tvdata.PinnedIP = "not an address"
+	restartDLNATranscode(s, s.tvdata, 60, s.seekEpoch.Load())
+	waitUI(t, 5*time.Second, func() bool { return !s.playbackStartupPending() && s.Stop.Disabled() })
+}
+
+// Next pressed while the TV still answers the restart's own Stop.
+func TestNextDuringSeekRestartPlaysNextItem(t *testing.T) {
+	stopping := make(chan struct{})
+	s, playing, _, actions, _ := newSeekRestartTest(t, stopping)
+	next := filepath.Join(filepath.Dir(s.mediafile), "next.mp4")
+	if err := os.WriteFile(next, []byte("\x00\x00\x00\x18ftypisom\x00\x00\x00\x00isommp42"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.SessionQueue = newSessionQueue(testQueueItems(s.mediafile, next), 0)
+	old := s.tvdata
+	go seekToPosition(s, 60)
+	awaitAction(t, actions, "Stop")
+	fyne.DoAndWait(func() { skipNextAction(s) })
+	close(stopping)
+	awaitRestart(t, s, old)
+	awaitAction(t, actions, "SetAVTransportURI")
+	if got := s.tvdata; got.MediaPath != next || got.FFmpegSeek != 0 || got.ControlURL != playing.URL {
+		t.Fatalf("cast %q from %ds on %s, want the next item on the playing TV", got.MediaPath, got.FFmpegSeek, got.ControlURL)
+	}
+}
+
+// Next pressed while the TV still buffers the restarted cast, before it reports
+// that it plays.
+func TestNextAfterSeekRestartStaysOnPlayingDevice(t *testing.T) {
+	s, playing, other, actions, otherActions := newSeekRestartTest(t, nil)
+	next := filepath.Join(filepath.Dir(s.mediafile), "next.mp4")
+	if err := os.WriteFile(next, []byte("\x00\x00\x00\x18ftypisom\x00\x00\x00\x00isommp42"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.SessionQueue = newSessionQueue(testQueueItems(s.mediafile, next), 0)
+	old := s.tvdata
+	restartDLNATranscode(s, old, 60, s.seekEpoch.Load())
+	awaitRestart(t, s, old)
+	awaitAction(t, actions, "SetAVTransportURI")
+	s.updateScreenState("Waiting")
+	fyne.DoAndWait(func() { skipNextAction(s) })
+	awaitAction(t, actions, "SetAVTransportURI")
+	if got := s.tvdata; got.MediaPath != next || got.ControlURL != playing.URL || len(otherActions) > 0 {
+		t.Fatalf("cast %q on %s with %s selected, want the next item on the playing TV", got.MediaPath, got.ControlURL, other.URL)
+	}
+}
+
 // Losing the playing device must not unselect the one picked for later.
 func TestFailedSeekRestartKeepsSelectedDevice(t *testing.T) {
 	s, _, other, _, _ := newSeekRestartTest(t, nil)
@@ -232,7 +358,7 @@ func TestFailedSeekRestartKeepsSelectedDevice(t *testing.T) {
 	s.tvdata.ControlURL, s.tvdata.EventURL = refuse.URL, refuse.URL
 	s.setActiveDevice(devType{addr: refuse.URL, deviceType: devices.DeviceTypeDLNA})
 	refused := s.tvdata
-	restartDLNATranscode(s, refused, 60)
+	restartDLNATranscode(s, refused, 60, s.seekEpoch.Load())
 	awaitRestart(t, s, refused)
 	waitUI(t, 10*time.Second, func() bool { return !s.playbackStartupPending() && s.getScreenState() == "Stopped" })
 	fyne.DoAndWait(func() {})

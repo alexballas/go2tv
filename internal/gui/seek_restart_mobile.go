@@ -119,10 +119,11 @@ func (c *mobileCastSource) serveCaptions(screen *FyneScreen, ctx context.Context
 
 // replayDLNACast plays the stopped cast of old on target from seconds on, leaving
 // the selection alone. It reports whether that began.
-func replayDLNACast(screen *FyneScreen, target playbackTarget, old *soapcalls.TVPayload, resume resumePlaybackSession, seconds int) bool {
+func replayDLNACast(ctx context.Context, screen *FyneScreen, target playbackTarget, old *soapcalls.TVPayload, resume resumePlaybackSession, seconds int) bool {
 	source := screen.castSource
 	var claimed bool
-	fyne.DoAndWait(func() { claimed = claimMobilePlayback(screen) })
+	// Stop cancels the claim from then on.
+	fyne.DoAndWait(func() { claimed = ctx.Err() == nil && claimMobilePlayback(screen) })
 	if !claimed {
 		return false
 	}

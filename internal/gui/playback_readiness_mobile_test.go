@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexballas/refyne/v2/storage"
 	"github.com/alexballas/refyne/v2/widget"
 
 	"go2tv.app/go2tv/v3/devices"
@@ -149,5 +150,26 @@ func TestMobileSelectionClosesIdleAirPlayClient(t *testing.T) {
 				t.Fatalf("client connected = %v, want %v", connected, !tc.wantClosed)
 			}
 		})
+	}
+}
+
+// The AirPlay check only feeds the note: Cast must not wait for it.
+func TestMobileCastAvailableDuringAirPlayCheck(t *testing.T) {
+	s := newMobileTorrentTestScreen(t)
+	s.playbackStatus = widget.NewLabel("")
+	s.timeline = widget.NewSlider(0, 100)
+	s.radioSong.label, s.radioDetail, s.radioRow = widget.NewLabel(""), widget.NewLabel(""), widget.NewLabel("")
+	s.mediafile = storage.NewFileURI("/media/movie.mkv")
+	s.selectedDevice = devType{name: "Mac", addr: "http://192.0.2.10:7000", deviceType: devices.DeviceTypeAirPlay}
+	s.selectedDeviceType = devices.DeviceTypeAirPlay
+	airplayRT(s).compatProbe = &airplayCompatProbe{key: airplayCompatKey{airplayCompatMediaKey(s), s.ffmpegPath}}
+
+	setPlayPauseView("", s)
+
+	if want := "Checking media compatibility… · Mac"; s.playbackStatus.Text != want {
+		t.Fatalf("status = %q, want %q", s.playbackStatus.Text, want)
+	}
+	if s.PlayPause.Disabled() {
+		t.Fatal("Cast waits for the check")
 	}
 }

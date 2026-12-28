@@ -120,6 +120,7 @@ func (t *tappedSlider) DragEnd() {
 	// between the DragEnd action and the auto-refresh action.
 	// The auto-refresh action will reset this flag to false after the first iteration.
 	t.screen.sliderActive = true
+	t.screen.dropSkip()
 
 	if t.screen.activeAirPlayClient() != nil {
 		t.seekAirPlay()
@@ -165,6 +166,7 @@ func (t *tappedSlider) Tapped(p *fyne.PointEvent) {
 	// The auto-refresh action should reset this back to false
 	// after the first iterration.
 	t.screen.sliderActive = true
+	t.screen.dropSkip()
 
 	t.Slider.Tapped(p)
 	// Slider.Tapped focuses the slider, which would swallow window hotkeys.
@@ -234,10 +236,11 @@ func (t *tappedSlider) seekAirPlay() {
 	if !permitted {
 		return
 	}
+	epoch := t.screen.seekEpoch.Load()
 	go func() {
 		defer release()
 		// Failures surface through the watcher (lost session, failed restart).
-		_ = airplaySeekTo(t.screen, sec)
+		_ = airplaySeekTo(t.screen, sec, epoch)
 	}()
 }
 
@@ -278,7 +281,7 @@ func (t *tappedSlider) seekDLNAAsync() {
 		return
 	}
 
-	finishSeek := t.screen.beginDLNASeek(tvdata)
+	finishSeek, epoch := t.screen.beginDLNASeek(tvdata), t.screen.seekEpoch.Load()
 	go func() {
 		defer releasePermit()
 		defer finishSeek()
@@ -302,8 +305,11 @@ func (t *tappedSlider) seekDLNAAsync() {
 			t.screen.EndPos.Set(end)
 		})
 
+		if t.screen.seekEpoch.Load() != epoch {
+			return // the renderer was slow to answer; Next plays another item
+		}
 		if isTranscode {
-			restartDLNATranscode(t.screen, tvdata, roundedInt)
+			restartDLNATranscode(t.screen, tvdata, roundedInt, epoch)
 			return
 		}
 

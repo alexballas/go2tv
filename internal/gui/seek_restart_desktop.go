@@ -3,6 +3,7 @@
 package gui
 
 import (
+	"context"
 	"net/url"
 
 	"github.com/alexballas/refyne/v2"
@@ -33,7 +34,7 @@ func (s *FyneScreen) dlnaMediaSelected(tv *soapcalls.TVPayload) bool {
 
 // replayDLNACast plays the stopped cast of old on target from seconds on, leaving
 // the selection alone. It reports whether that began.
-func replayDLNACast(screen *FyneScreen, target playbackTarget, old *soapcalls.TVPayload, resume resumePlaybackSession, seconds int) bool {
+func replayDLNACast(ctx context.Context, screen *FyneScreen, target playbackTarget, old *soapcalls.TVPayload, resume resumePlaybackSession, seconds int) bool {
 	screen.cancelDLNAFollowup()
 	if screen.dlnaPlaybackPending() {
 		return false
@@ -42,7 +43,7 @@ func replayDLNACast(screen *FyneScreen, target playbackTarget, old *soapcalls.TV
 	if !permitted {
 		return false
 	}
-	startupCtx, finishStartup, starting := screen.beginPlaybackStartup(old.MediaPath)
+	startupCtx, finishStartup, starting := screen.beginPlaybackStartupContext(ctx, old.MediaPath)
 	if !starting {
 		releasePermit()
 		return false

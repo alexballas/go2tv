@@ -1,10 +1,19 @@
 package gui
 
+import "strings"
+
 // SetMediaType Method to implement the screen interface
 func (p *FyneScreen) SetMediaType(mediaType string) {
 	p.mu.Lock()
 	p.castingMediaType = mediaType
 	p.mu.Unlock()
+}
+
+// castingImage reports whether the current cast shows an image.
+func (p *FyneScreen) castingImage() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return strings.HasPrefix(p.castingMediaType, "image/")
 }
 
 func (p *FyneScreen) clearActiveDevice() {

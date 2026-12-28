@@ -18,8 +18,7 @@ func (s *FyneScreen) mobilePlaybackBusy() bool {
 // playbackRequirement names what Play still needs, or "" when ready.
 func (s *FyneScreen) playbackRequirement() string {
 	hasMedia := s.mediafile != nil || (s.MediaText != nil && s.MediaText.Text != "")
-	state := s.getScreenState()
-	switch playbackPreflight(state, hasMedia, s.selectedDeviceType, s.selectedDevice.addr, s.controlURL) {
+	switch playbackPreflight(s.getScreenState(), hasMedia, s.selectedDeviceType, s.selectedDevice.addr, s.controlURL) {
 	case playbackPreflightMissingMedia:
 		return lang.L("Choose media to cast")
 	case playbackPreflightMissingDevice:
@@ -27,10 +26,6 @@ func (s *FyneScreen) playbackRequirement() string {
 			return fmt.Sprintf(lang.L("Connecting to %s…"), s.selectedDevice.name)
 		}
 		return lang.L("Select a device")
-	}
-	// Cast waits for the AirPlay decision, shown as a note; Pause never does.
-	if state != "Playing" && state != "Paused" && s.airplayCompatibilityPending() {
-		return lang.L("Checking media compatibility…")
 	}
 	return ""
 }

@@ -32,14 +32,14 @@ func (s *FyneScreen) radioSongDisplayAvailable() bool { return s.radioSong.label
 func (s *FyneScreen) refreshRadioSongView() { fyne.Do(s.refreshPlaybackStatus) }
 
 func (s *FyneScreen) selectRadioStation(station radiobrowser.Station) {
-	transcode := s.TranscodeCheckBox.Checked
+	transcode := s.transcodeChoice()
 	s.ExternalMediaURL.SetChecked(true)
 	clearsubsAction(s)
 	s.LoopSelectedCheck.SetChecked(false)
 	s.resetRadioSelection(station)
 	s.MediaText.SetText(station.StreamURL())
 	s.mediafile = nil
-	s.TranscodeCheckBox.SetChecked(transcode)
+	s.restoreTranscode(transcode)
 }
 
 func (s *FyneScreen) previewRadioArtwork(*metadata.ArtworkAsset) {}

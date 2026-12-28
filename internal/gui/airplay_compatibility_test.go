@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/test"
 	"github.com/alexballas/refyne/v2/widget"
 	"go2tv.app/go2tv/v3/devices"
@@ -84,4 +85,30 @@ func TestAirPlayCompatibility(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The check only feeds the note: Cast must not wait for a slow share or torrent.
+func TestCastAvailableDuringAirPlayCheck(t *testing.T) {
+	s, _ := newMediaCardTestScreen(t)
+	s.playbackStatus = newPlaybackStatusLabel("")
+	answer := make(chan struct{})
+	old := airplayCompatStreams
+	t.Cleanup(func() { airplayCompatStreams = old })
+	t.Cleanup(func() { close(answer); s.workers.wait() })
+	airplayCompatStreams = func(context.Context, string, string) (*utils.MediaStreams, error) {
+		<-answer
+		return nil, context.Canceled
+	}
+	s.mediafile = "/media/movie.mkv"
+	s.selectedDevice, s.selectedDeviceType = testAirPlayDevice, testAirPlayDevice.deviceType
+	s.checkChromecastCompatibility()
+	fyne.DoAndWait(func() {})
+	fyne.DoAndWait(func() {
+		if want := "Checking media compatibility… · Den Mac"; s.playbackStatus.Text != want {
+			t.Errorf("status = %q, want %q", s.playbackStatus.Text, want)
+		}
+		if s.PlayPause.Disabled() {
+			t.Error("Cast waits for the check")
+		}
+	})
 }

@@ -415,6 +415,7 @@ func (s *dlnaPlaybackSession) promote(uri string, epoch uint64) {
 			queued = nil
 			return
 		}
+		s.endSeeks()
 		old = s.current.Load()
 		s.dlnaQueueMu.Lock()
 		delete(s.dlnaGaplessStrikes, s.subscriptionPayload.ControlURL)
@@ -581,6 +582,7 @@ func (s *FyneScreen) beginDLNAFollowup(target playbackTarget, nextPath string, e
 					s.syncTranscodeForDevice()
 					return
 				}
+				s.checkCastCompatibility(target)
 			}
 			go func() {
 				if s.waitChromecastCompatibility(followupCtx) {

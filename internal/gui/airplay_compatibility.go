@@ -26,7 +26,8 @@ type airplayCompatProbe struct {
 var airplayCompatStreams = utils.GetMediaStreamsContext
 
 // airplayCompatibilityPending reports a running probe of the selected media
-// for AirPlay; Cast waits for it. Called on the UI thread.
+// for AirPlay, which only the readiness note waits for. Called on the UI
+// thread.
 func (s *FyneScreen) airplayCompatibilityPending() bool {
 	if s.selectedDeviceType != devices.DeviceTypeAirPlay {
 		return false

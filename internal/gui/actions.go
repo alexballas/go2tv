@@ -663,6 +663,12 @@ func selectedPlaybackTarget(screen *FyneScreen) playbackTarget {
 }
 
 func traversalPlaybackTarget(screen *FyneScreen) playbackTarget {
+	// A cast a seek starts over is not Playing until the renderer says so, and
+	// has no active device at first.
+	if target := screen.seekRestartTarget.Load(); target != nil &&
+		(screen.dlnaSeekRestart.Load() || screen.playbackStartupPending() || screen.getActiveDevice().addr == target.device.addr) {
+		return *target
+	}
 	switch screen.getScreenState() {
 	case "Playing", "Paused":
 		if target, ok := activeSessionPlaybackTarget(screen); ok {
@@ -674,6 +680,9 @@ func traversalPlaybackTarget(screen *FyneScreen) playbackTarget {
 }
 
 func playAction(screen *FyneScreen) {
+	if screen.dlnaSeekRestart.Load() {
+		screen.endSeeks() // the user's cast replaces the one starting over
+	}
 	playActionOnTarget(screen, selectedPlaybackTarget(screen))
 }
 
@@ -694,8 +703,8 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 	if screen.chromecastProbePending.Load() && state != "Playing" && state != "Paused" {
 		return
 	}
-	// AirPlay does not wait for its compatibility probe here: Prepare decides
-	// the format itself, and auto-play must not stall on the next file's probe.
+	// AirPlay never waits for its compatibility probe: Prepare decides the
+	// format itself.
 	if screen.deferTorrentPlayback(target) {
 		return
 	}
@@ -838,6 +847,11 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 		screen.deferTorrentPlayback(target)
 		return
 	}
+	// A seek restart is always a DLNA cast.
+	seekRestart := target.device.deviceType == devices.DeviceTypeDLNA && screen.dlnaSeekRestart.Swap(false)
+	if !seekRestart {
+		screen.endSeeks()
+	}
 	setPlayPauseView("", screen)
 	if target.device.deviceType == devices.DeviceTypeChromecast {
 		actionID := screen.nextChromecastActionID()
@@ -940,11 +954,9 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 		audioMedia, _ := screen.audioTrackMedia()
 		audioTrack, transcodeEnabled := screen.audioCast(audioMedia, screen.Transcode)
 		existingSeek := 0
-		seekRestart := screen.dlnaSeekRestart.Load()
 		if seekRestart {
 			existingSeek = screen.ffmpegSeek
 		}
-		screen.dlnaSeekRestart.Store(false)
 		screen.ffmpegSeek = existingSeek
 		screen.clearResumeSession()
 
@@ -2077,6 +2089,9 @@ func desktopChromecastTranscode(screen *FyneScreen, server *httphandlers.HTTPser
 // This is much faster than stopAction+playAction which closes/reopens the connection.
 // Runs fully async to prevent UI freeze during buffering.
 func chromecastTranscodedSeek(screen *FyneScreen, seekPos int) {
+	if screen.chromecastSkips.Load() > 0 {
+		return // it would load the old item again, in place of the next
+	}
 	releasePermit, permitted := screen.rendererPermit(true)
 	if !permitted {
 		return
@@ -2098,13 +2113,15 @@ func chromecastTranscodedSeek(screen *FyneScreen, seekPos int) {
 		releasePermit()
 		return
 	}
+	// Taken now: by the time it stops, Next may have published its own.
+	oldServer := screen.httpserver
 	// Run entire seek operation in background to prevent UI freeze
 	go func() {
 		defer releasePermit()
 		defer finishWork()
 		// Stop HTTP server (kills FFmpeg) but keep Chromecast client connected
-		if screen.httpserver != nil {
-			screen.httpserver.StopServer()
+		if oldServer != nil {
+			oldServer.StopServer()
 		}
 		// Transcoded streams always output video/mp4
 		mediaType := "video/mp4"
@@ -2118,20 +2135,22 @@ func chromecastTranscodedSeek(screen *FyneScreen, seekPos int) {
 			return
 		}
 		defer releaseListen()
-		if workCtx.Err() != nil {
+		source := screen.chromecastSeekSource()
+		// Next, Stop or a newer seek took over: its server must stay.
+		if workCtx.Err() != nil || !screen.isChromecastActionCurrent(actionID) {
 			return
 		}
 		// Create new HTTP server with new seek position
-		screen.httpserver = httphandlers.NewServer(whereToListen)
-		source := screen.chromecastSeekSource()
-		registerGUIArtwork(screen.httpserver, source.artwork)
+		server := httphandlers.NewServer(whereToListen)
+		screen.httpserver = server
+		registerGUIArtwork(server, source.artwork)
 		serverStarted := make(chan error)
 		serverStoppedCTX, serverCTXStop := context.WithCancel(context.Background())
 		screen.serverStopCTX = serverStoppedCTX
 		screen.cancelServerStop = serverCTXStop
 		tcOpts := transcodeOptionsAt(source.opts, seekPos)
 		go func() {
-			screen.httpserver.StartSimpleServerWithTranscode(serverStarted, source.path, tcOpts)
+			server.StartSimpleServerWithTranscode(serverStarted, source.path, tcOpts)
 			serverCTXStop()
 		}()
 
@@ -2141,12 +2160,15 @@ func chromecastTranscodedSeek(screen *FyneScreen, seekPos int) {
 		}
 		mediaURL := "http://" + whereToListen + "/" + utils.ConvertFilename(source.path)
 		// Load media on existing connection (skips 2-second receiver launch delay)
-		subtitleURL, err := registerChromecastSubtitlesContext(workCtx, screen.httpserver, whereToListen, source.captions, seekPos, screen.ffmpegPath)
+		subtitleURL, err := registerChromecastSubtitlesContext(workCtx, server, whereToListen, source.captions, seekPos, screen.ffmpegPath)
 		if err != nil {
 			check(screen, err)
 			return
 		}
-		torrentSubtitleURL := registerTorrentSubtitles(screen.httpserver, whereToListen, source.path, source.torrentCaptions && subtitleURL == "", seekPos, true)
+		torrentSubtitleURL := registerTorrentSubtitles(server, whereToListen, source.path, source.torrentCaptions && subtitleURL == "", seekPos, true)
+		if !screen.isChromecastActionCurrent(actionID) {
+			return
+		}
 		// live=false because this is local file playback (seeking)
 		if err := client.LoadMediaOnExisting(castprotocol.LoadRequest{
 			MediaURL:           mediaURL,
@@ -2156,6 +2178,9 @@ func chromecastTranscodedSeek(screen *FyneScreen, seekPos int) {
 			Metadata:           guiMediaMetadata(source.title, whereToListen, source.artwork),
 			Duration:           screen.mediaDuration,
 		}); err != nil {
+			if !screen.isChromecastActionCurrent(actionID) {
+				return
+			}
 			check(screen, fmt.Errorf("chromecast seek load: %w", err))
 			return
 		}
@@ -2482,6 +2507,7 @@ func finishChromecastMedia(screen *FyneScreen) {
 func startAfreshPlayButton(screen *FyneScreen) {
 	// Prevent late Chromecast goroutines from restoring playback UI after reset.
 	screen.nextChromecastActionID()
+	screen.dlnaSeekRestart.Store(false) // a failed restart is over
 
 	screen.cancelPlayTimer()
 	screen.cancelImageAutoSkipTimer()
@@ -2601,8 +2627,14 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 		}
 	}()
 
+	screen.endSeeks()
 	origin := captureSkipOrigin(screen)
 	oldArtwork := screen.getCurrentArtwork()
+	resume := screen.currentResumeSession()
+	if !resume.Eligible && screen.chromecastSkips.Load() > 0 {
+		resume = screen.skippedResume // cleared by a skip that has not loaded its item
+	}
+	screen.skippedResume = resume
 	screen.persistDisplayedResumeProgress(true)
 	screen.clearResumeSession()
 
@@ -2618,6 +2650,7 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 		check(screen, err)
 		return
 	}
+	screen.checkCastCompatibility(target)
 	if screen.deferTorrentPlayback(target) {
 		return
 	}
@@ -2676,11 +2709,21 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 		}
 
 		permitHandedOff = true
+		screen.chromecastSkips.Add(1)
 		go func() {
 			defer releasePermit()
 			defer finishWork()
+			defer screen.chromecastSkips.Add(-1)
 			artworkAsset := screen.resolveCurrentGUIArtwork(targetMediaPath, mediaType, true)
-			if !screen.isChromecastActionCurrent(actionID) {
+			// The check decides on Transcode.
+			screen.waitChromecastCompatibility(workCtx)
+			if workCtx.Err() != nil || !screen.isChromecastActionCurrent(actionID) {
+				return
+			}
+			// Selecting other media cancels the check, and captions and
+			// Transcode are the new selection's: they do not fit this item.
+			if !screen.castMediaSelected(targetMediaPath) {
+				screen.abandonChromecastSkip(client, actionID, resume)
 				return
 			}
 			// Determine if transcoding is enabled. Audio choices belong to the
@@ -2728,26 +2771,34 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 				}
 			}()
 
-			if transcode {
-				// TRANSCODING PATH: Stop server and restart with new file and transcode options
+			// The server of a progressive transcode is not reused either: a seek
+			// this skip overtook may have stopped it.
+			if transcode || screen.chromecastTranscode != nil {
+				// Stop server and restart with new file and transcode options
 				server.StopServer()
 
 				// Get actual media duration from ffprobe (Chromecast can't report it for transcoded streams)
 				screen.mediaDuration = 0
-				if duration, err := utils.DurationForMediaSecondsContext(workCtx, screen.ffmpegPath, targetMediaPath); err == nil {
-					screen.mediaDuration = duration
+				if transcode {
+					if duration, err := utils.DurationForMediaSecondsContext(workCtx, screen.ffmpegPath, targetMediaPath); err == nil {
+						screen.mediaDuration = duration
+					}
 				}
 				if workCtx.Err() != nil {
 					return
 				}
 
-				// Create new HTTP server with transcoding
+				// Create new HTTP server
 				server = httphandlers.NewServer(whereToListen)
 				screen.httpserver = server
 				var tcOpts *utils.TranscodeOptions
-				tcOpts, hlsURL, stopHLS = desktopChromecastTranscode(screen, server, targetMediaPath, mediaType, ffmpegSeek)
-				if hlsURL == "" {
-					seekSource = selectedChromecastSource(screen, targetMediaPath)
+				if transcode {
+					tcOpts, hlsURL, stopHLS = desktopChromecastTranscode(screen, server, targetMediaPath, mediaType, ffmpegSeek)
+					if hlsURL == "" {
+						seekSource = selectedChromecastSource(screen, targetMediaPath)
+					}
+					// Transcoded output is always video/mp4
+					mediaType = "video/mp4"
 				}
 				serverStarted := make(chan error)
 				var serverCTXStop context.CancelFunc
@@ -2766,8 +2817,6 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 					return
 				}
 
-				// Transcoded output is always video/mp4
-				mediaType = "video/mp4"
 				mediaURL = "http://" + whereToListen + "/" + utils.ConvertFilename(targetMediaPath)
 
 			} else {
@@ -2862,6 +2911,23 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 	})
 }
 
+// abandonChromecastSkip goes back to the item that plays, as if there had been
+// no skip. When it has ended (auto-play), or a seek the skip overtook has stopped
+// its server, the session ends.
+func (s *FyneScreen) abandonChromecastSkip(client *castprotocol.CastClient, actionID uint64, resume resumePlaybackSession) {
+	state, server := s.getScreenState(), s.serverStopCTX
+	if state != "Playing" && state != "Paused" || server == nil || server.Err() != nil {
+		s.releaseChromecastServer()
+		startAfreshPlayButton(s)
+		return
+	}
+	s.keepResumeSession(resume)
+	setPlayPauseView("", s)
+	if client.IsConnected() {
+		go chromecastStatusWatcher(server, s, actionID)
+	}
+}
+
 func previewmedia(screen *FyneScreen) {
 	if screen.mediafile == "" {
 		check(screen, errors.New(lang.L("please select a media file")))
@@ -2897,8 +2963,7 @@ func previewmedia(screen *FyneScreen) {
 }
 
 func stopAction(screen *FyneScreen) {
-	screen.stopRequests.Add(1)
-	screen.dlnaSeekRestart.Store(false) // ends a restart too
+	screen.endSeeks()
 	screen.cancelDLNAFollowup()
 	screen.cancelPendingTorrentPlayback()
 	if screen.stopPlaybackStartup() {

@@ -4,7 +4,6 @@ package gui
 
 import (
 	"path/filepath"
-	"strings"
 
 	ttwidget "github.com/alexballas/fyne-tooltip/widget"
 	"github.com/alexballas/refyne/v2"
@@ -61,7 +60,7 @@ func (s *FyneScreen) refreshPlaybackReadiness() {
 		toolTip = status
 	case active:
 		status = lang.L(state)
-	case s.playbackStartupPending() || s.torrentPlaybackPending() || s.dlnaPlaybackPending():
+	case s.playbackStartupPending() || s.torrentPlaybackPending() || s.dlnaPlaybackPending() || s.dlnaSeekRestart.Load():
 		status = lang.L("Loading media…")
 		toolTip = status
 	case s.selectedDevice.addr == "":
@@ -71,11 +70,6 @@ func (s *FyneScreen) refreshPlaybackReadiness() {
 	case s.chromecastCompatibilityPending():
 		status = lang.L("Checking media compatibility…")
 		toolTip = status
-	case s.airplayCompatibilityPending():
-		// Cast waits for the AirPlay decision, shown as a note.
-		status = lang.L("Checking media compatibility…")
-		toolTip = status
-		s.PlayPause.Disable()
 	case s.mediafile == "" && s.MediaText.Text == "" && !s.Screencast && !(s.rtmpServerCheck != nil && s.rtmpServerCheck.Checked):
 		status = lang.L("Choose media to cast")
 		toolTip = status
@@ -111,8 +105,8 @@ func (s *FyneScreen) refreshPlaybackReadiness() {
 	}
 	s.playbackStatus.SetText(status)
 	if !s.renderGate.remoteLeaseHeld() && s.Stop != nil {
-		if active || s.getActiveDevice().addr != "" || s.playbackStartupPending() || s.torrentPlaybackPending() || strings.HasPrefix(s.castingMediaType, "image/") || s.Screencast || s.rtmpServer != nil ||
-			s.airplayOwnsProgress() {
+		if active || s.getActiveDevice().addr != "" || s.playbackStartupPending() || s.torrentPlaybackPending() || s.castingImage() || s.Screencast || s.rtmpServer != nil ||
+			s.airplayOwnsProgress() || s.dlnaSeekRestart.Load() {
 			s.Stop.Enable()
 		} else {
 			s.Stop.Disable()
@@ -137,5 +131,5 @@ func (s *FyneScreen) refreshPlaybackReadiness() {
 }
 
 func (s *FyneScreen) progressSeekingAllowed() bool {
-	return !strings.HasPrefix(s.castingMediaType, "image/") && !s.Screencast && s.rtmpServer == nil && !s.renderGate.remoteLeaseHeld()
+	return !s.castingImage() && !s.Screencast && s.rtmpServer == nil && !s.renderGate.remoteLeaseHeld()
 }

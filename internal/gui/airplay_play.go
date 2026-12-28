@@ -586,9 +586,9 @@ func airplayJobComplete(p *airplaymedia.Prepared) bool {
 	return p.Job != nil && p.Job.Complete()
 }
 
-// airplaySeek moves the playing AirPlay cast to source second sec. Call it
-// off the UI thread.
-func airplaySeek(screen *FyneScreen, sec int) error {
+// airplaySeek moves the playing AirPlay cast to source second sec, unless the
+// cast of epoch has ended. Call it off the UI thread.
+func airplaySeek(screen *FyneScreen, sec int, epoch uint64) error {
 	client := screen.activeAirPlayClient()
 	media, _ := screen.currentAirPlayMedia()
 	if client == nil || media == nil {
@@ -608,6 +608,9 @@ func airplaySeek(screen *FyneScreen, sec int) error {
 			target.SeekableEnd = st.SeekableEnd
 		}
 	}
+	if screen.seekEpoch.Load() != epoch {
+		return errAirPlayStale // the receiver was slow; Next loads another item
+	}
 	route, pos := airplaySeekPlan(target, sec)
 	switch route {
 	case airplaySeekNative:
@@ -617,14 +620,14 @@ func airplaySeek(screen *FyneScreen, sec int) error {
 		screen.notifyMPRISSeek(sec)
 		return nil
 	case airplaySeekRestart:
-		return airplayRestartAt(screen, client, sec)
+		return airplayRestartAt(screen, client, sec, epoch)
 	}
 	return fmt.Errorf("airplaySeek: %w", airplaycast.ErrNotSeekable)
 }
 
 // airplayRestartAt re-prepares the playing item from source second sec on
 // the same client (beyond what the HLS job produced).
-func airplayRestartAt(screen *FyneScreen, client *airplaycast.Client, sec int) error {
+func airplayRestartAt(screen *FyneScreen, client *airplaycast.Client, sec int, epoch uint64) error {
 	rt := airplayRT(screen)
 	rt.mu.Lock()
 	in, dev, ok := rt.item, rt.device, rt.hasItem
@@ -638,7 +641,16 @@ func airplayRestartAt(screen *FyneScreen, client *airplaycast.Client, sec int) e
 		return context.Canceled
 	}
 	defer finish()
-	actionID := screen.nextChromecastActionID()
+	var actionID uint64
+	// On the UI thread like Next: a seek it ended must not take over its action.
+	fyne.DoAndWait(func() {
+		if screen.seekEpoch.Load() == epoch {
+			actionID = screen.nextChromecastActionID()
+		}
+	})
+	if actionID == 0 {
+		return errAirPlayStale
+	}
 	screen.notifyMPRISSeek(sec)
 	airplayRunItem(ctx, screen, actionID, dev, client, in)
 	return nil

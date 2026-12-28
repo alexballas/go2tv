@@ -3,6 +3,7 @@
 package gui
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/alexballas/refyne/v2/widget"
 
 	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
 	"go2tv.app/go2tv/v3/utils"
 )
 
@@ -201,6 +203,72 @@ func TestAirPlayTranscodesOnlyOnRequest(t *testing.T) {
 		s.TranscodeCheckBox.SetChecked(true)
 		selectDevice(s, devices.DeviceTypeAirPlay)
 		want(t, s, true, 0, true)
+	})
+	turnOn := map[string]func(*testing.T, *FyneScreen){
+		"audio track": func(_ *testing.T, s *FyneScreen) { s.audioPicker.selectWidget.SetSelectedIndex(1) },
+		"Chromecast check": func(t *testing.T, s *FyneScreen) {
+			if err := os.WriteFile(s.mediafile, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s.selectedDeviceType = devices.DeviceTypeChromecast
+			s.ffmpegPath, s.videoFormats = incompatibleMediaFFmpeg(t), []string{".mkv"}
+			s.checkChromecastCompatibility()
+			waitUI(t, 5*time.Second, func() bool { return s.TranscodeCheckBox.Checked })
+		},
+		"user": func(_ *testing.T, s *FyneScreen) { s.TranscodeCheckBox.SetChecked(true) },
+	}
+	otherSources := map[string]func(*FyneScreen){
+		"MP3 station": func(s *FyneScreen) {
+			s.selectRadioStation(radiobrowser.Station{UUID: "mp3", URL: "https://radio.test/live.mp3"})
+		},
+		"HLS station": func(s *FyneScreen) {
+			s.selectRadioStation(radiobrowser.Station{UUID: "hls", URL: "https://radio.test/live.m3u8", HLS: 1})
+		},
+		// What the Cast Desktop toggle does, on and off.
+		"Cast Desktop": func(s *FyneScreen) {
+			before := s.transcodeChoice()
+			s.Screencast = true
+			s.TranscodeCheckBox.SetChecked(true)
+			s.refreshAudioPicker()
+			s.Screencast = false
+			s.restoreTranscode(before)
+		},
+	}
+	for by, turnOn := range turnOn {
+		for source, use := range otherSources {
+			t.Run("turned on by "+by+" before "+source, func(t *testing.T) {
+				s := newScreen(t, devices.DeviceTypeDLNA)
+				s.MediaText.OnChanged = s.mediaTextChanged
+				turnOn(t, s)
+				if !s.TranscodeCheckBox.Checked {
+					t.Fatal("Transcode is off")
+				}
+				fyne.DoAndWait(func() { use(s) })
+				if err := selectTestMedia(s, filepath.Join(t.TempDir(), "later.mkv")); err != nil {
+					t.Fatal(err)
+				}
+				fyne.DoAndWait(func() { selectDevice(s, devices.DeviceTypeAirPlay) })
+				want(t, s, by == "user", 0, by == "user")
+			})
+		}
+	}
+	t.Run("TV selected during Cast Desktop drops the Chromecast's Transcode", func(t *testing.T) {
+		s := newScreen(t, devices.DeviceTypeChromecast)
+		s.toggleTranscode(true)
+		s.audio.mu.Lock()
+		s.audio.compatTranscode = true
+		s.audio.mu.Unlock()
+		fyne.DoAndWait(func() {
+			before := s.transcodeChoice()
+			s.Screencast = true
+			s.TranscodeCheckBox.SetChecked(true)
+			selectDevice(s, devices.DeviceTypeDLNA)
+			s.Screencast = false
+			s.restoreTranscode(before)
+		})
+		if s.TranscodeCheckBox.Checked {
+			t.Fatal("Transcode is on for the TV")
+		}
 	})
 	t.Run("user's choice survives a device change", func(t *testing.T) {
 		s := newScreen(t, devices.DeviceTypeDLNA)

@@ -2,6 +2,7 @@ package gui
 
 import (
 	"cmp"
+	"context"
 	"net/url"
 	"time"
 
@@ -14,34 +15,59 @@ import (
 // must not take either from the selection.
 
 // restartDLNATranscode seeks a transcoded DLNA cast by restarting its stream at
-// seconds. Call it off the UI thread.
-func restartDLNATranscode(s *FyneScreen, tv *soapcalls.TVPayload, seconds int) {
+// seconds, unless the cast of epoch has ended. Call it off the UI thread.
+func restartDLNATranscode(s *FyneScreen, tv *soapcalls.TVPayload, seconds int, epoch uint64) {
 	target, resume := s.dlnaCastTarget(tv), s.currentResumeSession()
-	restart, stops := s.seekRestarts.Add(1), s.stopRequests.Load()
+	restart := s.seekRestarts.Add(1)
+	// Cancelled by endSeeks and by a newer seek, up to and including the start
+	// of the new cast: Stop must not miss a cast that is just about to begin.
+	ctx, cancel := context.WithCancel(context.Background())
+	if older := s.seekRestartCancel.Swap(&cancel); older != nil {
+		(*older)()
+	}
+	s.seekRestartTarget.Store(&target)
 	s.ffmpegSeek = seconds
 	s.dlnaSeekRestart.Store(true)
+	if s.seekEpoch.Load() != epoch {
+		cancel()
+		s.abandonDLNARestart()
+		return
+	}
 	tv.Log().Debug("", "Method", "DLNATranscodeSeek", "Action", "Restart", "Offset", seconds)
-	stopActionSync(s)
-	if s.seekRestarts.Load() != restart {
-		return // a newer seek takes over
-	}
-	if s.stopRequests.Load() != stops {
-		return // Stop was pressed meanwhile, and another cast may run by now
-	}
+	stopCastSync(s)
 	// Compared only now: the stop may take seconds, enough to pick another file.
 	// While the same one is selected, a new choice of subtitles applies.
+	selected := s.dlnaMediaSelected(tv)
+	if ctx.Err() != nil {
+		return // a newer seek takes over, or Stop or Next was pressed and another cast may run by now
+	}
 	started, superseded := false, false
-	if s.dlnaMediaSelected(tv) {
-		started, superseded = s.playAfterCompatibilityCheck(target)
+	if selected {
+		started, superseded = s.playAfterCompatibilityCheck(ctx, target)
 	}
 	if !started && !superseded {
-		started = replayDLNACast(s, target, tv, resume, seconds)
+		replayDLNACast(ctx, s, target, tv, resume, seconds)
 	}
-	if !started && s.seekRestarts.Load() == restart {
-		// A later cast must not start here.
-		s.ffmpegSeek = 0
-		s.dlnaSeekRestart.Store(false)
+	if s.seekRestarts.Load() == restart {
+		s.settleDLNARestart()
 	}
+}
+
+// settleDLNARestart ends a restart whose cast was refused. One that began has
+// cleared dlnaSeekRestart, and one that waits for a torrent still needs it.
+func (s *FyneScreen) settleDLNARestart() {
+	if s.dlnaSeekRestart.Load() && !s.torrentPlaybackPending() {
+		s.abandonDLNARestart()
+	}
+}
+
+// abandonDLNARestart keeps a later cast from starting at the seek's position,
+// and the controls from waiting for the restart.
+func (s *FyneScreen) abandonDLNARestart() {
+	s.ffmpegSeek = 0
+	s.dlnaSeekRestart.Store(false)
+	setPlayPauseView("", s)
+	s.syncTranscodeAfterCast()
 }
 
 // replayPayload is old, served from listenAddress to target from seconds on.

@@ -118,9 +118,11 @@ type FyneScreen struct {
 	dlnaSeekRestart        atomic.Bool
 	castSource             *mobileCastSource // the running transcode, to restart it on seeks
 	dlnaCastDevice         devType           // the device tvdata is for
-	stopRequests           atomic.Uint64     // stops other than a restart's own
+	seekEpoch              atomic.Uint64     // counts endSeeks: a seek belongs to one cast
 	seekRestarts           atomic.Uint64
-	castingMediaType       string // MIME type of currently casting media
+	seekRestartTarget      atomic.Pointer[playbackTarget]     // where the last seek restart casts again
+	seekRestartCancel      atomic.Pointer[context.CancelFunc] // ends that restart
+	castingMediaType       string                             // MIME type of currently casting media
 	resumeSession          resumePlaybackSession
 	hotkeysSuspendCount    int32
 	Crash                  *crashlog.Session
@@ -221,7 +223,7 @@ func (p *FyneScreen) EmitMsg(a string) {
 // not when we explicitly click the Stop button.
 func (p *FyneScreen) Fini() {
 	// Main media loop logic
-	if p.Medialoop {
+	if p.Medialoop && !p.dlnaSeekRestart.Load() {
 		go playAction(p)
 	}
 }
@@ -288,7 +290,7 @@ func refreshPlaybackControls(s string, screen *FyneScreen) {
 			screen.PlayPause.SetIcon(theme.FileImageIcon())
 			screen.PlayPause.SetText(lang.L("Image Casting"))
 		} else {
-			if screen.mobilePlaybackBusy() || screen.playbackRequirement() != "" {
+			if screen.mobilePlaybackBusy() || screen.dlnaSeekRestart.Load() || screen.playbackRequirement() != "" {
 				screen.PlayPause.Disable()
 			} else {
 				screen.PlayPause.Enable()

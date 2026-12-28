@@ -16,6 +16,7 @@ import (
 
 	"go2tv.app/go2tv/v3/devices"
 	"go2tv.app/go2tv/v3/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 func TestMobileRadioCancelsQueuedCast(t *testing.T) {
@@ -105,6 +106,32 @@ func TestMobileRadioCancelsQueuedCast(t *testing.T) {
 				t.Fatal("explicit Play did not cast selected station")
 			}
 			waitMobileRadioUI(t, func() bool { return !screen.mobilePlaybackStarting() })
+		})
+	}
+}
+
+// Transcode turned on for an audio track ends with it, instead of counting as
+// the user's once a station is selected.
+func TestMobileRadioKeepsOnlyUsersTranscode(t *testing.T) {
+	for _, user := range []bool{false, true} {
+		t.Run(fmt.Sprintf("user's %v", user), func(t *testing.T) {
+			s := newMobileTorrentTestScreen(t)
+			s.TranscodeCheckBox = widget.NewCheck("", func(on bool) { s.Transcode = on; s.audioTranscodeToggled(on) })
+			s.LoopSelectedCheck = widget.NewCheck("", nil)
+			s.selectedDeviceType = devices.DeviceTypeDLNA
+			if user {
+				s.TranscodeCheckBox.SetChecked(true)
+			} else {
+				s.audio.tracks = []utils.AudioTrack{{Number: 1, Default: true}, {Number: 2}}
+				s.chooseAudioTrack(1)
+			}
+			if !s.Transcode {
+				t.Fatal("Transcode is off")
+			}
+			s.selectRadioStation(radiobrowser.Station{UUID: "station", URL: "https://radio.test/live.mp3"})
+			if s.Transcode != user || s.TranscodeCheckBox.Checked != user {
+				t.Fatalf("Transcode = %v (box %v), want %v", s.Transcode, s.TranscodeCheckBox.Checked, user)
+			}
 		})
 	}
 }

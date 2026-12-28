@@ -15,6 +15,8 @@ import (
 
 type chromecastCompatibilityProbe struct {
 	path, ffmpeg string
+	casting      bool   // a Chromecast plays it next, whatever is selected
+	epoch        uint64 // seekEpoch of that cast
 	cancel       context.CancelFunc
 	done         chan struct{} // closed once the result is applied
 }
@@ -47,15 +49,16 @@ func (s *FyneScreen) waitChromecastCompatibility(ctx context.Context) bool {
 // playAfterCompatibilityCheck starts selected media without a press on Play,
 // which stays disabled during the check: playback would drop the request.
 // Another selection cancels it, and so do Stop, Play and Next, which it reports
-// as superseded. Call it off the UI thread.
-func (s *FyneScreen) playAfterCompatibilityCheck(target playbackTarget) (started, superseded bool) {
+// as superseded, like the end of ctx. Call it off the UI thread.
+func (s *FyneScreen) playAfterCompatibilityCheck(ctx context.Context, target playbackTarget) (started, superseded bool) {
 	actionID := s.cancelDLNAFollowup()
-	selected := s.waitChromecastCompatibility(context.Background())
-	if s.dlnaActionID.Load() != actionID {
+	selected := s.waitChromecastCompatibility(ctx)
+	if ctx.Err() != nil || s.dlnaActionID.Load() != actionID {
 		return false, true
 	}
 	if selected {
-		playActionOnTarget(s, target)
+		s.cancelDLNAFollowup()
+		playActionOnTargetContext(s, target, ctx, false)
 	}
 	return selected, false
 }
@@ -63,8 +66,29 @@ func (s *FyneScreen) playAfterCompatibilityCheck(target playbackTarget) (started
 // Called on the UI thread. Only Cast waits; device selection stays available.
 func (s *FyneScreen) chromecastCompatibilityPending() bool {
 	probe := s.chromecastProbe
-	return probe != nil && s.selectedDeviceType == devices.DeviceTypeChromecast &&
+	return probe != nil && s.compatibilityWanted(probe.casting, probe.epoch) &&
 		probe.path == s.mediafile && probe.ffmpeg == s.ffmpegPath
+}
+
+// compatibilityWanted reports that a Chromecast is selected, or still casts
+// since epoch.
+func (s *FyneScreen) compatibilityWanted(casting bool, epoch uint64) bool {
+	return s.selectedDeviceType == devices.DeviceTypeChromecast || casting && s.seekEpoch.Load() == epoch
+}
+
+// dropCastCompatibility ends a check made only for a cast that is over: its
+// result is not for the selected device. Called on the UI thread.
+func (s *FyneScreen) dropCastCompatibility() {
+	if probe := s.chromecastProbe; probe != nil && !s.compatibilityWanted(probe.casting, probe.epoch) {
+		s.cancelCompatibilityProbe()
+	}
+}
+
+func (s *FyneScreen) cancelCompatibilityProbe() {
+	s.chromecastProbe.cancel()
+	s.chromecastProbe = nil
+	s.chromecastProbePending.Store(false)
+	setPlayPauseView("", s)
 }
 
 // cancelAirPlayCompatibility stops an AirPlay probe nobody waits for any
@@ -82,25 +106,38 @@ func cancelAirPlayCompatibility(s *FyneScreen) {
 
 // checkChromecastCompatibility checks the selected media for the selected
 // cast protocol; AirPlay has its own probe and decision.
-func (s *FyneScreen) checkChromecastCompatibility() {
+func (s *FyneScreen) checkChromecastCompatibility() { s.checkCompatibility(false) }
+
+// checkCastCompatibility also checks it for target, which plays it next and
+// need not be the selected device.
+func (s *FyneScreen) checkCastCompatibility(target playbackTarget) {
+	if target.device.deviceType == devices.DeviceTypeChromecast {
+		s.checkCompatibility(true)
+	}
+}
+
+// checkCompatibility checks the selected media for the selected device. With
+// casting, a Chromecast plays it next even if another device is selected.
+func (s *FyneScreen) checkCompatibility(casting bool) {
+	epoch := s.seekEpoch.Load()
 	fyne.Do(func() {
 		path, ffmpeg := s.mediafile, s.ffmpegPath
+		if s.selectedDeviceType == devices.DeviceTypeAirPlay {
+			checkAirPlayCompatibility(s, airplayCompatMediaKey(s))
+		} else {
+			cancelAirPlayCompatibility(s)
+		}
 		if s.chromecastCompatibilityPending() {
+			if casting {
+				s.chromecastProbe.casting, s.chromecastProbe.epoch = true, epoch
+			}
 			return
 		}
 		if s.chromecastProbe != nil {
-			s.chromecastProbe.cancel()
-			s.chromecastProbe = nil
-			s.chromecastProbePending.Store(false)
-			setPlayPauseView("", s)
+			s.cancelCompatibilityProbe()
 		}
-		if s.selectedDeviceType == devices.DeviceTypeAirPlay {
-			checkAirPlayCompatibility(s, airplayCompatMediaKey(s))
-			return
-		}
-		cancelAirPlayCompatibility(s)
 		// Remember successful checks so a user's manual override stays intact.
-		if s.selectedDeviceType != devices.DeviceTypeChromecast || path == "" ||
+		if !s.compatibilityWanted(casting, epoch) || path == "" ||
 			s.chromecastCheckedFile == path ||
 			!slices.Contains(s.videoFormats, strings.ToLower(filepath.Ext(path))) {
 			return
@@ -109,10 +146,10 @@ func (s *FyneScreen) checkChromecastCompatibility() {
 		if !ok {
 			return
 		}
-		probe := &chromecastCompatibilityProbe{path: path, ffmpeg: ffmpeg, cancel: cancel, done: make(chan struct{})}
+		probe := &chromecastCompatibilityProbe{path: path, ffmpeg: ffmpeg, casting: casting, epoch: epoch, cancel: cancel, done: make(chan struct{})}
 		s.chromecastProbe = probe
 		s.chromecastProbePending.Store(true)
-		transcode := s.Transcode
+		toggles := s.transcodeToggles()
 		setPlayPauseView("", s)
 		go func() {
 			defer done()
@@ -129,11 +166,11 @@ func (s *FyneScreen) checkChromecastCompatibility() {
 				s.chromecastProbePending.Store(false)
 				defer setPlayPauseView("", s)
 				if err != nil || ctx.Err() != nil || s.mediafile != path ||
-					s.ffmpegPath != ffmpeg || s.selectedDeviceType != devices.DeviceTypeChromecast {
+					s.ffmpegPath != ffmpeg || !s.compatibilityWanted(probe.casting, probe.epoch) {
 					return
 				}
 				s.chromecastCheckedFile = path
-				if !utils.IsChromecastCompatible(info) && s.Transcode == transcode {
+				if !utils.IsChromecastCompatible(info) && s.transcodeToggles() == toggles {
 					if s.toggleTranscode(true) {
 						s.audio.mu.Lock()
 						s.audio.compatTranscode = true

@@ -89,6 +89,17 @@ func newDeviceList(s *FyneScreen, dd *[]devType) *deviceList {
 	return list
 }
 
+// mediaTextChanged follows the media entry. HLS URLs play without Transcode.
+func (s *FyneScreen) mediaTextChanged(v string) {
+	s.invalidateRadioURL(v)
+	if s.ExternalMediaURL != nil && s.ExternalMediaURL.Checked &&
+		s.TranscodeCheckBox != nil && s.TranscodeCheckBox.Checked &&
+		utils.IsHLSStream(v, "") {
+		s.TranscodeCheckBox.SetChecked(false)
+	}
+	setPlayPauseView("", s)
+}
+
 func mainWindow(s *FyneScreen) fyne.CanvasObject {
 	w := s.Current
 	var data []devType
@@ -175,15 +186,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 	}()
 
 	mfiletext := widget.NewEntry()
-	mfiletext.OnChanged = func(v string) {
-		s.invalidateRadioURL(v)
-		if s.ExternalMediaURL != nil && s.ExternalMediaURL.Checked &&
-			s.TranscodeCheckBox != nil && s.TranscodeCheckBox.Checked &&
-			utils.IsHLSStream(v, "") {
-			s.TranscodeCheckBox.SetChecked(false)
-		}
-		setPlayPauseView("", s)
-	}
+	mfiletext.OnChanged = s.mediaTextChanged
 
 	mbrowse := widget.NewButtonWithIcon(lang.L("Browse"), theme.FolderOpenIcon(), func() {
 		mediaAction(s)
@@ -544,7 +547,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 				return
 			}
 
-			s.screencastPrevTranscode = transcode.Checked
+			s.screencastPrevTranscode = s.transcodeChoice()
 			s.screencastPrevExternal = externalmedia.Checked
 			s.screencastPrevManualSubs = sfilecheck.Checked
 			s.screencastPrevLoop = medialoop.Checked
@@ -589,7 +592,7 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		ffmpegErr := s.ffmpegStatus()
 		if ffmpegErr == nil {
 			transcode.Enable()
-			transcode.SetChecked(s.screencastPrevTranscode)
+			s.restoreTranscode(s.screencastPrevTranscode)
 		} else {
 			transcode.SetChecked(false)
 			transcode.Disable()

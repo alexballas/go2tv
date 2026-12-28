@@ -177,12 +177,16 @@ type FyneScreen struct {
 	dlnaSeekRestart          atomic.Bool
 	chromecastTranscode      *chromecastSource // the running progressive transcode
 	dlnaCastDevice           devType           // the device tvdata is for
-	stopRequests             atomic.Uint64     // stops other than a restart's own
+	seekEpoch                atomic.Uint64     // counts endSeeks: a seek belongs to one cast
 	seekRestarts             atomic.Uint64
+	seekRestartTarget        atomic.Pointer[playbackTarget]     // where the last seek restart casts again
+	seekRestartCancel        atomic.Pointer[context.CancelFunc] // ends that restart
+	chromecastSkips          atomic.Int32                       // skips loading their item
+	skippedResume            resumePlaybackSession              // of the item they leave, UI-thread owned
 	imageAutoSkipTimeout     int
 	Transcode                bool
 	Screencast               bool
-	screencastPrevTranscode  bool
+	screencastPrevTranscode  transcodeChoice
 	screencastPrevExternal   bool
 	screencastPrevManualSubs bool
 	screencastPrevLoop       bool
@@ -576,12 +580,15 @@ func (p *FyneScreen) Fini() {
 				endSession()
 				return
 			}
+			p.checkCastCompatibility(target)
 
 			go func() {
 				if !isChromecast && !isAirPlay {
 					stopActionSync(p)
 				}
-				p.playAfterCompatibilityCheck(target)
+				if started, superseded := p.playAfterCompatibilityCheck(context.Background(), target); !started && !superseded {
+					fyne.Do(endSession) // other media was selected
+				}
 			}()
 			return
 		}
@@ -742,7 +749,7 @@ func refreshPlaybackControls(s string, screen *FyneScreen) {
 		}
 		screen.refreshPlaybackReadiness()
 		state := screen.getScreenState()
-		if screen.torrentPlaybackPending() || screen.playbackStartupPending() || screen.dlnaPlaybackPending() || screen.chromecastCompatibilityPending() && state != "Playing" && state != "Paused" {
+		if screen.torrentPlaybackPending() || screen.playbackStartupPending() || screen.dlnaPlaybackPending() || screen.dlnaSeekRestart.Load() || screen.chromecastCompatibilityPending() && state != "Playing" && state != "Paused" {
 			screen.PlayPause.Disable()
 		}
 		screen.PlayPause.Refresh()

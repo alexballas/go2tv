@@ -60,7 +60,7 @@ func TestSeekToPositionRoutesToAirPlay(t *testing.T) {
 			got := -1
 			old := airplaySeekTo
 			t.Cleanup(func() { airplaySeekTo = old })
-			airplaySeekTo = func(_ *FyneScreen, sec int) error {
+			airplaySeekTo = func(_ *FyneScreen, sec int, _ uint64) error {
 				got = sec
 				return nil
 			}

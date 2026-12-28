@@ -171,7 +171,7 @@ func TestAirPlayVolumeNeedsActiveSession(t *testing.T) {
 		call func() error
 	}{
 		{name: "set", call: func() error { return airplaySetVolume(screen, 40) }},
-		{name: "seek", call: func() error { return airplaySeek(screen, 10) }},
+		{name: "seek", call: func() error { return airplaySeek(screen, 10, screen.seekEpoch.Load()) }},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -257,7 +257,6 @@ func TestAirPlayWatcherSeeksBeforeFirstPoll(t *testing.T) {
 	device := devType{name: "Pi Speaker", addr: "http://192.0.2.11:7000", deviceType: devices.DeviceTypeAirPlay, isAudioOnly: true}
 	client, _ := connectedAirPlayClient(t, device.addr)
 	screen := &FyneScreen{
-		mediafile:      "/music/song.mp3",
 		activeDevice:   device,
 		selectedDevice: device,
 		SlideBar:       &tappedSlider{Slider: widget.NewSlider(0, 100)},

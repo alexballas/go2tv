@@ -38,7 +38,7 @@ func (s *FyneScreen) refreshRadioSongView() {
 }
 
 func (s *FyneScreen) selectRadioStation(station radiobrowser.Station) {
-	transcode := s.TranscodeCheckBox.Checked
+	transcode := s.transcodeChoice()
 	if torrentMediaSelected(s) {
 		cancelTorrent(s)
 		clearCurrentMediaSelection(s)
@@ -51,7 +51,7 @@ func (s *FyneScreen) selectRadioStation(station radiobrowser.Station) {
 	s.resetRadioSelection(station)
 	s.MediaText.SetText(station.StreamURL())
 	s.mediafile = station.StreamURL()
-	s.TranscodeCheckBox.SetChecked(transcode)
+	s.restoreTranscode(transcode)
 	if s.mediaSelection != nil {
 		s.mediaSelection.refresh()
 	}

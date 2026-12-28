@@ -3,6 +3,8 @@
 package gui
 
 import (
+	"context"
+
 	"path/filepath"
 
 	"github.com/alexballas/refyne/v2"
@@ -47,7 +49,10 @@ func (s *FyneScreen) deferTorrentPlayback(target playbackTarget) bool {
 			s.mu.Unlock()
 			if current {
 				// Recheck cancellation in case another teardown was queued.
-				go s.playAfterCompatibilityCheck(target)
+				go func() {
+					s.playAfterCompatibilityCheck(context.Background(), target)
+					s.settleDLNARestart()
+				}()
 			}
 		})
 	}()
