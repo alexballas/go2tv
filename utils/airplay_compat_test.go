@@ -45,6 +45,7 @@ func TestAirPlayDecide(t *testing.T) {
 		webVTT  bool
 		hdr     string
 		toneMap bool
+		delay   float64
 		reason  string
 	}{
 		{name: "row0 user transcode re-encodes audio too", fixture: "h264_aac.mp4", kind: "video",
@@ -159,15 +160,15 @@ func TestAirPlayDecide(t *testing.T) {
 			mutate: func(s *MediaStreams) { s.Video.FPS = 120 },
 			mode:   AirPlayTranscode, tag: "avc1", audio: "aac", copyA: true, track: 1},
 		{name: "row14 avi with b-frames transcodes", fixture: "mkv_h264_ac3.mkv", ext: "avi", kind: "video",
-			mutate: func(s *MediaStreams) { s.FormatNames, s.Video.Reordered = []string{"avi"}, true },
-			mode:   AirPlayTranscode, tag: "avc1", audio: "ac3", copyA: true, track: 1, reason: "B-frames in AVI: transcoding"},
+			mutate: func(s *MediaStreams) { s.FormatNames = []string{"avi"} },
+			mode:   AirPlayTranscode, tag: "avc1", audio: "ac3", copyA: true, track: 1, delay: 0.08, reason: "B-frames in AVI: transcoding"},
 		{name: "row14 avi without b-frames remuxes", fixture: "mkv_h264_ac3.mkv", ext: "avi", kind: "video",
-			mutate: func(s *MediaStreams) { s.FormatNames, s.Video.Reordered = []string{"avi"}, false },
+			mutate: func(s *MediaStreams) { s.FormatNames, s.Video.ReorderFrames = []string{"avi"}, 0 },
 			mode:   AirPlayRemux, tag: "avc1", audio: "ac3", copyA: true, track: 1},
 		{name: "row14 vfw mkv with b-frames transcodes", fixture: "mkv_h264_vfw.mkv", kind: "video",
-			mode: AirPlayTranscode, tag: "avc1", audio: "ac3", copyA: true, track: 1, reason: "B-frames in VFW MKV: transcoding"},
+			mode: AirPlayTranscode, tag: "avc1", audio: "ac3", copyA: true, track: 1, delay: 0.08, reason: "B-frames in VFW MKV: transcoding"},
 		{name: "row14 vfw mkv without b-frames remuxes", fixture: "mkv_h264_vfw.mkv", kind: "video",
-			mutate: func(s *MediaStreams) { s.Video.Reordered = false },
+			mutate: func(s *MediaStreams) { s.Video.ReorderFrames = 0 },
 			mode:   AirPlayRemux, tag: "avc1", audio: "ac3", copyA: true, track: 1},
 		{name: "row14 text subtitles survive transcode as webvtt", fixture: "vp9.webm", kind: "video",
 			in:   AirPlayDecisionInput{Subtitle: AirPlaySubtitleText},
@@ -199,9 +200,9 @@ func TestAirPlayDecide(t *testing.T) {
 			got := AirPlayDecide(in)
 			if got.Mode != tc.mode || got.VideoTag != tc.tag || got.AudioCodec != tc.audio ||
 				got.AudioCopy != tc.copyA || got.AudioTrack != tc.track || got.Burn != tc.burn || got.WebVTT != tc.webVTT ||
-				got.HDR != tc.hdr || got.ToneMap != tc.toneMap {
-				t.Fatalf("AirPlayDecide() = %+v, want mode=%v tag=%q audio=%q copy=%v track=%d burn=%v webvtt=%v hdr=%q tonemap=%v",
-					got, tc.mode, tc.tag, tc.audio, tc.copyA, tc.track, tc.burn, tc.webVTT, tc.hdr, tc.toneMap)
+				got.HDR != tc.hdr || got.ToneMap != tc.toneMap || got.VideoDelay != tc.delay {
+				t.Fatalf("AirPlayDecide() = %+v, want mode=%v tag=%q audio=%q copy=%v track=%d burn=%v webvtt=%v hdr=%q tonemap=%v delay=%v",
+					got, tc.mode, tc.tag, tc.audio, tc.copyA, tc.track, tc.burn, tc.webVTT, tc.hdr, tc.toneMap, tc.delay)
 			}
 			if got.Reason == "" || !strings.Contains(got.Reason, tc.reason) {
 				t.Fatalf("Reason = %q, want it to contain %q", got.Reason, tc.reason)

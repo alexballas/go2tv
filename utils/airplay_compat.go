@@ -92,6 +92,9 @@ type AirPlayDecision struct {
 	Burn bool
 	// Deinterlace: the transcoded source is interlaced.
 	Deinterlace bool
+	// VideoDelay is how many seconds late FFmpeg times the decoded picture
+	// of a transcoded source without presentation times.
+	VideoDelay float64
 	// WebVTT adds an HLS WebVTT rendition; select it with SelectSubtitle(0).
 	WebVTT bool
 	// HDR is the PQ/HLG transfer kept in HLS output (smpte2084 or
@@ -205,7 +208,7 @@ func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
 	}
 	// Copied B-frames would have no presentation times, and FFmpeg's
 	// generated ones (-fflags +genpts) follow decode order.
-	if c := airPlayNoPTSContainer(s); c != "" && v.Reordered {
+	if c := airPlayNoPTSContainer(s); c != "" && v.ReorderFrames > 0 {
 		return t.decide(false, "B-frames in "+c+": transcoding")
 	}
 
@@ -425,6 +428,16 @@ func airPlayNoPTSContainer(s *MediaStreams) string {
 	}
 }
 
+// airPlayVideoDelay is how late FFmpeg times the decoded picture, in seconds.
+// Without presentation times it uses the decode times, which run ahead by
+// the reorder depth. mpv and mkvmerge correct it the same way.
+func airPlayVideoDelay(s *MediaStreams) float64 {
+	if s.Video.FPS <= 0 || airPlayNoPTSContainer(s) == "" {
+		return 0
+	}
+	return float64(s.Video.ReorderFrames) / s.Video.FPS
+}
+
 // airPlayDirectAudio is audio AVPlayer decodes inside MP4/MOV. MP3 is not:
 // macOS receivers play the video silently.
 func airPlayDirectAudio(a *AudioStream, mov bool) bool {
@@ -483,7 +496,10 @@ type airPlayTranscoder struct {
 
 func (t airPlayTranscoder) decide(encodeAudio bool, reason string) AirPlayDecision {
 	d := AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", Burn: t.burn, WebVTT: t.webVTT, Reason: reason}
-	d.Deinterlace = t.s != nil && t.s.Video != nil && airPlayInterlaced(t.s.Video.FieldOrder)
+	if t.s != nil && t.s.Video != nil {
+		d.Deinterlace = airPlayInterlaced(t.s.Video.FieldOrder)
+		d.VideoDelay = airPlayVideoDelay(t.s)
+	}
 	switch {
 	case t.keepHDR:
 		d.VideoTag, d.HDR = "hvc1", t.hdr

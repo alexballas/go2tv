@@ -447,9 +447,9 @@ type VideoStream struct {
 	// DVProfile is the Dolby Vision profile, 0 without a DOVI record.
 	DVProfile int
 	FPS       float64
-	// Reordered: the stream has B-frames, so frames are not stored in
-	// display order.
-	Reordered bool
+	// ReorderFrames is how many frames decoding runs ahead of display, 0
+	// without B-frames.
+	ReorderFrames int
 }
 
 // HDR reports a PQ (HDR10) or HLG transfer.
@@ -704,7 +704,7 @@ func parseMediaStreams(output []byte) (*MediaStreams, error) {
 				Height:        s.Height,
 				BitDepth:      videoBitDepth(s.BitsPerRawSample, s.PixFmt),
 				FPS:           frameRate(s.AvgFrameRate),
-				Reordered:     s.HasBFrames > 0,
+				ReorderFrames: s.HasBFrames,
 			}
 			if v.FPS == 0 {
 				v.FPS = frameRate(s.RFrameRate)

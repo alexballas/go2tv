@@ -794,6 +794,7 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 	}
 	args = append(args, "-i", a.in)
 
+	sync := a.syncFilter()
 	switch {
 	case !transcode:
 		args = append(args, a.maps()...)
@@ -808,19 +809,19 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 	case overlay && a.toneMap != "":
 		// Tone-map at 1080p (float RGB at 4K runs below realtime); the
 		// subtitle canvas follows the scaled video.
-		pre := joinVideoFilters(a.deint, softwareTranscodeScaleFilter, a.toneMap)
+		pre := joinVideoFilters(sync, a.deint, softwareTranscodeScaleFilter, a.toneMap)
 		args = append(args, a.burn.videoArgs(pre, "", plan.filterTail, a.track)...)
 		args = append(args, plan.codecArgs...)
 	case overlay:
-		args = append(args, a.burn.videoArgs(a.deint, softwareTranscodeScaleFilter, plan.filterTail, a.track)...)
+		args = append(args, a.burn.videoArgs(joinVideoFilters(sync, a.deint), softwareTranscodeScaleFilter, plan.filterTail, a.track)...)
 		args = append(args, plan.codecArgs...)
 	default:
 		var vf string
 		switch hw {
 		case "cuda":
-			vf = joinVideoFilters(a.gpuDeint(cudaDeinterlaceFilter), cudaTranscodeScaleFilter)
+			vf = joinVideoFilters(sync, a.gpuDeint(cudaDeinterlaceFilter), cudaTranscodeScaleFilter)
 		case "vaapi":
-			vf = joinVideoFilters(a.gpuDeint(vaapiDeinterlaceFilter), vaapiTranscodeScaleFilter)
+			vf = joinVideoFilters(sync, a.gpuDeint(vaapiDeinterlaceFilter), vaapiTranscodeScaleFilter)
 		default:
 			var subs string
 			if burning {
@@ -830,10 +831,10 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 			case a.toneMap != "":
 				// Tone-map after downscaling (float RGB is costly) and burn
 				// text after it, so it stays SDR white.
-				vf = joinVideoFilters(a.deint, softwareTranscodeScaleFilter, a.toneMap, subs, plan.filterTail)
+				vf = joinVideoFilters(sync, a.deint, softwareTranscodeScaleFilter, a.toneMap, subs, plan.filterTail)
 			default:
 				// Deinterlace first: burned text must not be combed or blended.
-				vf = joinVideoFilters(a.deint, subs, softwareTranscodeScaleFilter, plan.filterTail)
+				vf = joinVideoFilters(sync, a.deint, subs, softwareTranscodeScaleFilter, plan.filterTail)
 			}
 		}
 		args = append(args, "-vf", vf)
@@ -870,6 +871,16 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 		args = append(args, a.burn.outputArgs()...)
 	}
 	return args
+}
+
+// syncFilter moves a late picture (VideoDelay) back to its sound. It comes
+// first, so subtitles are drawn on the right frames. Frames from before the
+// output start are dropped: the encoder would show them there, late again.
+func (a airPlayHLSArgs) syncFilter() string {
+	if a.d.VideoDelay <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("setpts=PTS-round(%.6f/TB),trim=start=0", a.d.VideoDelay)
 }
 
 // seekArgs seeks the input so that picture and sound start together.
