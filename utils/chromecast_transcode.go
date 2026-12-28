@@ -117,6 +117,11 @@ func ServeChromecastTranscodedStream(
 	if err != nil {
 		return err
 	}
+	if in != "pipe:0" && opts.SeekSeconds > 0 {
+		if err := burn.matchCopyTS(ctx, opts.FFmpegPath, input, in); err != nil {
+			opts.Log().WarnContext(ctx, "subtitles may be off after the seek", "error", err)
+		}
+	}
 	var correction videoSync
 	if !isRawInput {
 		correction = probeVideoSync(ctx, opts.FFmpegPath, input, in, opts.Log())

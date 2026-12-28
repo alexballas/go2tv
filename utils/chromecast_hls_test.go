@@ -689,80 +689,24 @@ func damageVideoPacket(t *testing.T, ffmpeg, path string, n int) {
 	}
 }
 
-// Burned captions must show at their time in a run started by a seek, also
-// when the container does not start at 0.
+// Burned captions must show at their time in a run started by a seek.
 func TestChromecastHLSBurnedCaptionTimesWithFFmpeg(t *testing.T) {
 	ffmpeg := requireFFmpegTools(t)
-	if !ffmpegFilterAvailable(ffmpeg, "subtitles") {
-		t.Skip("FFmpeg has no subtitles filter")
-	}
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	subs := filepath.Join(t.TempDir(), "subs.srt")
-	if err := os.WriteFile(subs, []byte("1\n00:00:09,000 --> 00:00:11,000\nHello there\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	movie := func(t *testing.T, name, codec string) string {
-		args := []string{"-f", "lavfi", "-i", "color=black:s=320x180:r=25:d=14", "-f", "lavfi", "-i", "sine=d=14:r=48000"}
-		if codec != "" {
-			args = append(args, "-i", subs, "-map", "2:s", "-c:s", codec)
-		}
-		return renderTestMedia(t, ffmpeg, name, append(args, "-map", "0:v", "-map", "1:a",
-			"-c:v", "mpeg4", "-g", "25", "-c:a", "aac", "-output_ts_offset", "100")...)
-	}
-	text := map[float64]bool{7: false, 10: true, 11.5: false}
-	tt := []struct {
-		name     string
-		source   func(t *testing.T) string
-		external bool
-		track    int
-		segment  int
-		duration float64
-		visible  map[float64]bool
-	}{
-		{name: "external in ts", source: func(t *testing.T) string { return movie(t, "source.ts", "") }, external: true, segment: 2, duration: 14, visible: text},
-		{name: "external in mkv", source: func(t *testing.T) string { return movie(t, "source.mkv", "") }, external: true, segment: 2, duration: 14, visible: text},
-		{name: "embedded srt", source: func(t *testing.T) string { return movie(t, "source.mkv", "srt") }, segment: 2, duration: 14, visible: text},
-		{name: "embedded ass", source: func(t *testing.T) string { return movie(t, "source.mkv", "ass") }, segment: 2, duration: 14, visible: text},
-		{name: "embedded bitmap", source: func(t *testing.T) string {
-			_, media := bitmapSubtitleFixture(t)
-			return media
-		}, track: 1, segment: 1, duration: 6, visible: map[float64]bool{3: true, 4.5: true, 5.5: false}},
-	}
-	for _, tc := range tt {
-		t.Run(tc.name, func(t *testing.T) {
-			source := tc.source(t)
-			opts := &TranscodeOptions{FFmpegPath: ffmpeg}
-			if tc.external {
-				opts.SubsPath = subs
-			} else {
-				var err error
-				if opts.EmbeddedSubtitle, err = EmbeddedSubtitleForBurn(ffmpeg, source, tc.track); err != nil || opts.EmbeddedSubtitle == nil {
-					t.Fatalf("select embedded subtitle: %v", err)
-				}
-			}
-			start := chromecastHLSStart(tc.segment)
-			h, err := StartChromecastHLS(ChromecastHLSConfig{Input: source, Duration: tc.duration, Options: opts, StartSeconds: start})
+	for _, clip := range captionClips(t, ffmpeg) {
+		t.Run(clip.name, func(t *testing.T) {
+			h, err := StartChromecastHLS(ChromecastHLSConfig{Input: clip.source, Duration: clip.duration, Options: clip.options(ffmpeg), StartSeconds: clip.seek})
 			if err != nil {
 				t.Fatalf("StartChromecastHLS: %v", err)
 			}
 			t.Cleanup(h.Close)
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
-			path, err := h.segment(ctx, tc.segment)
+			path, err := h.segment(ctx, chromecastHLSSegmentAt(clip.seek))
 			if err != nil {
 				t.Fatalf("segment: %v", err)
 			}
-			media := playableSegment(t, h, path)
-			for at, want := range tc.visible {
-				frame, err := exec.Command(ffmpeg, "-loglevel", "error", "-i", media, "-ss", strconv.FormatFloat(at-float64(start), 'f', -1, 64),
-					"-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-").Output()
-				if err != nil || len(frame) == 0 {
-					t.Fatalf("decode frame at %vs: %v", at, err)
-				}
-				if visible := slices.Max(frame) > 150; visible != want {
-					t.Fatalf("caption at %vs: visible = %v, want %v", at, visible, want)
-				}
-			}
+			clip.requireCaptions(t, ffmpeg, playableSegment(t, h, path))
 		})
 	}
 }

@@ -86,6 +86,11 @@ func serveDLNATranscodedStream(ctx context.Context, w io.Writer, input any, ff *
 	if err != nil {
 		return err
 	}
+	if in != "pipe:0" && seekSeconds > 0 {
+		if err := burn.matchCopyTS(ctx, ffmpegPath, input, in); err != nil && logger != nil {
+			logger.WarnContext(ctx, "subtitles may be off after the seek", "error", err)
+		}
+	}
 	correction := probeVideoSync(ctx, ffmpegPath, input, in, logger)
 	buildArgs := func(plan videoEncoderPlan, hw string) []string {
 		copyTS := (in != "pipe:0" && seekSeconds > 0) || burn.overlay != ""

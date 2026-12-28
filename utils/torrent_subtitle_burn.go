@@ -39,7 +39,27 @@ type subtitleBurn struct {
 	// outputSeek is the source second at video time 0 when the output is not
 	// in container time (-copyts): subtitles shift there instead.
 	outputSeek int
+	// external subtitles count from the start of the media, which is at
+	// mediaStart in container time (matchCopyTS).
+	external   bool
+	mediaStart float64
 	cleanup    func()
+}
+
+// matchCopyTS prepares external subtitles for video in container time
+// (-copyts). Embedded ones share that already.
+func (b *subtitleBurn) matchCopyTS(ctx context.Context, ffmpegPath string, input any, in string) error {
+	if !b.external {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, videoSyncProbeTimeout)
+	defer cancel()
+	start, err := formatTimeContext(ctx, ffmpegPath, input, in, "start_time")
+	if err != nil {
+		return fmt.Errorf("matchCopyTS: %w", err)
+	}
+	b.mediaStart = start
+	return nil
 }
 
 // fromZero matches subtitles to video starting at 0 at source second seek.
@@ -111,6 +131,7 @@ func prepareSubtitleBurn(ctx context.Context, opts *TranscodeOptions) (*subtitle
 		if err != nil {
 			burn.cleanup()
 		}
+		burn.external = burn.filter != ""
 		return burn, err
 	}
 	return prepareWindowedSubtitleBurn(ctx, opts, opts.TorrentSource, -1)
@@ -234,11 +255,14 @@ func (b *subtitleBurn) enabled() string {
 }
 
 // videoFilter evaluates text in its own timeline (embedded: the container's),
-// then restores the video's rebased timestamps. Seeks using -copyts already
-// share that timeline.
+// then restores the video's timestamps. Seeks using -copyts already share the
+// container's timeline.
 func (b *subtitleBurn) videoFilter(copyTS bool) string {
 	shift := b.filterOrigin + float64(b.outputSeek)
-	if copyTS || b.filter == "" || shift == 0 {
+	if copyTS {
+		shift = -b.mediaStart
+	}
+	if b.filter == "" || shift == 0 {
 		return b.filter
 	}
 	origin := strconv.FormatFloat(shift, 'f', -1, 64)

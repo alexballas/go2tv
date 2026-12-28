@@ -966,39 +966,48 @@ func (a airPlayHLSArgs) audioArgs() []string {
 }
 
 // formatDurationContext probes the container duration of an FFmpeg input.
-// Pipes are not probed: that would consume the stream FFmpeg needs.
 func formatDurationContext(ctx context.Context, ffmpegPath string, input any, in string) (float64, error) {
+	return formatTimeContext(ctx, ffmpegPath, input, in, "duration")
+}
+
+// formatTimeContext probes a time of the container in seconds: duration or
+// start_time. Pipes are not probed: that would consume the stream FFmpeg
+// needs.
+func formatTimeContext(ctx context.Context, ffmpegPath string, input any, in, name string) (float64, error) {
 	if in == "pipe:0" {
 		return 0, ErrInvalidInput
 	}
 	ffprobePath, err := ResolveFFprobePath(ffmpegPath)
 	if err != nil {
-		return 0, fmt.Errorf("formatDurationContext: %w", err)
+		return 0, fmt.Errorf("formatTimeContext: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, mediaProbeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, ffprobePath, "-loglevel", "error", "-show_entries", "format=duration", "-of", "json", in)
+	cmd := exec.CommandContext(ctx, ffprobePath, "-loglevel", "error", "-show_entries", "format="+name, "-of", "json", in)
 	setSysProcAttr(cmd)
 	cmd.WaitDelay = time.Second
 	if err := mediaProbeStdin(cmd, input, in); err != nil {
-		return 0, fmt.Errorf("formatDurationContext: %w", err)
+		return 0, fmt.Errorf("formatTimeContext: %w", err)
 	}
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
 		return 0, ctx.Err()
 	}
 	if err != nil {
-		return 0, fmt.Errorf("formatDurationContext: %w", err)
+		return 0, fmt.Errorf("formatTimeContext: %w", err)
 	}
-	var info ffprobeInfo
+	var info struct {
+		Format map[string]any `json:"format"`
+	}
 	if err := json.Unmarshal(out, &info); err != nil {
-		return 0, fmt.Errorf("formatDurationContext: %w", err)
+		return 0, fmt.Errorf("formatTimeContext: %w", err)
 	}
-	d, err := strconv.ParseFloat(info.Format.Duration, 64)
+	value, _ := info.Format[name].(string)
+	seconds, err := strconv.ParseFloat(value, 64)
 	if err != nil {
-		return 0, fmt.Errorf("formatDurationContext: %w", err)
+		return 0, fmt.Errorf("formatTimeContext: %s: %w", name, err)
 	}
-	return d, nil
+	return seconds, nil
 }
 
 const (
