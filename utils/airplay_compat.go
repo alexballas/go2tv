@@ -203,10 +203,10 @@ func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
 	if !videoOK {
 		return t.decide(false, why+": transcoding")
 	}
-	// AVI stores no presentation times: copied B-frames have none, and
-	// FFmpeg's generated ones (-fflags +genpts) follow decode order.
-	if v.Reordered && slices.Contains(s.FormatNames, "avi") {
-		return t.decide(false, "B-frames in AVI: transcoding")
+	// Copied B-frames would have no presentation times, and FFmpeg's
+	// generated ones (-fflags +genpts) follow decode order.
+	if c := airPlayNoPTSContainer(s); c != "" && v.Reordered {
+		return t.decide(false, "B-frames in "+c+": transcoding")
 	}
 
 	mp4 := airPlayMP4Container(ext, s.FormatNames)
@@ -409,6 +409,20 @@ func airPlayMP4Container(ext string, formats []string) bool {
 		return false
 	}
 	return len(formats) == 0 || slices.Contains(formats, "mov") || slices.Contains(formats, "mp4")
+}
+
+// airPlayNoPTSContainer names a container that stores no presentation times:
+// AVI, or MKV in its Video for Windows mode (old AVI converters), which in
+// practice alone gives H.264 a codec tag there. Empty for any other.
+func airPlayNoPTSContainer(s *MediaStreams) string {
+	switch {
+	case slices.Contains(s.FormatNames, "avi"):
+		return "AVI"
+	case slices.Contains(s.FormatNames, "matroska") && s.Video.Tag != "":
+		return "VFW MKV"
+	default:
+		return ""
+	}
 }
 
 // airPlayDirectAudio is audio AVPlayer decodes inside MP4/MOV. MP3 is not:
