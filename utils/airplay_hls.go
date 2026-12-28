@@ -794,7 +794,7 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 	}
 	args = append(args, "-i", a.in)
 
-	sync := a.syncFilter()
+	sync := videoSync{delay: a.d.VideoDelay}.filter(0, 0)
 	switch {
 	case !transcode:
 		args = append(args, a.maps()...)
@@ -871,16 +871,6 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 		args = append(args, a.burn.outputArgs()...)
 	}
 	return args
-}
-
-// syncFilter moves a late picture (VideoDelay) back to its sound. It comes
-// first, so subtitles are drawn on the right frames. Frames from before the
-// output start are dropped: the encoder would show them there, late again.
-func (a airPlayHLSArgs) syncFilter() string {
-	if a.d.VideoDelay <= 0 {
-		return ""
-	}
-	return fmt.Sprintf("setpts=PTS-round(%.6f/TB),trim=start=0", a.d.VideoDelay)
 }
 
 // seekArgs seeks the input so that picture and sound start together.

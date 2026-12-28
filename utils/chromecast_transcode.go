@@ -117,16 +117,25 @@ func ServeChromecastTranscodedStream(
 	if err != nil {
 		return err
 	}
+	var correction videoSync
+	if !isRawInput {
+		correction = probeVideoSync(ctx, opts.FFmpegPath, input, in, opts.Log())
+	}
 	buildArgs := func(plan videoEncoderPlan, hw string) []string {
 		copyTS := (in != "pipe:0" && opts.SeekSeconds > 0) || burn.overlay != ""
+		var start float64
+		if copyTS {
+			start = correction.origin + float64(opts.SeekSeconds)
+		}
+		sync := correction.filter(start, 0)
 		var vf string
 		switch hw {
 		case "cuda":
-			vf = cudaTranscodeScaleFilter
+			vf = joinVideoFilters(sync, cudaTranscodeScaleFilter)
 		case "vaapi":
-			vf = vaapiTranscodeScaleFilter
+			vf = joinVideoFilters(sync, vaapiTranscodeScaleFilter)
 		default:
-			vf = joinVideoFilters(burn.videoFilter(copyTS), softwareTranscodeScaleFilter, plan.filterTail)
+			vf = joinVideoFilters(sync, burn.videoFilter(copyTS), softwareTranscodeScaleFilter, plan.filterTail)
 		}
 
 		// For piped input, skip -ss parameter entirely (even -ss 0) as it can cause issues.
@@ -162,7 +171,7 @@ func ServeChromecastTranscodedStream(
 
 		args = append(args, "-i", in)
 		if burn.overlay != "" || burn.bitmap != nil {
-			args = append(args, burn.videoArgs("", softwareTranscodeScaleFilter, plan.filterTail, opts.AudioTrack)...)
+			args = append(args, burn.videoArgs(sync, softwareTranscodeScaleFilter, plan.filterTail, opts.AudioTrack)...)
 		} else {
 			args = append(args, "-vf", vf)
 			args = append(args, selectedStreamMaps(opts.AudioTrack)...)

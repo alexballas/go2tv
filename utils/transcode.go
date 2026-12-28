@@ -86,17 +86,24 @@ func serveDLNATranscodedStream(ctx context.Context, w io.Writer, input any, ff *
 	if err != nil {
 		return err
 	}
+	correction := probeVideoSync(ctx, ffmpegPath, input, in, logger)
 	buildArgs := func(plan videoEncoderPlan, hw string) []string {
 		copyTS := (in != "pipe:0" && seekSeconds > 0) || burn.overlay != ""
+		var start float64
+		if copyTS {
+			start = correction.origin + float64(seekSeconds)
+		}
+		sync := correction.filter(start, 0)
 		var vf string
 		args := []string{ffmpegPath}
 		switch hw {
 		case "cuda":
-			vf = cudaTranscodeScaleFilter
+			vf = joinVideoFilters(sync, cudaTranscodeScaleFilter)
 		case "vaapi":
-			vf = vaapiTranscodeScaleFilter
+			vf = joinVideoFilters(sync, vaapiTranscodeScaleFilter)
 		default:
 			vf = joinVideoFilters(
+				sync,
 				softwareTranscodeScaleFilter,
 				burn.videoFilter(copyTS),
 				plan.filterTail,
@@ -113,7 +120,7 @@ func serveDLNATranscodedStream(ctx context.Context, w io.Writer, input any, ff *
 
 		args = append(args, "-i", in)
 		if burn.overlay != "" || burn.bitmap != nil {
-			args = append(args, burn.videoArgs("", softwareTranscodeScaleFilter, plan.filterTail, opts.AudioTrack)...)
+			args = append(args, burn.videoArgs(sync, softwareTranscodeScaleFilter, plan.filterTail, opts.AudioTrack)...)
 		} else {
 			args = append(args, "-vf", vf)
 			args = append(args, selectedStreamMaps(opts.AudioTrack)...)

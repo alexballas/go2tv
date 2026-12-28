@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -594,33 +593,23 @@ func TestStartAirPlayHLSSourcesWithFFmpeg(t *testing.T) {
 	}
 }
 
-var (
-	blackEndLog   = regexp.MustCompile(`black_end:([0-9.]+)`)
-	silenceEndLog = regexp.MustCompile(`silence_end: ([0-9.]+)`)
-)
-
 // AVI has no presentation times, so FFmpeg shows its B-frame video late:
 // picture and sound must still play together, also after a seek.
 func TestStartAirPlayHLSKeepsAVIInSyncWithFFmpeg(t *testing.T) {
 	ffmpeg := requireFFmpegTools(t)
-	// The top half turns white as the tone starts, 4s in.
-	lavfi := []string{
-		"-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=6,drawbox=w=iw:h=ih/2:c=black:t=fill:enable='lt(n,100)',drawbox=w=iw:h=ih/2:c=white:t=fill:enable='gte(n,100)'",
-		"-f", "lavfi", "-i", "aevalsrc='if(gte(t,4),0.8*sin(2*PI*1000*t),0)':d=6:s=48000",
-	}
 	tt := []struct {
 		name  string
 		codec []string
 		seek  int
 	}{
-		{name: "h264", codec: []string{"-c:v", "libx264", "-bf", "2", "-b_strategy", "0"}},
-		{name: "h264 from a seek", codec: []string{"-c:v", "libx264", "-bf", "2", "-b_strategy", "0"}, seek: 2},
+		{name: "h264", codec: syncClipH264},
+		{name: "h264 from a seek", codec: syncClipH264, seek: 2},
 		{name: "mpeg4", codec: []string{"-c:v", "mpeg4", "-bf", "2"}},
 		{name: "mpeg4 from a seek", codec: []string{"-c:v", "mpeg4", "-bf", "2"}, seek: 2},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			source := renderTestMedia(t, ffmpeg, "source.avi", slices.Concat(lavfi, tc.codec, []string{"-g", "50", "-c:a", "ac3"})...)
+			source := renderSyncClip(t, ffmpeg, "source.avi", tc.codec...)
 			streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)
 			if err != nil {
 				t.Fatalf("probe: %v", err)
@@ -640,26 +629,7 @@ func TestStartAirPlayHLSKeepsAVIInSyncWithFFmpeg(t *testing.T) {
 			if err := job.Err(); err != nil {
 				t.Fatalf("job: %v", err)
 			}
-			out, err := exec.Command(ffmpeg, "-hide_banner", "-nostats", "-i", filepath.Join(dir, hlsStreamName),
-				"-vf", "crop=iw:ih/2:0:0,blackdetect=d=0.5", "-af", "silencedetect=n=-30dB:d=0.5", "-f", "null", "-").CombinedOutput()
-			if err != nil {
-				t.Fatalf("read output: %v: %s", err, out)
-			}
-			at := func(log *regexp.Regexp) float64 {
-				m := log.FindSubmatch(out)
-				if m == nil {
-					t.Fatalf("output lacks %s:\n%s", log, out)
-				}
-				seconds, err := strconv.ParseFloat(string(m[1]), 64)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return seconds
-			}
-			// One frame late is 40ms; AC-3 frames blur the tone by a few.
-			if picture, sound := at(blackEndLog), at(silenceEndLog); math.Abs(picture-sound) > 0.025 {
-				t.Fatalf("picture at %.3fs, sound at %.3fs", picture, sound)
-			}
+			requireInSync(t, ffmpeg, filepath.Join(dir, hlsStreamName))
 		})
 	}
 }
