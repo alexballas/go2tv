@@ -604,8 +604,8 @@ func TestStartAirPlayHLSKeepsAVIInSyncWithFFmpeg(t *testing.T) {
 	}{
 		{name: "h264", codec: syncClipH264},
 		{name: "h264 from a seek", codec: syncClipH264, seek: 2},
-		{name: "mpeg4", codec: []string{"-c:v", "mpeg4", "-bf", "2"}},
-		{name: "mpeg4 from a seek", codec: []string{"-c:v", "mpeg4", "-bf", "2"}, seek: 2},
+		{name: "mpeg4", codec: syncClipMPEG4},
+		{name: "mpeg4 from a seek", codec: syncClipMPEG4, seek: 2},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -634,34 +634,38 @@ func TestStartAirPlayHLSKeepsAVIInSyncWithFFmpeg(t *testing.T) {
 	}
 }
 
-// An AVI probes without B-frames when they only start later, e.g. an intro
-// joined to a film. It is copied, and must still play every frame in order
-// and with its sound.
+// B-frames that only start later in an AVI must still play in order and with
+// their sound, copied or transcoded.
 func TestStartAirPlayHLSOrdersLateBFramesWithFFmpeg(t *testing.T) {
 	ffmpeg := requireFFmpegTools(t)
-	if !ffmpegBSFAvailable(ffmpeg, "dts2pts") {
-		t.Skip("FFmpeg before 6.0 cannot derive presentation times")
-	}
-	intro := renderTestMedia(t, ffmpeg, "intro.avi", "-f", "lavfi", "-i", "color=black:s=320x240:r=25:d=8",
-		"-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=8", "-c:v", "libx264", "-bf", "0", "-g", "50", "-c:a", "ac3")
-	film := renderSyncClip(t, ffmpeg, "film.avi", syncClipH264...)
-	list := filepath.Join(t.TempDir(), "list.txt")
-	if err := os.WriteFile(list, fmt.Appendf(nil, "file '%s'\nfile '%s'\n", intro, film), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	source := renderTestMedia(t, ffmpeg, "source.avi", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy")
+	source := renderLateBFrames(t, ffmpeg, syncClipH264...)
 	streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)
 	if err != nil {
 		t.Fatalf("probe: %v", err)
 	}
-	if streams.Video.ReorderFrames != 0 {
-		t.Skip("this FFmpeg probes far enough to see the B-frames")
+	tt := []struct {
+		name      string
+		transcode bool
+		seek      int
+	}{
+		{name: "copy"},
+		{name: "copy from a seek before the b-frames", seek: 5},
+		{name: "copy from a seek among the b-frames", seek: 10},
+		{name: "transcode", transcode: true},
+		{name: "transcode from a seek before the b-frames", transcode: true, seek: 5},
+		{name: "transcode from a seek among the b-frames", transcode: true, seek: 10},
 	}
-	d := AirPlayDecide(AirPlayDecisionInput{Streams: streams, Ext: "avi"})
-	for _, seek := range []int{0, 5, 10} {
-		t.Run(fmt.Sprintf("from %ds", seek), func(t *testing.T) {
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			if !tc.transcode && !ffmpegBSFAvailable(ffmpeg, "dts2pts") {
+				t.Skip("FFmpeg before 6.0 cannot derive presentation times")
+			}
+			d := AirPlayDecide(AirPlayDecisionInput{Streams: streams, Ext: "avi", ForceTranscode: tc.transcode})
+			if transcode := d.Mode == AirPlayTranscode; transcode != tc.transcode {
+				t.Fatalf("decision = %s", d.Mode)
+			}
 			dir := filepath.Join(t.TempDir(), "job")
-			job, err := StartAirPlayHLS(t.Context(), source, &TranscodeOptions{FFmpegPath: ffmpeg, SeekSeconds: seek}, d, dir)
+			job, err := StartAirPlayHLS(t.Context(), source, &TranscodeOptions{FFmpegPath: ffmpeg, SeekSeconds: tc.seek}, d, dir)
 			if err != nil {
 				t.Fatalf("StartAirPlayHLS: %v", err)
 			}

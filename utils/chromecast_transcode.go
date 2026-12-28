@@ -123,11 +123,11 @@ func ServeChromecastTranscodedStream(
 	}
 	buildArgs := func(plan videoEncoderPlan, hw string) []string {
 		copyTS := (in != "pipe:0" && opts.SeekSeconds > 0) || burn.overlay != ""
-		var start float64
-		if copyTS {
-			start = correction.origin + float64(opts.SeekSeconds)
+		var seek float64
+		if in != "pipe:0" {
+			seek = float64(opts.SeekSeconds)
 		}
-		sync := correction.filter(start, 0)
+		sync := correction.filter(seek, copyTS, 0)
 		var vf string
 		switch hw {
 		case "cuda":

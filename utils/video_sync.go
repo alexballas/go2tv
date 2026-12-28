@@ -1,6 +1,9 @@
 package utils
 
 import (
+	"bufio"
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,27 +18,50 @@ import (
 	"time"
 )
 
-const videoSyncProbeTimeout = 10 * time.Second
+const (
+	videoSyncProbeTimeout = 10 * time.Second
+	// videoSyncSlack covers container times rounded to milliseconds.
+	videoSyncSlack = 0.002
+)
 
 // videoSync corrects a picture FFmpeg times later than its sound.
 type videoSync struct {
 	// delay is how late it is in seconds, 0 for most media.
 	delay float64
+	// from is the container time the picture is late from, 0 for all of it.
+	from float64
 	// origin is the container start time, which -copyts output keeps.
 	origin float64
 }
 
+// start is the first output time of a transcode from seek seconds.
+func (v videoSync) start(seek float64, copyTS bool) float64 {
+	if copyTS {
+		return v.origin + seek
+	}
+	return 0
+}
+
 // filter moves the picture back to its sound. It comes first in a chain, so
-// subtitles are drawn on the right frames. Frames before start, the first
-// output time, are dropped: the encoder would show them there, late again.
-// Frames from end on are dropped too, unless it is 0.
-func (v videoSync) filter(start, end float64) string {
+// subtitles are drawn on the right frames. Frames before the output start are
+// dropped: the encoder would show them there, late again. So are frames from
+// length seconds on, unless it is 0.
+func (v videoSync) filter(seek float64, copyTS bool, length float64) string {
 	if v.delay <= 0 {
 		return ""
 	}
-	filter := fmt.Sprintf("setpts=PTS-round(%.6f/TB),trim=start=%.6f", v.delay, start)
-	if end > 0 {
-		filter += fmt.Sprintf(":end=%.6f", end)
+	start := v.start(seek, copyTS)
+	pts := fmt.Sprintf("PTS-round(%.6f/TB)", v.delay)
+	if v.from > 0 {
+		// Filters count from the output start, -copyts from the container's.
+		// Where the delay begins, MPEG-4 decoders repeat a frame to fill it:
+		// it goes before the start, to be dropped.
+		from := v.from - v.origin - seek + start - videoSyncSlack
+		pts = fmt.Sprintf(`if(lt(T\,%.6f)\,PTS\,if(lt(T\,%.6f)\,-1000000/TB\,%s))`, from, from+v.delay, pts)
+	}
+	filter := fmt.Sprintf("setpts=%s,trim=start=%.6f", pts, start)
+	if length > 0 {
+		filter += fmt.Sprintf(":end=%.6f", start+length)
 	}
 	return filter
 }
@@ -60,6 +86,21 @@ func copyTimesArgs(ffmpegPath string, lead float64) []string {
 		"-time_base:v", "1:90000",
 		"-bsf:v", fmt.Sprintf(`dts2pts,setts=dts=DTS-min(%.6f\,0.75*(DTS-STARTDTS)*TB)/TB:pts=PTS`, lead),
 	}
+}
+
+// decodeLead is the lead of copyTimesArgs, 0 for media that needs none.
+func decodeLead(s *MediaStreams) float64 {
+	if !mayReorderLate(s) || s.Video.Codec != "h264" {
+		return 0
+	}
+	return reorderRoom / cmp.Or(s.Video.FPS, 25)
+}
+
+// mayReorderLate reports video without presentation times that may have
+// B-frames later than the probe saw.
+func mayReorderLate(s *MediaStreams) bool {
+	return s.Video != nil && s.Video.ReorderFrames == 0 && noPTSContainer(s) != "" &&
+		(s.Video.Codec == "h264" || s.Video.Codec == "mpeg4")
 }
 
 // noPTSContainer names a container that stores no presentation times: AVI,
@@ -160,5 +201,164 @@ func runVideoSyncProbe(ctx context.Context, ffmpegPath string, input any, in str
 	if start, err := strconv.ParseFloat(info.Format.StartTime, 64); err == nil {
 		v.origin = start
 	}
+	// Sampling a torrent would download pieces all over it.
+	if mayReorderLate(streams) && !isHTTPInput(in) {
+		late, err := findLateDelay(v.origin, v.origin+streams.Duration, func(at []float64) ([]delaySample, error) {
+			samples, err := sampleVideoDelay(ctx, ffprobePath, input, in, at...)
+			if err != nil || len(samples) > 1 {
+				return samples, err
+			}
+			// Old FFmpeg (4.4) decodes the first of several intervals only.
+			samples = nil
+			for _, t := range at {
+				one, err := sampleVideoDelay(ctx, ffprobePath, input, in, t)
+				if err != nil {
+					return nil, err
+				}
+				samples = append(samples, one...)
+			}
+			return samples, nil
+		})
+		if err != nil {
+			return v, fmt.Errorf("video sync: %w", err)
+		}
+		v.delay, v.from = late.delay, late.key
+	}
 	return v, nil
+}
+
+const (
+	delaySamples = 10
+	// delaySamplePackets outnumber the frames H.264 decoders hold back in
+	// practice.
+	delaySamplePackets = 12
+	// delayRounds narrow the samples tenfold each: hours to one keyframe.
+	delayRounds = 6
+)
+
+// delaySample is how late FFmpeg times the picture decoded from a keyframe.
+// Times are container times in seconds.
+type delaySample struct{ key, delay float64 }
+
+// findLateDelay finds the keyframe between start and end where the picture
+// falls behind when B-frames start later than the probe saw, e.g. a film
+// joined to an intro: the decoder starts holding frames back there and keeps
+// doing so. sample measures from the keyframes before the given times. The
+// zero sample means the picture is on time.
+//
+// Deriving the times instead (dts2pts on the input) is no option: FFmpeg
+// ends the transcode at the first frame it cannot parse.
+func findLateDelay(start, end float64, sample func(at []float64) ([]delaySample, error)) (delaySample, error) {
+	var found delaySample
+	// The probe saw the start: the picture is on time there.
+	probed := start
+	late := func(s delaySample) bool { return s.delay > 0 && s.key > probed }
+	for round := range delayRounds {
+		// The last time is just before end, for the keyframe preceding it.
+		at := make([]float64, delaySamples)
+		for i := range at {
+			at[i] = max(start+(end-start)*float64(i+1)/delaySamples-0.001, 0)
+		}
+		samples, err := sample(at)
+		if err != nil {
+			return delaySample{}, err
+		}
+		first := slices.IndexFunc(samples, late)
+		if round == 0 && (first < 0 || !slices.ContainsFunc(samples[first+1:], late)) {
+			// One late sample alone is a damaged keyframe.
+			return delaySample{}, nil
+		}
+		if first < 0 {
+			first = len(samples)
+		}
+		from, to := start, end
+		if first > 0 {
+			from = max(from, samples[first-1].key)
+		}
+		if first < len(samples) {
+			found.key = samples[first].key
+			to = found.key
+		}
+		for _, s := range samples[first:] {
+			// Samples can only read too long: where a keyframe's first
+			// B-frames refer to the frames before it, or its headers are new.
+			if late(s) && (found.delay == 0 || s.delay < found.delay) {
+				found.delay = s.delay
+			}
+		}
+		if from == start && to == end {
+			// No keyframe in between.
+			break
+		}
+		start, end = from, to
+	}
+	return found, nil
+}
+
+// sampleVideoDelay decodes a few frames from the keyframe before each time.
+// The first frame out is the keyframe, timed when the decoder let it go.
+func sampleVideoDelay(ctx context.Context, ffprobePath string, input any, in string, at ...float64) ([]delaySample, error) {
+	intervals := make([]string, len(at))
+	for i, t := range at {
+		intervals[i] = fmt.Sprintf("%.6f%%+#%d", t, delaySamplePackets)
+	}
+	cmd := exec.CommandContext(ctx, ffprobePath, "-loglevel", "error", "-select_streams", "V:0",
+		"-read_intervals", strings.Join(intervals, ","),
+		"-show_entries", "packet=dts_time,flags:frame=best_effort_timestamp_time", "-of", "compact", in)
+	setSysProcAttr(cmd)
+	cmd.WaitDelay = time.Second
+	if err := mediaProbeStdin(cmd, input, in); err != nil {
+		return nil, fmt.Errorf("sampleVideoDelay: %w", err)
+	}
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("sampleVideoDelay: %w", err)
+	}
+	return parseDelaySamples(out), nil
+}
+
+// parseDelaySamples reads "packet|dts_time=8.0|flags=K__" and
+// "frame|best_effort_timestamp_time=8.08" lines, delaySamplePackets packets
+// for each sample. Samples without a decoded keyframe are left out.
+func parseDelaySamples(out []byte) []delaySample {
+	var samples []delaySample
+	var key, last float64
+	packets, waiting := 0, false
+	scanner := bufio.NewScanner(bytes.NewReader(out))
+	for scanner.Scan() {
+		section, rest, _ := strings.Cut(scanner.Text(), "|")
+		var at float64
+		var err error
+		keyframe := false
+		for field := range strings.SplitSeq(rest, "|") {
+			switch name, value, _ := strings.Cut(field, "="); name {
+			case "dts_time", "best_effort_timestamp_time":
+				at, err = strconv.ParseFloat(value, 64)
+			case "flags":
+				keyframe = strings.HasPrefix(value, "K")
+			}
+		}
+		if err != nil {
+			continue
+		}
+		switch section {
+		case "packet":
+			if packets == delaySamplePackets || at < last {
+				packets = 0
+			}
+			if packets == 0 {
+				key, waiting = at, keyframe
+			}
+			packets, last = packets+1, at
+		case "frame":
+			if waiting {
+				samples = append(samples, delaySample{key: key, delay: max(at-key, 0)})
+				waiting = false
+			}
+		}
+	}
+	return samples
 }

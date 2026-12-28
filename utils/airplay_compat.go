@@ -95,6 +95,9 @@ type AirPlayDecision struct {
 	// VideoDelay is how many seconds late FFmpeg times the decoded picture
 	// of a transcoded source without presentation times.
 	VideoDelay float64
+	// FindVideoDelay: the picture of a transcode may only fall behind later
+	// on, which takes a look into the source (probeVideoSync).
+	FindVideoDelay bool
 	// DecodeLead is set for copied H.264 without presentation times: FFmpeg
 	// derives them (copyTimesArgs), decoding this many seconds ahead.
 	DecodeLead float64
@@ -234,9 +237,7 @@ func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
 	// Video copies into fMP4 HLS.
 	d := AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, VideoTag: tag, WebVTT: webVTT, HDR: t.hdr}
 	setAirPlayAudio(&d, s, audio, audioNum, false)
-	if v.Codec == "h264" && noPTSContainer(s) != "" {
-		d.DecodeLead = reorderRoom / cmp.Or(v.FPS, 25)
-	}
+	d.DecodeLead = decodeLead(s)
 	switch {
 	case webVTT:
 		d.Reason = "Subtitles: remuxing to HLS with WebVTT"
@@ -482,6 +483,7 @@ func (t airPlayTranscoder) decide(encodeAudio bool, reason string) AirPlayDecisi
 	if t.s != nil && t.s.Video != nil {
 		d.Deinterlace = airPlayInterlaced(t.s.Video.FieldOrder)
 		d.VideoDelay = videoDelay(t.s)
+		d.FindVideoDelay = mayReorderLate(t.s)
 	}
 	switch {
 	case t.keepHDR:

@@ -994,11 +994,8 @@ func (a chromecastHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 	length := strconv.Itoa(chromecastHLSStart(a.first+a.count) - seek)
 	overlay := a.burn.overlay != "" || a.burn.bitmap != nil
 	copyTS := a.copyTS()
-	// The run's first output time, and its end where only filters know it.
-	var start, end float64
-	if copyTS {
-		start = a.origin + float64(seek)
-	}
+	// The run's length where only filters can end it.
+	var cut float64
 
 	// The progress file lets the run notice an encoder that never cuts.
 	args := []string{a.ffmpeg, "-hide_banner", "-nostats", "-progress", chromecastHLSProgress}
@@ -1011,9 +1008,8 @@ func (a chromecastHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 		case a.bounded && a.videoSync.delay > 0:
 			// An input -t counts the late picture times: read past the end
 			// for the last frames, and cut picture and sound there.
-			seconds := float64(chromecastHLSStart(a.first+a.count) - seek)
-			end = start + seconds
-			args = append(args, "-t", strconv.FormatFloat(seconds+a.videoSync.delay, 'f', 6, 64))
+			cut = float64(chromecastHLSStart(a.first+a.count) - seek)
+			args = append(args, "-t", strconv.FormatFloat(cut+a.videoSync.delay, 'f', 6, 64))
 		case a.bounded:
 			args = append(args, "-t", length)
 		}
@@ -1022,7 +1018,7 @@ func (a chromecastHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 	args = append(args, transcodeInputArgs(plan, hw)...)
 	args = append(args, "-i", a.in)
 
-	sync := a.videoSync.filter(start, end)
+	sync := a.videoSync.filter(float64(seek), copyTS, cut)
 	if overlay {
 		args = append(args, a.burn.videoArgs(sync, softwareTranscodeScaleFilter, plan.filterTail, a.track)...)
 	} else {
@@ -1051,8 +1047,8 @@ func (a chromecastHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 			break
 		}
 	}
-	if end > 0 {
-		args = append(args, "-af", fmt.Sprintf("atrim=end=%.6f", end))
+	if cut > 0 {
+		args = append(args, "-af", fmt.Sprintf("atrim=end=%.6f", a.videoSync.start(float64(seek), copyTS)+cut))
 	}
 	args = append(args,
 		"-force_key_frames", a.keyframes(),

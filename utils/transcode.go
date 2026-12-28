@@ -89,11 +89,11 @@ func serveDLNATranscodedStream(ctx context.Context, w io.Writer, input any, ff *
 	correction := probeVideoSync(ctx, ffmpegPath, input, in, logger)
 	buildArgs := func(plan videoEncoderPlan, hw string) []string {
 		copyTS := (in != "pipe:0" && seekSeconds > 0) || burn.overlay != ""
-		var start float64
-		if copyTS {
-			start = correction.origin + float64(seekSeconds)
+		var seek float64
+		if in != "pipe:0" {
+			seek = float64(seekSeconds)
 		}
-		sync := correction.filter(start, 0)
+		sync := correction.filter(seek, copyTS, 0)
 		var vf string
 		args := []string{ffmpegPath}
 		switch hw {

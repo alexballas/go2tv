@@ -373,8 +373,13 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 		a.catchup = a.pace && ffmpegOptionAvailable(opts.FFmpegPath, "readrate_catchup")
 	}
 	a.segmentOptions = hlsSegmentOptionsFlag(opts.FFmpegPath)
-	if !transcode {
+	switch {
+	case !transcode:
 		a.copyTimes = copyTimesArgs(opts.FFmpegPath, d.DecodeLead)
+	case d.FindVideoDelay:
+		a.videoSync = probeVideoSync(jobCtx, opts.FFmpegPath, input, in, logger)
+	default:
+		a.videoSync.delay = d.VideoDelay
 	}
 
 	if transcode && d.Burn {
@@ -764,6 +769,8 @@ type airPlayHLSArgs struct {
 	// copyTimes times a copied picture that has no presentation times
 	// (d.DecodeLead), nil if that is not needed or available.
 	copyTimes []string
+	// videoSync corrects a transcoded picture without them.
+	videoSync videoSync
 	// deint is the software deinterlacer of interlaced transcodes, "" for
 	// progressive sources; GPU paths use their own variant.
 	deint string
@@ -800,7 +807,7 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 	}
 	args = append(args, "-i", a.in)
 
-	sync := videoSync{delay: a.d.VideoDelay}.filter(0, 0)
+	sync := a.videoSync.filter(float64(a.seek), false, 0)
 	switch {
 	case !transcode:
 		args = append(args, a.maps()...)
