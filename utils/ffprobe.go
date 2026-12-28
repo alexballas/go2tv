@@ -447,6 +447,9 @@ type VideoStream struct {
 	// DVProfile is the Dolby Vision profile, 0 without a DOVI record.
 	DVProfile int
 	FPS       float64
+	// Reordered: the stream has B-frames, so frames are not stored in
+	// display order.
+	Reordered bool
 }
 
 // HDR reports a PQ (HDR10) or HLG transfer.
@@ -494,6 +497,7 @@ type ffprobeStreams struct {
 		Height           int    `json:"height"`
 		AvgFrameRate     string `json:"avg_frame_rate"`
 		RFrameRate       string `json:"r_frame_rate"`
+		HasBFrames       int    `json:"has_b_frames"`
 		Channels         int    `json:"channels"`
 		SampleRate       string `json:"sample_rate"`
 		Disposition      struct {
@@ -700,6 +704,7 @@ func parseMediaStreams(output []byte) (*MediaStreams, error) {
 				Height:        s.Height,
 				BitDepth:      videoBitDepth(s.BitsPerRawSample, s.PixFmt),
 				FPS:           frameRate(s.AvgFrameRate),
+				Reordered:     s.HasBFrames > 0,
 			}
 			if v.FPS == 0 {
 				v.FPS = frameRate(s.RFrameRate)

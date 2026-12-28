@@ -35,39 +35,39 @@ func TestParseMediaStreams(t *testing.T) {
 		},
 		{
 			fixture: "h264_aac.mp4",
-			video:   &VideoStream{Codec: "h264", Tag: "avc1", Profile: "High", PixFmt: "yuv420p", FieldOrder: "progressive", Level: 13, BitDepth: 8, Width: 320, Height: 240, FPS: 25},
+			video:   &VideoStream{Codec: "h264", Tag: "avc1", Profile: "High", PixFmt: "yuv420p", FieldOrder: "progressive", Level: 13, BitDepth: 8, Width: 320, Height: 240, FPS: 25, Reordered: true},
 			audio:   []AudioStream{{Index: 1, Codec: "aac", Channels: 1, SampleRate: 48000, Default: true}},
 			formats: "mov",
 		},
 		{
 			// HEVC lacks bits_per_raw_sample; depth comes from pix_fmt.
 			fixture: "hevc_hvc1_eac3.mp4",
-			video:   &VideoStream{Codec: "hevc", Tag: "hvc1", Profile: "Main 10", PixFmt: "yuv420p10le", FieldOrder: "progressive", Level: 60, BitDepth: 10, Width: 320, Height: 240, FPS: 25},
+			video:   &VideoStream{Codec: "hevc", Tag: "hvc1", Profile: "Main 10", PixFmt: "yuv420p10le", FieldOrder: "progressive", Level: 60, BitDepth: 10, Width: 320, Height: 240, FPS: 25, Reordered: true},
 			audio:   []AudioStream{{Index: 1, Codec: "eac3", Channels: 6, SampleRate: 48000, Default: true}},
 			formats: "mp4",
 		},
 		{
 			// Matroska placeholder tags are dropped.
 			fixture: "mkv_h264_dts.mkv",
-			video:   &VideoStream{Codec: "h264", Profile: "High", PixFmt: "yuv420p", FieldOrder: "progressive", Level: 13, BitDepth: 8, Width: 320, Height: 240, FPS: 25},
+			video:   &VideoStream{Codec: "h264", Profile: "High", PixFmt: "yuv420p", FieldOrder: "progressive", Level: 13, BitDepth: 8, Width: 320, Height: 240, FPS: 25, Reordered: true},
 			audio:   []AudioStream{{Index: 1, Codec: "dts", Channels: 2, SampleRate: 48000}},
 			formats: "matroska",
 		},
 		{
 			fixture: "interlaced.ts",
-			video:   &VideoStream{Codec: "h264", Profile: "High", PixFmt: "yuv420p", FieldOrder: "tt", Level: 21, BitDepth: 8, Width: 320, Height: 240, FPS: 25},
+			video:   &VideoStream{Codec: "h264", Profile: "High", PixFmt: "yuv420p", FieldOrder: "tt", Level: 21, BitDepth: 8, Width: 320, Height: 240, FPS: 25, Reordered: true},
 			audio:   []AudioStream{{Index: 1, Codec: "aac", Channels: 1, SampleRate: 48000}},
 			formats: "mpegts",
 		},
 		{
 			fixture: "dv7.mkv",
-			video:   &VideoStream{Codec: "hevc", Profile: "Main 10", PixFmt: "yuv420p10le", FieldOrder: "progressive", ColorTransfer: "smpte2084", Level: 60, BitDepth: 10, Width: 3840, Height: 2160, DVProfile: 7, FPS: 25},
+			video:   &VideoStream{Codec: "hevc", Profile: "Main 10", PixFmt: "yuv420p10le", FieldOrder: "progressive", ColorTransfer: "smpte2084", Level: 60, BitDepth: 10, Width: 3840, Height: 2160, DVProfile: 7, FPS: 25, Reordered: true},
 			audio:   []AudioStream{{Index: 1, Codec: "truehd", Channels: 8, SampleRate: 48000}},
 			formats: "matroska",
 		},
 		{
 			fixture: "hdr10.mkv",
-			video:   &VideoStream{Codec: "hevc", Profile: "Main 10", PixFmt: "yuv420p10le", FieldOrder: "progressive", ColorTransfer: "smpte2084", Level: 60, BitDepth: 10, Width: 320, Height: 240, FPS: 25},
+			video:   &VideoStream{Codec: "hevc", Profile: "Main 10", PixFmt: "yuv420p10le", FieldOrder: "progressive", ColorTransfer: "smpte2084", Level: 60, BitDepth: 10, Width: 320, Height: 240, FPS: 25, Reordered: true},
 			audio:   []AudioStream{{Index: 1, Codec: "ac3", Channels: 2, SampleRate: 48000}},
 			formats: "matroska",
 		},
