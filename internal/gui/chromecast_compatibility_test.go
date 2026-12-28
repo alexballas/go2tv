@@ -257,6 +257,9 @@ func newCheckedSkipTest(t *testing.T, selected string) (s *FyneScreen, conn *cas
 		t.Fatal(err)
 	}
 	s.ffmpegPath, entered, release = torrentTestBlockedProbe(t)
+	// A last check may still start its probe, which writes to a folder that
+	// is removed before the screen's own cleanup waits.
+	t.Cleanup(func() { s.workers.stop(); s.workers.wait() })
 	script := "#!/bin/sh\n" + torrentTestProbeGate + `printf '%s' '{"format":{"format_name":"avi"},"streams":[{"codec_type":"video","codec_name":"mpeg4"}]}'` + "\n"
 	if err := os.WriteFile(filepath.Join(filepath.Dir(s.ffmpegPath), "ffprobe"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
