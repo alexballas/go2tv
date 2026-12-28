@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -726,10 +725,6 @@ type chromecastHLSFFmpeg struct {
 	// segmentOptions is the hls muxer option passing fMP4 movflags.
 	segmentOptions string
 
-	// origin is the container start time, probed for -copyts runs.
-	originOnce sync.Once
-	origin     float64
-
 	videoSyncOnce sync.Once
 	videoSync     videoSync
 }
@@ -758,6 +753,7 @@ func (f *chromecastHLSFFmpeg) run(ctx context.Context, runDir string, first, cou
 	if err != nil {
 		opts.LogError("chromecastHLS", "subtitle burn-in skipped", err)
 	}
+	burn.fromZero(opts.SeekSeconds)
 
 	f.job.mu.Lock()
 	encoder := f.job.encoder
@@ -783,10 +779,6 @@ func (f *chromecastHLSFFmpeg) run(ctx context.Context, runDir string, first, cou
 		segmentOptions: f.segmentOptions,
 		// The last run reads to the end of the media.
 		bounded: first+count < f.job.segments,
-	}
-	if args.copyTS() {
-		f.originOnce.Do(func() { f.origin = formatStartTime(ctx, opts.FFmpegPath, f.in) })
-		args.origin = f.origin
 	}
 	wrote := func() bool { return chromecastHLSWritten(runDir, first, collected) > first }
 	last := *encoder
@@ -924,36 +916,6 @@ func ffmpegProgressFrames(path string) int {
 	return frames
 }
 
-// formatStartTime probes the container start time in seconds, 0 if unknown.
-func formatStartTime(ctx context.Context, ffmpegPath, in string) float64 {
-	ffprobePath, err := ResolveFFprobePath(ffmpegPath)
-	if err != nil {
-		return 0
-	}
-	ctx, cancel := context.WithTimeout(ctx, mediaProbeTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, ffprobePath, "-loglevel", "error", "-show_entries", "format=start_time", "-of", "json", in)
-	setSysProcAttr(cmd)
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
-	if err != nil {
-		return 0
-	}
-	var info struct {
-		Format struct {
-			StartTime string `json:"start_time"`
-		} `json:"format"`
-	}
-	if err := json.Unmarshal(out, &info); err != nil {
-		return 0
-	}
-	start, err := strconv.ParseFloat(info.Format.StartTime, 64)
-	if err != nil {
-		return 0
-	}
-	return start
-}
-
 // chromecastHLSArgs builds the FFmpeg command of one run.
 type chromecastHLSArgs struct {
 	ffmpeg string
@@ -965,15 +927,7 @@ type chromecastHLSArgs struct {
 	// bounded stops the run after count segments.
 	bounded        bool
 	segmentOptions string
-	// origin is the container start time -copyts output carries.
-	origin    float64
-	videoSync videoSync
-}
-
-// copyTS: burn-in matches subtitles in container time, as the progressive
-// transcode does.
-func (a chromecastHLSArgs) copyTS() bool {
-	return a.burn.enabled() != "" && (a.first > 0 || a.burn.overlay != "")
+	videoSync      videoSync
 }
 
 // keyframes forces a keyframe at each segment start, counted from the first
@@ -991,34 +945,20 @@ func (a chromecastHLSArgs) keyframes() string {
 
 func (a chromecastHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 	seek := chromecastHLSStart(a.first)
-	length := strconv.Itoa(chromecastHLSStart(a.first+a.count) - seek)
 	overlay := a.burn.overlay != "" || a.burn.bitmap != nil
-	copyTS := a.copyTS()
-	// The run's length where only filters can end it.
-	var cut float64
 
 	// The progress file lets the run notice an encoder that never cuts.
 	args := []string{a.ffmpeg, "-hide_banner", "-nostats", "-progress", chromecastHLSProgress}
 	if seek > 0 {
 		args = append(args, "-ss", strconv.Itoa(seek))
 	}
-	if copyTS {
-		// With -copyts an output -t counts from 0, not from the seek.
-		switch {
-		case a.bounded && a.videoSync.delay > 0:
-			// An input -t counts the late picture times: read past the end
-			// for the last frames, and cut picture and sound there.
-			cut = float64(chromecastHLSStart(a.first+a.count) - seek)
-			args = append(args, "-t", strconv.FormatFloat(cut+a.videoSync.delay, 'f', 6, 64))
-		case a.bounded:
-			args = append(args, "-t", length)
-		}
-		args = append(args, "-copyts")
-	}
 	args = append(args, transcodeInputArgs(plan, hw)...)
 	args = append(args, "-i", a.in)
 
-	sync := a.videoSync.filter(float64(seek), copyTS, cut)
+	// The run starts at 0, burn-in included (subtitleBurn.fromZero): FFmpeg
+	// then fills up to a picture that comes late, e.g. from a damaged
+	// keyframe. With -copyts every segment after it would start late.
+	sync := a.videoSync.filter(float64(seek), false)
 	if overlay {
 		args = append(args, a.burn.videoArgs(sync, softwareTranscodeScaleFilter, plan.filterTail, a.track)...)
 	} else {
@@ -1029,7 +969,7 @@ func (a chromecastHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 		case "vaapi":
 			vf = joinVideoFilters(sync, vaapiTranscodeScaleFilter)
 		default:
-			vf = joinVideoFilters(sync, a.burn.videoFilter(copyTS), softwareTranscodeScaleFilter, plan.filterTail)
+			vf = joinVideoFilters(sync, a.burn.videoFilter(false), softwareTranscodeScaleFilter, plan.filterTail)
 		}
 		args = append(args, "-vf", vf)
 		args = append(args, selectedStreamMaps(a.track)...)
@@ -1047,9 +987,6 @@ func (a chromecastHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 			break
 		}
 	}
-	if cut > 0 {
-		args = append(args, "-af", fmt.Sprintf("atrim=end=%.6f", a.videoSync.start(float64(seek), copyTS)+cut))
-	}
 	args = append(args,
 		"-force_key_frames", a.keyframes(),
 		"-c:a", "aac",
@@ -1059,16 +996,12 @@ func (a chromecastHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 		"-map_chapters", "-1",
 	)
 
-	// Output times are source positions: the seek, or for -copyts the
-	// container's own times less its start.
-	offset := float64(seek)
-	if copyTS {
-		offset = -a.origin
-	} else if a.bounded {
-		args = append(args, "-t", length)
+	if a.bounded {
+		args = append(args, "-t", strconv.Itoa(chromecastHLSStart(a.first+a.count)-seek))
 	}
-	if offset != 0 {
-		args = append(args, "-output_ts_offset", strconv.FormatFloat(offset, 'f', -1, 64))
+	if seek > 0 {
+		// Output times are source positions.
+		args = append(args, "-output_ts_offset", strconv.Itoa(seek))
 	}
 	return append(append(args,
 		// Negative B-frame decode times of the run at 0 must not shift it

@@ -127,7 +127,7 @@ func ServeChromecastTranscodedStream(
 		if in != "pipe:0" {
 			seek = float64(opts.SeekSeconds)
 		}
-		sync := correction.filter(seek, copyTS, 0)
+		sync := correction.filter(seek, copyTS)
 		var vf string
 		switch hw {
 		case "cuda":

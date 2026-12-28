@@ -93,7 +93,7 @@ func serveDLNATranscodedStream(ctx context.Context, w io.Writer, input any, ff *
 		if in != "pipe:0" {
 			seek = float64(seekSeconds)
 		}
-		sync := correction.filter(seek, copyTS, 0)
+		sync := correction.filter(seek, copyTS)
 		var vf string
 		args := []string{ffmpegPath}
 		switch hw {

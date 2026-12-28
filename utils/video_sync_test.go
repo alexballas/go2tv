@@ -277,6 +277,7 @@ func TestChromecastHLSRunCoversItsSegmentsWithFFmpeg(t *testing.T) {
 				t.Skipf("cannot burn subtitles: %v", err)
 			}
 			t.Cleanup(burn.cleanup)
+			burn.fromZero(chromecastHLSStart(tc.segment))
 			args := chromecastHLSArgs{
 				ffmpeg: ffmpeg, in: tc.source, first: tc.segment, count: 1, bounded: true, burn: burn,
 				videoSync:      probeVideoSync(t.Context(), ffmpeg, tc.source, tc.source, nil),

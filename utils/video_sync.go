@@ -34,23 +34,18 @@ type videoSync struct {
 	origin float64
 }
 
-// start is the first output time of a transcode from seek seconds.
-func (v videoSync) start(seek float64, copyTS bool) float64 {
-	if copyTS {
-		return v.origin + seek
-	}
-	return 0
-}
-
 // filter moves the picture back to its sound. It comes first in a chain, so
 // subtitles are drawn on the right frames. Frames before the output start are
-// dropped: the encoder would show them there, late again. So are frames from
-// length seconds on, unless it is 0.
-func (v videoSync) filter(seek float64, copyTS bool, length float64) string {
+// dropped: the encoder would show them there, late again. seek is where the
+// transcode starts.
+func (v videoSync) filter(seek float64, copyTS bool) string {
 	if v.delay <= 0 {
 		return ""
 	}
-	start := v.start(seek, copyTS)
+	var start float64
+	if copyTS {
+		start = v.origin + seek
+	}
 	pts := fmt.Sprintf("PTS-round(%.6f/TB)", v.delay)
 	if v.from > 0 {
 		// Filters count from the output start, -copyts from the container's.
@@ -59,11 +54,7 @@ func (v videoSync) filter(seek float64, copyTS bool, length float64) string {
 		from := v.from - v.origin - seek + start - videoSyncSlack
 		pts = fmt.Sprintf(`if(lt(T\,%.6f)\,PTS\,if(lt(T\,%.6f)\,-1000000/TB\,%s))`, from, from+v.delay, pts)
 	}
-	filter := fmt.Sprintf("setpts=%s,trim=start=%.6f", pts, start)
-	if length > 0 {
-		filter += fmt.Sprintf(":end=%.6f", start+length)
-	}
-	return filter
+	return fmt.Sprintf("setpts=%s,trim=start=%.6f", pts, start)
 }
 
 // reorderRoom is how many frames copyTimesArgs decodes ahead: B-frame

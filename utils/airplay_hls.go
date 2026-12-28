@@ -807,7 +807,7 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 	}
 	args = append(args, "-i", a.in)
 
-	sync := a.videoSync.filter(float64(a.seek), false, 0)
+	sync := a.videoSync.filter(float64(a.seek), false)
 	switch {
 	case !transcode:
 		args = append(args, a.maps()...)
