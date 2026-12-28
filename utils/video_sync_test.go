@@ -58,6 +58,35 @@ func requireInSync(t *testing.T, ffmpeg, media string) {
 	}
 }
 
+// requireEvenFrames checks that decoded frames are shown in order, one every
+// 1/fps: wrong B-frame times play as judder.
+func requireEvenFrames(t *testing.T, ffmpeg, media string, fps float64) {
+	t.Helper()
+	ffprobe, err := ResolveFFprobePath(ffmpeg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(ffprobe, "-v", "error", "-select_streams", "v:0",
+		"-show_entries", "frame=pts_time", "-of", "csv=p=0", media).Output()
+	if err != nil {
+		t.Fatalf("ffprobe: %v", err)
+	}
+	var last float64
+	for i, field := range strings.Fields(string(out)) {
+		pts, err := strconv.ParseFloat(strings.Trim(field, ","), 64)
+		if err != nil {
+			t.Fatalf("frame %d has no time: %v", i, err)
+		}
+		if gap := pts - last; i > 0 && math.Abs(gap-1/fps) > 0.002 {
+			t.Fatalf("frame %d is shown %.3fs after the one before, want %.3fs", i, gap, 1/fps)
+		}
+		last = pts
+	}
+	if last == 0 {
+		t.Fatal("no frames")
+	}
+}
+
 // DLNA and Chromecast transcodes of AVI must play picture and sound
 // together too, from a path or an open file (server mode, Android).
 func TestServeTranscodedAVIInSyncWithFFmpeg(t *testing.T) {

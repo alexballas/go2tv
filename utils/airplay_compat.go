@@ -95,6 +95,9 @@ type AirPlayDecision struct {
 	// VideoDelay is how many seconds late FFmpeg times the decoded picture
 	// of a transcoded source without presentation times.
 	VideoDelay float64
+	// DecodeLead is set for copied H.264 without presentation times: FFmpeg
+	// derives them (copyTimesArgs), decoding this many seconds ahead.
+	DecodeLead float64
 	// WebVTT adds an HLS WebVTT rendition; select it with SelectSubtitle(0).
 	WebVTT bool
 	// HDR is the PQ/HLG transfer kept in HLS output (smpte2084 or
@@ -207,7 +210,8 @@ func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
 		return t.decide(false, why+": transcoding")
 	}
 	// Copied B-frames would have no presentation times, and FFmpeg's
-	// generated ones (-fflags +genpts) follow decode order.
+	// generated ones (-fflags +genpts) follow decode order. The probe sees
+	// only the first frames: DecodeLead covers later B-frames.
 	if c := noPTSContainer(s); c != "" && v.ReorderFrames > 0 {
 		return t.decide(false, "B-frames in "+c+": transcoding")
 	}
@@ -230,6 +234,9 @@ func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
 	// Video copies into fMP4 HLS.
 	d := AirPlayDecision{Mode: AirPlayRemux, VideoCopy: true, VideoTag: tag, WebVTT: webVTT, HDR: t.hdr}
 	setAirPlayAudio(&d, s, audio, audioNum, false)
+	if v.Codec == "h264" && noPTSContainer(s) != "" {
+		d.DecodeLead = reorderRoom / cmp.Or(v.FPS, 25)
+	}
 	switch {
 	case webVTT:
 		d.Reason = "Subtitles: remuxing to HLS with WebVTT"

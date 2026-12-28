@@ -40,6 +40,28 @@ func (v videoSync) filter(start, end float64) string {
 	return filter
 }
 
+// reorderRoom is how many frames copyTimesArgs decodes ahead: B-frame
+// pyramids need 2 or 3.
+const reorderRoom = 3
+
+// copyTimesArgs gives copied H.264 the presentation times its container
+// lacks, from the picture order in the stream. A B-frame is shown before the
+// frames it refers to, so decoding must run lead seconds ahead. It gets there
+// over the first frames: starting ahead would delay the sound by an edit
+// list, which players need not honor. The finer time base makes room for
+// that; setts can set one itself, but its units differ between versions.
+// nil without a lead or before FFmpeg 6.0, which shows B-frames in decode
+// order.
+func copyTimesArgs(ffmpegPath string, lead float64) []string {
+	if lead <= 0 || !ffmpegBSFAvailable(ffmpegPath, "dts2pts") || !ffmpegBSFAvailable(ffmpegPath, "setts") {
+		return nil
+	}
+	return []string{
+		"-time_base:v", "1:90000",
+		"-bsf:v", fmt.Sprintf(`dts2pts,setts=dts=DTS-min(%.6f\,0.75*(DTS-STARTDTS)*TB)/TB:pts=PTS`, lead),
+	}
+}
+
 // noPTSContainer names a container that stores no presentation times: AVI,
 // or MKV in its Video for Windows mode (old AVI converters), which in
 // practice alone gives H.264 a codec tag there. Empty for any other.

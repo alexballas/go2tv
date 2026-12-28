@@ -634,6 +634,53 @@ func TestStartAirPlayHLSKeepsAVIInSyncWithFFmpeg(t *testing.T) {
 	}
 }
 
+// An AVI probes without B-frames when they only start later, e.g. an intro
+// joined to a film. It is copied, and must still play every frame in order
+// and with its sound.
+func TestStartAirPlayHLSOrdersLateBFramesWithFFmpeg(t *testing.T) {
+	ffmpeg := requireFFmpegTools(t)
+	if !ffmpegBSFAvailable(ffmpeg, "dts2pts") {
+		t.Skip("FFmpeg before 6.0 cannot derive presentation times")
+	}
+	intro := renderTestMedia(t, ffmpeg, "intro.avi", "-f", "lavfi", "-i", "color=black:s=320x240:r=25:d=8",
+		"-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=8", "-c:v", "libx264", "-bf", "0", "-g", "50", "-c:a", "ac3")
+	film := renderSyncClip(t, ffmpeg, "film.avi", syncClipH264...)
+	list := filepath.Join(t.TempDir(), "list.txt")
+	if err := os.WriteFile(list, fmt.Appendf(nil, "file '%s'\nfile '%s'\n", intro, film), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	source := renderTestMedia(t, ffmpeg, "source.avi", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy")
+	streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if streams.Video.ReorderFrames != 0 {
+		t.Skip("this FFmpeg probes far enough to see the B-frames")
+	}
+	d := AirPlayDecide(AirPlayDecisionInput{Streams: streams, Ext: "avi"})
+	for _, seek := range []int{0, 5, 10} {
+		t.Run(fmt.Sprintf("from %ds", seek), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "job")
+			job, err := StartAirPlayHLS(t.Context(), source, &TranscodeOptions{FFmpegPath: ffmpeg, SeekSeconds: seek}, d, dir)
+			if err != nil {
+				t.Fatalf("StartAirPlayHLS: %v", err)
+			}
+			t.Cleanup(func() { _ = job.Close() })
+			select {
+			case <-job.Done():
+			case <-time.After(time.Minute):
+				t.Fatal("job did not finish")
+			}
+			if err := job.Err(); err != nil {
+				t.Fatalf("job: %v", err)
+			}
+			output := filepath.Join(dir, hlsStreamName)
+			requireEvenFrames(t, ffmpeg, output, 25)
+			requireInSync(t, ffmpeg, output)
+		})
+	}
+}
+
 // HDR output must reach the receiver as the media playlist with its PQ
 // signaling intact; SDR output as the master, with no HDR tags left.
 func TestStartAirPlayHLSHDRWithFFmpeg(t *testing.T) {

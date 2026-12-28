@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -106,6 +107,26 @@ func ffmpegFilterSet(ffmpegPath string) (map[string]struct{}, error) {
 // report false: FFmpeg exits on unknown options.
 func ffmpegOptionAvailable(ffmpegPath, name string) bool {
 	return ffmpegHelpOptionAvailable(ffmpegPath, "long", name)
+}
+
+// ffmpegBSFAvailable reports whether the FFmpeg build has the bitstream
+// filter name. Probe failures report false: FFmpeg exits on unknown ones.
+func ffmpegBSFAvailable(ffmpegPath, name string) bool {
+	key := ffmpegPath + "|bsf|" + name
+	if cached, ok := ffmpegOptionCache.Load(key); ok {
+		return cached.(bool)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), transcodeEncoderProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffmpegPath, "-hide_banner", "-bsfs")
+	setSysProcAttr(cmd)
+	out, err := cmd.Output()
+	if err != nil || ctx.Err() != nil {
+		return false
+	}
+	ok := slices.Contains(strings.Fields(string(out)), name)
+	ffmpegOptionCache.Store(key, ok)
+	return ok
 }
 
 // ffmpegMuxerOptionAvailable reports whether the FFmpeg muxer has the
