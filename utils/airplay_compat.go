@@ -203,6 +203,11 @@ func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
 	if !videoOK {
 		return t.decide(false, why+": transcoding")
 	}
+	// AVI stores no presentation times: copied B-frames have none, and
+	// FFmpeg's generated ones (-fflags +genpts) follow decode order.
+	if v.Reordered && slices.Contains(s.FormatNames, "avi") {
+		return t.decide(false, "B-frames in AVI: transcoding")
+	}
 
 	mp4 := airPlayMP4Container(ext, s.FormatNames)
 	directTag := v.Tag == tag || (tag == "hvc1" && v.Tag == "dvh1")

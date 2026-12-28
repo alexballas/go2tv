@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -476,6 +477,7 @@ func TestStartAirPlayHLSSourcesWithFFmpeg(t *testing.T) {
 		mode   AirPlayMode
 		deint  bool
 		codecs []string
+		seek   int
 		// dolbyVision needs FFmpeg 6.1 to write dvh1 and dvcC into HLS.
 		dolbyVision bool
 	}{
@@ -497,6 +499,25 @@ func TestStartAirPlayHLSSourcesWithFFmpeg(t *testing.T) {
 			mode:   AirPlayTranscode,
 			deint:  true,
 			codecs: []string{`CODECS="avc1.`, ",mp4a.40.2"},
+		},
+		{
+			name: "avi with b-frames transcodes from the seek",
+			ext:  "avi",
+			source: func(t *testing.T) string {
+				return renderTestMedia(t, ffmpeg, "source.avi", append(lavfi, "-c:v", "libx264", "-bf", "2", "-g", "50", "-c:a", "ac3", "-shortest")...)
+			},
+			mode:   AirPlayTranscode,
+			codecs: []string{`CODECS="avc1.`, ",ac-3"},
+			seek:   1,
+		},
+		{
+			name: "avi without b-frames remuxes",
+			ext:  "avi",
+			source: func(t *testing.T) string {
+				return renderTestMedia(t, ffmpeg, "source.avi", append(lavfi, "-c:v", "libx264", "-bf", "0", "-g", "50", "-c:a", "ac3", "-shortest")...)
+			},
+			mode:   AirPlayRemux,
+			codecs: []string{`CODECS="avc1.`, ",ac-3"},
 		},
 		{
 			name: "dolby vision 5 mkv keeps its dvcC",
@@ -534,7 +555,7 @@ func TestStartAirPlayHLSSourcesWithFFmpeg(t *testing.T) {
 				t.Fatalf("decision = %s deinterlace %v (%s), want %s %v", d.Mode, d.Deinterlace, d.Reason, tc.mode, tc.deint)
 			}
 			dir := filepath.Join(t.TempDir(), "job")
-			job, err := StartAirPlayHLS(t.Context(), source, &TranscodeOptions{FFmpegPath: ffmpeg}, d, dir)
+			job, err := StartAirPlayHLS(t.Context(), source, &TranscodeOptions{FFmpegPath: ffmpeg, SeekSeconds: tc.seek}, d, dir)
 			if err != nil {
 				t.Fatalf("StartAirPlayHLS: %v", err)
 			}
@@ -551,6 +572,13 @@ func TestStartAirPlayHLSSourcesWithFFmpeg(t *testing.T) {
 			}
 			if err := job.Err(); err != nil || !job.Complete() {
 				t.Fatalf("finished job: err %v, complete %v", err, job.Complete())
+			}
+			playlist, err := readMediaPlaylist(filepath.Join(dir, hlsStreamName))
+			if err != nil {
+				t.Fatalf("read playlist: %v", err)
+			}
+			if want := streams.Duration - float64(tc.seek); math.Abs(playlist.duration()-want) > 0.2 {
+				t.Fatalf("playlist duration = %.2f, want %.2f", playlist.duration(), want)
 			}
 			master, err := os.ReadFile(filepath.Join(dir, hlsMasterName))
 			if err != nil {
