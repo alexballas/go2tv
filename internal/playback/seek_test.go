@@ -175,6 +175,7 @@ func TestSeekEngineAirPlayRouting(t *testing.T) {
 		wantOffset  int
 		wantStart   int
 		routeOffset float64
+		noOffset    bool // the server does not report one
 		// routeDuration is the probed source duration the server reports.
 		routeDuration float64
 	}{
@@ -218,7 +219,15 @@ func TestSeekEngineAirPlayRouting(t *testing.T) {
 			status:      AirPlayStatus{SeekableEnd: 60},
 			wantCalls:   []string{"load-existing"},
 			wantServer:  []string{"stop", "start"},
-			wantRestart: true, wantOffset: 10,
+			wantRestart: true, wantOffset: 10, noOffset: true,
+		},
+		{
+			name:        "restart at the first keyframe starts at the target",
+			req:         SeekRequest{Transcoded: true, Seconds: 5, Duration: 100, Server: ServerRequest{SeekOffset: 30}},
+			status:      AirPlayStatus{SeekableEnd: 60},
+			wantCalls:   []string{"load-existing"},
+			wantServer:  []string{"stop", "start"},
+			wantRestart: true, wantOffset: 0, wantStart: 5,
 		},
 		{
 			name:        "unknown seekable range restarts",
@@ -226,7 +235,7 @@ func TestSeekEngineAirPlayRouting(t *testing.T) {
 			statusErr:   errors.New("status unavailable"),
 			wantCalls:   []string{"load-existing"},
 			wantServer:  []string{"stop", "start"},
-			wantRestart: true, wantOffset: 5,
+			wantRestart: true, wantOffset: 5, noOffset: true,
 		},
 		{
 			name:    "live stream refuses seek",
@@ -237,7 +246,7 @@ func TestSeekEngineAirPlayRouting(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &seekAirPlay{status: tc.status, statusErr: tc.statusErr}
-			s := &seekServer{route: MediaRoute{URL: "http://route/master.m3u8", MediaType: hls, Offset: tc.routeOffset, Duration: tc.routeDuration}}
+			s := &seekServer{route: MediaRoute{URL: "http://route/master.m3u8", MediaType: hls, Offset: tc.routeOffset, HasOffset: !tc.noOffset, Duration: tc.routeDuration}}
 			tc.req.Protocol = "AirPlay"
 			tc.req.Load.MediaURL, tc.req.Load.Start, tc.req.Load.MediaType = "http://old", 12, "video/mp4"
 			result, err := NewSeekEngine(nil, nil, s).WithAirPlay(a).SeekWithResult(context.Background(), tc.req)

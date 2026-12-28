@@ -621,7 +621,7 @@ func (s *runtimeMediaServer) serveAirPlay(ctx context.Context, request playback.
 		}
 		item.routeID, result.ID = route.ID, route.ID
 		result.URL = route.URL + p.Job.Playlist()
-		result.Offset = p.Offset
+		result.Offset, result.HasOffset = p.Offset, true
 		if p.SubtitleTrack >= 0 {
 			// Signals the rendition to select; the master references it.
 			result.SubtitleURL = route.URL + utils.AirPlaySubtitlePlaylist

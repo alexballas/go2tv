@@ -1,6 +1,8 @@
 package utils
 
 import (
+	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -12,6 +14,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,7 +47,7 @@ const (
 	// media playlist within seconds, it stops loading segments a minute in
 	// (verified live).
 	hlsCopyReadRate  = "4"
-	hlsCopyReadBurst = "30"
+	hlsCopyReadBurst = 30.0
 	// FFmpeg with -readrate_catchup reads the burst at that rate (readrate
 	// x 1.05 by default, verified on 8.0): this reads it at once.
 	hlsCopyReadCatchup = "1000"
@@ -379,6 +383,7 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 		if burnErr != nil {
 			logger.WarnContext(ctx, "subtitle burn-in skipped", "function", "StartAirPlayHLS", "error", burnErr)
 		}
+		burn.fromZero(a.seek)
 		a.burn = burn
 	}
 
@@ -427,14 +432,14 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 	// Transcodes start exactly at the seek; copies at the keyframe before.
 	origin := float64(a.seek)
 	if !transcode && a.seek > 0 {
-		keyframe, err := copySeekOrigin(jobCtx, opts.FFmpegPath, input, in, a.seek)
+		cut, err := findCopySeek(jobCtx, opts.FFmpegPath, input, in, a.seek)
 		switch {
 		case jobCtx.Err() != nil:
 			return fail(context.Cause(jobCtx))
 		case err != nil:
 			logger.DebugContext(ctx, "copy seek origin probe failed", "function", "StartAirPlayHLS", "error", err)
 		default:
-			origin = keyframe
+			a.cut, origin = &cut, cut.origin
 		}
 	}
 	if jobCtx.Err() != nil {
@@ -741,7 +746,9 @@ type airPlayHLSArgs struct {
 	d      AirPlayDecision
 	track  int // one-based audio track, 0 = first
 	seek   int
-	burn   *subtitleBurn
+	// cut replaces seek for a stream copy whose keyframe was found.
+	cut  *copySeek
+	burn *subtitleBurn
 	// pace limits a stream copy or HDR transcode to readRate x realtime
 	// after an initial burst (FFmpeg supports it; build decides): unpaced,
 	// a copy writes a second full movie at disk speed.
@@ -770,21 +777,20 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 	if transcode {
 		args = append(args, transcodeInputArgs(plan, hw)...)
 	}
-	// Burn-in filters match subtitles in container time, as for Chromecast.
-	// Elsewhere output starts at 0: fMP4 carries a -copyts offset as an
-	// initial empty edit, which AVPlayer need not honor.
-	copyTS := burning && (a.seek > 0 || a.burn.overlay != "")
-	if a.seek > 0 {
-		args = append(args, "-ss", strconv.Itoa(a.seek))
-	}
+	// Output starts at 0, burn-in included (subtitleBurn.outputSeek): fMP4
+	// carries a -copyts offset as an initial empty edit, which AVPlayer need
+	// not honor.
+	args = append(args, a.seekArgs()...)
 	if a.pace && (!transcode || a.d.HDR != "") {
-		args = append(args, "-readrate", hlsCopyReadRate, "-readrate_initial_burst", hlsCopyReadBurst)
+		burst := hlsCopyReadBurst
+		if a.cut != nil && a.cut.exact {
+			// Read from the cut on, but played from the seek.
+			burst += max(float64(a.seek)-a.cut.origin, 0)
+		}
+		args = append(args, "-readrate", hlsCopyReadRate, "-readrate_initial_burst", strconv.FormatFloat(burst, 'f', -1, 64))
 		if a.catchup {
 			args = append(args, "-readrate_catchup", hlsCopyReadCatchup)
 		}
-	}
-	if copyTS {
-		args = append(args, "-copyts")
 	}
 	args = append(args, "-i", a.in)
 
@@ -818,7 +824,7 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 		default:
 			var subs string
 			if burning {
-				subs = a.burn.videoFilter(copyTS)
+				subs = a.burn.videoFilter(false)
 			}
 			switch {
 			case a.toneMap != "":
@@ -839,13 +845,10 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 		args = append(args, "-tag:v", "hvc1", "-color_primaries", "bt2020", "-color_trc", a.d.HDR, "-colorspace", "bt2020nc")
 	}
 	args = append(args, a.audioArgs()...)
-	if transcode && a.d.AudioCopy && a.seek > 0 {
-		// Copied audio would start at the keyframe before the seek, seconds
-		// ahead of the re-encoded picture.
+	if a.d.AudioCopy && (transcode && a.seek > 0 || a.cut != nil && a.cut.exact) {
+		// Copied audio would start where the demuxer landed: seconds ahead
+		// of a re-encoded picture, or just before an exact cut.
 		args = append(args, "-copypriorss:a", "0")
-	}
-	if copyTS && a.seek > 0 {
-		args = append(args, "-output_ts_offset", "-"+strconv.Itoa(a.seek))
 	}
 	args = append(args,
 		"-f", "hls",
@@ -867,6 +870,22 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 		args = append(args, a.burn.outputArgs()...)
 	}
 	return args
+}
+
+// seekArgs seeks the input so that picture and sound start together.
+func (a airPlayHLSArgs) seekArgs() []string {
+	switch {
+	case a.cut != nil && a.cut.exact:
+		return []string{"-ss", strconv.FormatFloat(a.cut.at, 'f', 6, 64)}
+	case a.seek <= 0:
+		return nil
+	case a.d.Mode == AirPlayRemux && a.d.AudioCodec != "" && !a.d.AudioCopy:
+		// Copied video starts at the keyframe before the seek: converted
+		// audio must too, not be trimmed to the seek.
+		return []string{"-noaccurate_seek", "-ss", strconv.Itoa(a.seek)}
+	default:
+		return []string{"-ss", strconv.Itoa(a.seek)}
+	}
 }
 
 func (a airPlayHLSArgs) gpuDeint(filter string) string {
@@ -946,16 +965,8 @@ func formatDurationContext(ctx context.Context, ffmpegPath string, input any, in
 	cmd := exec.CommandContext(ctx, ffprobePath, "-loglevel", "error", "-show_entries", "format=duration", "-of", "json", in)
 	setSysProcAttr(cmd)
 	cmd.WaitDelay = time.Second
-	if in == "fd:" {
-		f, ok := input.(*os.File)
-		if !ok {
-			return 0, ErrInvalidInput
-		}
-		// ffprobe shares the offset; the FFmpeg runner rewinds again.
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return 0, fmt.Errorf("formatDurationContext: rewind: %w", err)
-		}
-		cmd.Stdin = f
+	if err := mediaProbeStdin(cmd, input, in); err != nil {
+		return 0, fmt.Errorf("formatDurationContext: %w", err)
 	}
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
@@ -975,49 +986,249 @@ func formatDurationContext(ctx context.Context, ffmpegPath string, input any, in
 	return d, nil
 }
 
-// copySeekOrigin returns where a stream copy seeked to seek starts in media
-// time. FFmpeg copies the first video packet with the same -ss, so
-// demuxer-specific keyframe landing (e.g. MPEG-TS) matches the real job.
-func copySeekOrigin(ctx context.Context, ffmpegPath string, input any, in string, seek int) (float64, error) {
+const (
+	// copySeekSnap is how far past the seek a copy may start rather than
+	// going back a keyframe, which costs a search and waiting for more
+	// segments.
+	copySeekSnap = 1.0
+	// copySeekSlow is how long finding the landing takes on slow inputs
+	// (torrents, HTTP): they start at the keyframe after the seek instead of
+	// also searching for the one before, which copySeekSearch bounds.
+	copySeekSlow   = 2 * time.Second
+	copySeekSearch = 5 * time.Second
+	// ffmpegBFrameSlack is how much earlier FFmpeg seeks inputs with
+	// B-frames whose demuxer seeks by decode time (4.4 to 8.0).
+	ffmpegBFrameSlack = 3.0 / 23
+)
+
+// copySeekWindows are the seconds before the seek searched for a keyframe,
+// nearest first.
+var copySeekWindows = []float64{0, 2, 6, 14, 30}
+
+var errNoKeyframe = errors.New("no keyframe")
+
+// copySeek is where a stream copy starts. Times are media time in seconds.
+type copySeek struct {
+	// origin is the first copied keyframe.
+	origin float64
+	// exact seeks the input to at and drops audio before it. Otherwise the
+	// plain seek lands on origin, audio included.
+	exact bool
+	at    float64
+}
+
+// videoPacket holds a packet's times in seconds.
+type videoPacket struct{ pts, dts float64 }
+
+// videoKeyframe is a keyframe and whether B-frames were seen around it.
+type videoKeyframe struct {
+	videoPacket
+	bFrames bool
+}
+
+// cut starts a copy at k, picture and sound. FFmpeg must not land past the
+// keyframe: it seeks MPEG-TS by decode time.
+func (k videoKeyframe) cut() copySeek {
+	c := copySeek{origin: k.pts, at: k.pts, exact: true}
+	if delay := k.pts - k.dts; delay > 0 && (!k.bFrames || delay >= ffmpegBFrameSlack) {
+		c.at = max(k.dts, 0)
+	}
+	return c
+}
+
+// hasBFrames reports packets not stored in presentation order.
+func hasBFrames(packets []videoPacket) bool {
+	return !slices.IsSortedFunc(packets, func(a, b videoPacket) int { return cmp.Compare(a.pts, b.pts) })
+}
+
+// findCopySeek finds the keyframe a stream copy for a start at seek begins
+// with.
+//
+// Demuxers with an index land on the keyframe before the seek, sound and
+// picture alike. MPEG-TS lands anywhere: sound would start there and the
+// picture at the next keyframe, seconds later. So look back for a keyframe
+// and cut both there.
+func findCopySeek(ctx context.Context, ffmpegPath string, input any, in string, seek int) (copySeek, error) {
+	target := float64(seek)
+	began := time.Now()
+	next, start, err := landedKeyframe(ctx, ffmpegPath, input, in, seek)
+	switch {
+	case err != nil && !errors.Is(err, errNoKeyframe):
+		return copySeek{}, fmt.Errorf("findCopySeek: %w", err)
+	case err == nil && next.pts <= target:
+		return copySeek{origin: next.pts}, nil
+	case err == nil && (next.pts <= target+copySeekSnap || time.Since(began) > copySeekSlow):
+		return next.cut(), nil
+	}
+	before, beforeErr := keyframeBefore(ctx, ffmpegPath, input, in, start, target)
+	switch {
+	case ctx.Err() != nil:
+		return copySeek{}, ctx.Err()
+	case beforeErr == nil:
+		return before.cut(), nil
+	case err == nil:
+		return next.cut(), nil
+	default:
+		return copySeek{}, fmt.Errorf("findCopySeek: %w", beforeErr)
+	}
+}
+
+// mediaProbeStdin hands cmd the file of an fd: input. The probe shares its
+// offset; the job's runner rewinds again.
+func mediaProbeStdin(cmd *exec.Cmd, input any, in string) error {
+	if in != "fd:" {
+		return nil
+	}
+	f, ok := input.(*os.File)
+	if !ok {
+		return ErrInvalidInput
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("rewind: %w", err)
+	}
+	cmd.Stdin = f
+	return nil
+}
+
+// ffmpegInputStart is the container start time FFmpeg logs for an input,
+// if known: "  Duration: 00:00:40.02, start: 100.000000, bitrate: 95 kb/s".
+var ffmpegInputStart = regexp.MustCompile(`(?m)^ *Duration: [^,]+, start: (-?[0-9.]+)`)
+
+// landedKeyframe returns the first keyframe a stream copy seeked to seek
+// writes, and the container start time. FFmpeg copies it with the same -ss
+// as the job, so demuxer-specific landing matches. errNoKeyframe means none
+// follows.
+func landedKeyframe(ctx context.Context, ffmpegPath string, input any, in string, seek int) (key videoKeyframe, start float64, err error) {
 	if in == "pipe:0" {
-		return 0, ErrInvalidInput
+		return key, 0, ErrInvalidInput
 	}
 	ctx, cancel := context.WithTimeout(ctx, mediaProbeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, ffmpegPath, "-hide_banner", "-v", "error",
-		"-ss", strconv.Itoa(seek), "-copyts", "-start_at_zero", "-i", in,
-		"-map", "0:V:0", "-c", "copy", "-frames:v", "1", "-f", "framemd5", "-")
+	// Container times: how a seek rebases others varies across versions. A
+	// few more frames show whether there are B-frames.
+	cmd := exec.CommandContext(ctx, ffmpegPath, "-hide_banner", "-nostats", "-v", "info",
+		"-ss", strconv.Itoa(seek), "-copyts", "-i", in,
+		"-map", "0:V:0", "-c", "copy", "-frames:v", "8", "-f", "framemd5", "-")
 	setSysProcAttr(cmd)
 	cmd.WaitDelay = time.Second
-	if in == "fd:" {
-		f, ok := input.(*os.File)
-		if !ok {
-			return 0, ErrInvalidInput
-		}
-		// FFmpeg shares the offset; the job's runner rewinds again.
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return 0, fmt.Errorf("copySeekOrigin: rewind: %w", err)
-		}
-		cmd.Stdin = f
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := mediaProbeStdin(cmd, input, in); err != nil {
+		return key, 0, fmt.Errorf("landedKeyframe: %w", err)
 	}
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
-		return 0, ctx.Err()
+		return key, 0, ctx.Err()
 	}
 	if err != nil {
-		return 0, fmt.Errorf("copySeekOrigin: %w", err)
+		return key, 0, fmt.Errorf("landedKeyframe: %w: %s", err, tailFFmpegStderr(stderr.String()))
 	}
-	origin, err := parseFrameMD5PTS(out)
+	if m := ffmpegInputStart.FindSubmatch(stderr.Bytes()); m != nil {
+		if start, err = strconv.ParseFloat(string(m[1]), 64); err != nil {
+			return key, 0, fmt.Errorf("landedKeyframe: container start: %w", err)
+		}
+	}
+	packets, err := parseFrameMD5(out)
 	if err != nil {
-		return 0, fmt.Errorf("copySeekOrigin: %w", err)
+		return key, 0, fmt.Errorf("landedKeyframe: %w", err)
 	}
-	return origin, nil
+	if len(packets) == 0 {
+		return key, start, errNoKeyframe
+	}
+	key = videoKeyframe{videoPacket{packets[0].pts - start, packets[0].dts - start}, hasBFrames(packets)}
+	return key, start, nil
 }
 
-// parseFrameMD5PTS returns the first packet's pts in seconds from FFmpeg's
-// framemd5 output ("#tb 0: 1/1000", then "0, dts, pts, ...").
-func parseFrameMD5PTS(out []byte) (float64, error) {
+// keyframeBefore returns the last keyframe up to target in media time. One
+// ffprobe reads copySeekWindows until it is found.
+func keyframeBefore(ctx context.Context, ffmpegPath string, input any, in string, start, target float64) (videoKeyframe, error) {
+	ffprobePath, err := ResolveFFprobePath(ffmpegPath)
+	if err != nil {
+		return videoKeyframe{}, fmt.Errorf("keyframeBefore: %w", err)
+	}
+	var intervals []string
+	for i := 1; i < len(copySeekWindows) && copySeekWindows[i-1] < target; i++ {
+		// Container times. Seeks by decode time land past a keyframe
+		// presented at from: begin a little earlier.
+		from, to := start+max(target-copySeekWindows[i], 0)-0.5, start+target-copySeekWindows[i-1]
+		intervals = append(intervals, strconv.FormatFloat(from, 'f', 6, 64)+"%"+strconv.FormatFloat(to, 'f', 6, 64))
+	}
+	ctx, cancel := context.WithTimeout(ctx, copySeekSearch)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffprobePath, "-loglevel", "error", "-select_streams", "V:0",
+		"-read_intervals", strings.Join(intervals, ","),
+		"-show_entries", "packet=pts_time,dts_time,flags", "-of", "compact=p=0", in)
+	setSysProcAttr(cmd)
+	cmd.WaitDelay = time.Second
+	if err := mediaProbeStdin(cmd, input, in); err != nil {
+		return videoKeyframe{}, fmt.Errorf("keyframeBefore: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return videoKeyframe{}, fmt.Errorf("keyframeBefore: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return videoKeyframe{}, fmt.Errorf("keyframeBefore: %w", err)
+	}
+	key, err := lastKeyframe(stdout, start, target)
+	cancel()
+	_ = cmd.Wait()
+	if err != nil {
+		return videoKeyframe{}, fmt.Errorf("keyframeBefore: %w", err)
+	}
+	return key, nil
+}
+
+// lastKeyframe reads ffprobe packets ("pts_time=1.0|dts_time=0.9|flags=K__")
+// of windows going back in time and returns the last keyframe up to target
+// of the first window having one.
+func lastKeyframe(r io.Reader, start, target float64) (videoKeyframe, error) {
+	var key videoPacket
+	var window []videoPacket
+	found := false
+	scanner := bufio.NewScanner(r)
+	for scanner.Scan() {
+		var p videoPacket
+		var flags string
+		var ptsErr, dtsErr error
+		for field := range strings.SplitSeq(strings.TrimSpace(scanner.Text()), "|") {
+			switch name, value, _ := strings.Cut(field, "="); name {
+			case "pts_time":
+				p.pts, ptsErr = strconv.ParseFloat(value, 64)
+			case "dts_time":
+				p.dts, dtsErr = strconv.ParseFloat(value, 64)
+			case "flags":
+				flags = value
+			}
+		}
+		if ptsErr != nil || dtsErr != nil || flags == "" {
+			continue
+		}
+		p.pts -= start
+		p.dts -= start
+		if n := len(window); n > 0 && p.dts < window[n-1].dts {
+			// The next window.
+			if found {
+				break
+			}
+			window = window[:0]
+		}
+		window = append(window, p)
+		if strings.HasPrefix(flags, "K") && p.pts <= target {
+			key, found = p, true
+		}
+	}
+	if !found {
+		return videoKeyframe{}, cmp.Or(scanner.Err(), errNoKeyframe)
+	}
+	return videoKeyframe{key, hasBFrames(window)}, nil
+}
+
+// parseFrameMD5 returns the packet times in FFmpeg's framemd5 output of one
+// stream ("#tb 0: 1/1000", then "0, dts, pts, ...").
+func parseFrameMD5(out []byte) ([]videoPacket, error) {
 	var num, den float64
+	var packets []videoPacket
 	for line := range strings.Lines(string(out)) {
 		line = strings.TrimSpace(line)
 		if rest, ok := strings.CutPrefix(line, "#tb 0:"); ok {
@@ -1033,11 +1244,12 @@ func parseFrameMD5PTS(out []byte) (float64, error) {
 		if len(fields) < 3 || den == 0 {
 			break
 		}
-		pts, err := strconv.ParseFloat(strings.TrimSpace(fields[2]), 64)
-		if err != nil {
-			return 0, fmt.Errorf("parseFrameMD5PTS: %w", err)
+		dts, dtsErr := strconv.ParseFloat(strings.TrimSpace(fields[1]), 64)
+		pts, ptsErr := strconv.ParseFloat(strings.TrimSpace(fields[2]), 64)
+		if err := errors.Join(dtsErr, ptsErr); err != nil {
+			return nil, fmt.Errorf("parseFrameMD5: %w", err)
 		}
-		return pts * num / den, nil
+		packets = append(packets, videoPacket{pts: pts * num / den, dts: dts * num / den})
 	}
-	return 0, errors.New("parseFrameMD5PTS: no packet")
+	return packets, nil
 }

@@ -36,7 +36,17 @@ type subtitleBurn struct {
 	bitmap       *EmbeddedSubtitle
 	bitmapSeek   bool
 	origin       float64
-	cleanup      func()
+	// outputSeek is the source second at video time 0 when the output is not
+	// in container time (-copyts): subtitles shift there instead.
+	outputSeek int
+	cleanup    func()
+}
+
+// fromZero matches subtitles to video starting at 0 at source second seek.
+func (b *subtitleBurn) fromZero(seek int) {
+	b.outputSeek = seek
+	// The caption stream starts at the seek too.
+	b.origin = 0
 }
 
 // prepareSubtitleBurn keeps external captions on the existing file-filter path.
@@ -223,13 +233,15 @@ func (b *subtitleBurn) enabled() string {
 	return b.filter
 }
 
-// videoFilter evaluates embedded text in its container timeline, then restores
-// the video's rebased timestamps. Seeks using -copyts already share that timeline.
+// videoFilter evaluates text in its own timeline (embedded: the container's),
+// then restores the video's rebased timestamps. Seeks using -copyts already
+// share that timeline.
 func (b *subtitleBurn) videoFilter(copyTS bool) string {
-	if copyTS || b.filter == "" || b.filterOrigin == 0 {
+	shift := b.filterOrigin + float64(b.outputSeek)
+	if copyTS || b.filter == "" || shift == 0 {
 		return b.filter
 	}
-	origin := strconv.FormatFloat(b.filterOrigin, 'f', -1, 64)
+	origin := strconv.FormatFloat(shift, 'f', -1, 64)
 	return joinVideoFilters("setpts=PTS+("+origin+")/TB", b.filter, "setpts=PTS-("+origin+")/TB")
 }
 
@@ -247,6 +259,9 @@ func (b *subtitleBurn) videoArgs(pre, base, tail string, audioTrack int) []strin
 			// Read the subtitle track separately to retain an active cue; only
 			// the primary input's video/audio is decoded and encoded.
 			input = 1
+			if b.outputSeek > 0 {
+				args = append(args, "-itsoffset", "-"+strconv.Itoa(b.outputSeek))
+			}
 			args = append(args, "-i", absLocalPath(b.bitmap.Path))
 		}
 		video := "[0:v:0]"

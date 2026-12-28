@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -205,14 +206,14 @@ func TestAirPlayHLSArgs(t *testing.T) {
 			absent: []string{"-copyts", "-output_ts_offset"},
 		},
 		{
-			name: "burn-in filters in container time, output from zero",
-			args: airPlayHLSArgs{in: "movie.mkv", seek: 30, d: AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", Burn: true, AudioCodec: "aac"}, burn: &subtitleBurn{filter: "subtitles='movie.srt'", cleanup: func() {}}},
+			name: "burn-in filters in source time, output from zero",
+			args: airPlayHLSArgs{in: "movie.mkv", seek: 30, d: AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", Burn: true, AudioCodec: "aac"}, burn: &subtitleBurn{filter: "subtitles='movie.srt'", outputSeek: 30, cleanup: func() {}}},
 			plan: software,
 			want: [][]string{
-				{"-ss", "30", "-copyts", "-i", "movie.mkv"},
-				{"-vf", joinVideoFilters("subtitles='movie.srt'", softwareTranscodeScaleFilter, "format=yuv420p")},
-				{"-output_ts_offset", "-30"},
+				{"-ss", "30", "-i", "movie.mkv"},
+				{"-vf", joinVideoFilters("setpts=PTS+(30)/TB", "subtitles='movie.srt'", "setpts=PTS-(30)/TB", softwareTranscodeScaleFilter, "format=yuv420p")},
 			},
+			absent: []string{"-copyts", "-output_ts_offset"},
 		},
 	}
 	for _, tc := range tt {
@@ -782,13 +783,8 @@ func TestStartAirPlayHLSTranscodeSeekStartsTogether(t *testing.T) {
 			}
 			first := firstHLSFragment(t, dir)
 			for _, stream := range []string{"v:0", "a:0"} {
-				out, err := exec.Command(ffprobe, "-v", "error", "-select_streams", stream, "-show_entries", "packet=pts_time", "-of", "csv=p=0", first).Output()
-				if err != nil {
-					t.Fatalf("ffprobe: %v", err)
-				}
-				line, _, _ := strings.Cut(string(out), "\n")
-				if pts, err := strconv.ParseFloat(strings.Trim(line, ", \r"), 64); err != nil || pts > 0.5 {
-					t.Fatalf("%s starts at %q, want within 0.5s", stream, line)
+				if pts := firstPTS(t, ffprobe, stream, first); pts > 0.5 {
+					t.Fatalf("%s starts at %v, want within 0.5s", stream, pts)
 				}
 			}
 			pcm, err := exec.Command(ffmpeg, "-loglevel", "error", "-ss", "0.5", "-i", first, "-map", "0:a", "-t", "1", "-ac", "1", "-ar", "48000", "-f", "s16le", "-").Output()
@@ -803,6 +799,195 @@ func TestStartAirPlayHLSTranscodeSeekStartsTogether(t *testing.T) {
 			}
 			if hz := crossings / 2; hz < 2700 {
 				t.Fatalf("audio is a %d Hz tone, want 3000: it is from before the seek", hz)
+			}
+		})
+	}
+}
+
+// firstPTS is when stream starts in media, in seconds.
+func firstPTS(t *testing.T, ffprobe, stream, media string) float64 {
+	t.Helper()
+	out, err := exec.Command(ffprobe, "-v", "error", "-select_streams", stream, "-show_entries", "packet=pts_time", "-of", "csv=p=0", media).Output()
+	if err != nil {
+		t.Fatalf("ffprobe: %v", err)
+	}
+	line, _, _ := strings.Cut(string(out), "\n")
+	pts, err := strconv.ParseFloat(strings.Trim(line, ", \r"), 64)
+	if err != nil {
+		t.Fatalf("no first %s packet: %q", stream, line)
+	}
+	return pts
+}
+
+// After a seek picture and sound must start together at the reported
+// position, with WebVTT cues matching it, also where the demuxer does not
+// land on a keyframe (MPEG-TS) or the audio is re-encoded beside copied
+// video.
+func TestStartAirPlayHLSRemuxSeekStartsTogether(t *testing.T) {
+	ffmpeg := requireFFmpegTools(t)
+	ffprobe, err := ResolveFFprobePath(ffmpeg)
+	if err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	subs := filepath.Join(t.TempDir(), "subs.srt")
+	if err := os.WriteFile(subs, []byte("1\n00:00:22,000 --> 00:00:22,500\nHello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const duration = 26.0
+	tt := []struct {
+		name, ext string
+		audio     string // "" for none
+		start     string // container start time
+		gop       string // frames at 25 fps
+		seek      int
+		copied    bool // the audio needs no re-encoding
+		origin    float64
+	}{
+		{name: "ts sparse keyframes", ext: "ts", audio: "aac", start: "0", gop: "250", seek: 17, copied: true, origin: 10},
+		{name: "ts starting at 100s", ext: "ts", audio: "aac", start: "100", gop: "250", seek: 17, copied: true, origin: 10},
+		{name: "ts converted audio", ext: "ts", audio: "mp2", start: "100", gop: "250", seek: 17, origin: 10},
+		{name: "ts without audio", ext: "ts", start: "0", gop: "250", seek: 17, origin: 10},
+		{name: "ts before the second keyframe", ext: "ts", audio: "aac", start: "0", gop: "250", seek: 5, copied: true, origin: 0},
+		{name: "ts past the last keyframe", ext: "ts", audio: "aac", start: "0", gop: "250", seek: 21, copied: true, origin: 20},
+		{name: "ts dense keyframes", ext: "ts", audio: "aac", start: "0", gop: "25", seek: 17, copied: true, origin: 17},
+		{name: "mkv converted audio", ext: "mkv", audio: "mp2", start: "0", gop: "250", seek: 17, origin: 10},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"-f", "lavfi", "-i", "testsrc=s=160x96:r=25:d=26", "-f", "lavfi", "-i", "sine=d=26:r=48000", "-map", "0:v"}
+			if tc.audio != "" {
+				args = append(args, "-map", "1:a", "-c:a", tc.audio)
+			}
+			args = append(args, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "2", "-g", tc.gop, "-keyint_min", tc.gop, "-sc_threshold", "0", "-output_ts_offset", tc.start)
+			source := renderTestMedia(t, ffmpeg, "source."+tc.ext, args...)
+			streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)
+			if err != nil {
+				t.Fatalf("probe: %v", err)
+			}
+			d := AirPlayDecide(AirPlayDecisionInput{Streams: streams, Ext: tc.ext, Subtitle: AirPlaySubtitleText})
+			if d.Mode != AirPlayRemux || d.AudioCopy != tc.copied {
+				t.Fatalf("decision = %+v, want remux with copied audio %v", d, tc.copied)
+			}
+			dir := filepath.Join(t.TempDir(), "job")
+			job, err := StartAirPlayHLS(t.Context(), source, &TranscodeOptions{FFmpegPath: ffmpeg, SeekSeconds: tc.seek, SubsPath: subs}, d, dir)
+			if err != nil {
+				t.Fatalf("StartAirPlayHLS: %v", err)
+			}
+			t.Cleanup(func() { _ = job.Close() })
+			select {
+			case <-job.Done():
+			case <-time.After(time.Minute):
+				t.Fatal("job did not finish")
+			}
+			if err := job.Err(); err != nil {
+				t.Fatalf("job: %v", err)
+			}
+			if math.Abs(job.Origin()-tc.origin) > 0.15 {
+				t.Fatalf("Origin = %v, want %v", job.Origin(), tc.origin)
+			}
+			first := firstHLSFragment(t, dir)
+			video := firstPTS(t, ffprobe, "v:0", first)
+			if video > 0.15 {
+				t.Fatalf("picture starts at %v, want at once", video)
+			}
+			if tc.audio != "" {
+				if audio := firstPTS(t, ffprobe, "a:0", first); math.Abs(audio-video) > 0.15 {
+					t.Fatalf("sound starts at %v, picture at %v: want together", audio, video)
+				}
+			}
+			// What plays from the origin must be the rest of the source.
+			playlist, err := readMediaPlaylist(filepath.Join(dir, hlsStreamName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if end := job.Origin() + playlist.duration(); math.Abs(end-duration) > 0.3 {
+				t.Fatalf("output from %v ends at %v, want %v", job.Origin(), end, duration)
+			}
+			vtt, err := os.ReadFile(filepath.Join(dir, hlsSubsVTT))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cue := webVTTCueTiming.FindStringSubmatch(string(vtt)); cue == nil || math.Abs(float64(webVTTMilliseconds(cue[1]))/1000-(22-tc.origin)) > 0.15 {
+				t.Fatalf("cue at 22s must show %vs into the output:\n%s", 22-tc.origin, vtt)
+			}
+		})
+	}
+}
+
+// Burned subtitles after a seek: output starts at 0 with the right captions
+// whatever the container's start time, or receivers wait for media that
+// never comes.
+func TestStartAirPlayHLSBurnSeekIgnoresContainerStart(t *testing.T) {
+	ffmpeg := requireFFmpegTools(t)
+	ffprobe, err := ResolveFFprobePath(ffmpeg)
+	if err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	if !ffmpegFilterAvailable(ffmpeg, "subtitles") {
+		t.Skip("FFmpeg has no subtitles filter")
+	}
+	subs := filepath.Join(t.TempDir(), "subs.srt")
+	if err := os.WriteFile(subs, []byte("1\n00:00:09,000 --> 00:00:11,000\nHello there\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const seek = 7
+	tt := []struct {
+		name, ext string
+		embedded  string // subtitle codec burned from the container
+	}{
+		{name: "ts external", ext: "ts"},
+		{name: "mkv external", ext: "mkv"},
+		{name: "mkv embedded srt", ext: "mkv", embedded: "srt"},
+		{name: "mkv embedded ass", ext: "mkv", embedded: "ass"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"-f", "lavfi", "-i", "color=black:s=320x180:r=25:d=14", "-f", "lavfi", "-i", "sine=d=14:r=48000"}
+			if tc.embedded != "" {
+				args = append(args, "-i", subs, "-map", "2:s", "-c:s", tc.embedded)
+			}
+			args = append(args, "-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-g", "25", "-c:a", "aac", "-output_ts_offset", "100")
+			source := renderTestMedia(t, ffmpeg, "source."+tc.ext, args...)
+			streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)
+			if err != nil {
+				t.Fatalf("probe: %v", err)
+			}
+			opts := &TranscodeOptions{FFmpegPath: ffmpeg, SeekSeconds: seek, SubsPath: subs}
+			if tc.embedded != "" {
+				opts.SubsPath = ""
+				if opts.EmbeddedSubtitle, err = EmbeddedSubtitleForBurn(ffmpeg, source, 0); err != nil || opts.EmbeddedSubtitle == nil {
+					t.Fatalf("select embedded subtitle: %v", err)
+				}
+			}
+			d := AirPlayDecide(AirPlayDecisionInput{Streams: streams, Ext: tc.ext, Subtitle: AirPlaySubtitleText, Burn: true})
+			if d.Mode != AirPlayTranscode || !d.AudioCopy {
+				t.Fatalf("decision = %+v, want transcoded video with copied audio", d)
+			}
+			dir := filepath.Join(t.TempDir(), "job")
+			job, err := StartAirPlayHLS(t.Context(), source, opts, d, dir)
+			if err != nil {
+				t.Fatalf("StartAirPlayHLS: %v", err)
+			}
+			t.Cleanup(func() { _ = job.Close() })
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			if err := job.Ready(ctx); err != nil {
+				t.Fatalf("Ready: %v", err)
+			}
+			first := firstHLSFragment(t, dir)
+			for _, stream := range []string{"v:0", "a:0"} {
+				if pts := firstPTS(t, ffprobe, stream, first); pts > 0.3 {
+					t.Fatalf("%s starts at %v, want 0", stream, pts)
+				}
+			}
+			for at, want := range map[string]bool{"1": false, "3": true, "5": false} {
+				frame, err := exec.Command(ffmpeg, "-loglevel", "error", "-i", first, "-ss", at, "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-").Output()
+				if err != nil || len(frame) == 0 {
+					t.Fatalf("decode frame at %ss: %v", at, err)
+				}
+				if visible := slices.Max(frame) > 150; visible != want {
+					t.Fatalf("caption %ss into the output: visible = %v, want %v", at, visible, want)
+				}
 			}
 		})
 	}

@@ -247,7 +247,7 @@ func (e *SeekEngine) restartAirPlay(ctx context.Context, req SeekRequest) (offse
 	// it: the receiver starts there too, not past the end.
 	target := utils.AirPlayHLSSeek(req.Seconds, route.Duration)
 	offset = target
-	if route.Offset > 0 {
+	if route.HasOffset {
 		offset = int(math.Round(route.Offset))
 	}
 	// A stream copy begins on the keyframe before the target: start the

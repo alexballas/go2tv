@@ -258,9 +258,10 @@ type MediaRoute struct {
 	Duration  float64
 	Seekable  bool
 	// Offset: source seconds at receiver position 0 for a server-produced
-	// stream (the keyframe a remux restart really begins at). 0 = the
-	// requested SeekOffset.
-	Offset float64
+	// stream (the keyframe a remux restart really begins at, 0 included).
+	// Without HasOffset it is the requested SeekOffset.
+	Offset    float64
+	HasOffset bool
 	// Transcoded: the server re-encodes the media while serving it (AirPlay
 	// HLS), even when the request did not ask to transcode.
 	Transcoded bool
