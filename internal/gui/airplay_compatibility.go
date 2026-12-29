@@ -82,11 +82,12 @@ func checkAirPlayCompatibility(screen *FyneScreen, path string) {
 			defer done()
 			// FFmpeg and missing torrent pieces stay off the UI thread.
 			streams, err := airplayCompatStreams(ctx, ffmpeg, path)
-			d := utils.AirPlayDecide(utils.AirPlayDecisionInput{
+			in := utils.AirPlayDecisionInput{
 				Streams: streams,
 				Ext:     filepath.Ext(path),
 				Kind:    string(kind),
-			})
+			}
+			d := utils.AirPlayCheckCopy(ctx, ffmpeg, path, in, utils.AirPlayDecide(in))
 			if err == nil {
 				err = ctx.Err()
 			}

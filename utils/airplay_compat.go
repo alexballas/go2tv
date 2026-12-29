@@ -70,6 +70,9 @@ type AirPlayDecisionInput struct {
 	// HDREncoder: a hardware HEVC Main 10 encoder is available
 	// (AirPlayHDREncoderAvailable), so an HDR transcode can stay HDR.
 	HDREncoder bool
+	// LateBFrames: the source has no presentation times, B-frames later than
+	// the probe saw, and an FFmpeg that cannot time a copy (AirPlayCheckCopy).
+	LateBFrames bool
 }
 
 // AirPlayDecision tells the producer what to build.
@@ -215,7 +218,7 @@ func AirPlayDecide(in AirPlayDecisionInput) AirPlayDecision {
 	// Copied B-frames would have no presentation times, and FFmpeg's
 	// generated ones (-fflags +genpts) follow decode order. The probe sees
 	// only the first frames: DecodeLead covers later B-frames.
-	if c := noPTSContainer(s); c != "" && v.ReorderFrames > 0 {
+	if c := noPTSContainer(s); c != "" && (v.ReorderFrames > 0 || in.LateBFrames) {
 		return t.decide(false, "B-frames in "+c+": transcoding")
 	}
 

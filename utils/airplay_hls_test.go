@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -635,18 +636,17 @@ func TestStartAirPlayHLSKeepsAVIInSyncWithFFmpeg(t *testing.T) {
 }
 
 // B-frames that only start later in an AVI must still play in order and with
-// their sound, copied or transcoded.
+// their sound, copied or transcoded, whatever FFmpeg can do.
 func TestStartAirPlayHLSOrdersLateBFramesWithFFmpeg(t *testing.T) {
 	ffmpeg := requireFFmpegTools(t)
 	source := renderLateBFrames(t, ffmpeg, syncClipH264...)
-	streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)
-	if err != nil {
-		t.Fatalf("probe: %v", err)
-	}
 	tt := []struct {
 		name      string
 		transcode bool
 		seek      int
+		// old hides what FFmpeg before 6.0 lacks; open reads an open file,
+		// as the Web UI does.
+		old, open bool
 	}{
 		{name: "copy"},
 		{name: "copy from a seek before the b-frames", seek: 5},
@@ -654,18 +654,37 @@ func TestStartAirPlayHLSOrdersLateBFramesWithFFmpeg(t *testing.T) {
 		{name: "transcode", transcode: true},
 		{name: "transcode from a seek before the b-frames", transcode: true, seek: 5},
 		{name: "transcode from a seek among the b-frames", transcode: true, seek: 10},
+		{name: "old ffmpeg", old: true},
+		{name: "old ffmpeg from a seek", old: true, seek: 5},
+		{name: "old ffmpeg open file", old: true, open: true},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			if !tc.transcode && !ffmpegBSFAvailable(ffmpeg, "dts2pts") {
-				t.Skip("FFmpeg before 6.0 cannot derive presentation times")
+			ffmpeg := ffmpeg
+			if tc.old {
+				ffmpeg = oldFFmpeg(t, ffmpeg)
 			}
-			d := AirPlayDecide(AirPlayDecisionInput{Streams: streams, Ext: "avi", ForceTranscode: tc.transcode})
-			if transcode := d.Mode == AirPlayTranscode; transcode != tc.transcode {
-				t.Fatalf("decision = %s", d.Mode)
+			streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)
+			if err != nil {
+				t.Fatalf("probe: %v", err)
+			}
+			var input any = source
+			if tc.open {
+				f, err := os.Open(source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				input = f // closed by the job
+			}
+			in := AirPlayDecisionInput{Streams: streams, Ext: "avi", ForceTranscode: tc.transcode}
+			d := AirPlayCheckCopy(t.Context(), ffmpeg, input, in, AirPlayDecide(in))
+			// Only FFmpeg 6.0+ can time a copy.
+			wantTranscode := tc.transcode || !ffmpegBSFAvailable(ffmpeg, "dts2pts")
+			if transcode := d.Mode == AirPlayTranscode; transcode != wantTranscode {
+				t.Fatalf("decision = %s (%s), want transcode %v", d.Mode, d.Reason, wantTranscode)
 			}
 			dir := filepath.Join(t.TempDir(), "job")
-			job, err := StartAirPlayHLS(t.Context(), source, &TranscodeOptions{FFmpegPath: ffmpeg, SeekSeconds: tc.seek}, d, dir)
+			job, err := StartAirPlayHLS(t.Context(), input, &TranscodeOptions{FFmpegPath: ffmpeg, SeekSeconds: tc.seek}, d, dir)
 			if err != nil {
 				t.Fatalf("StartAirPlayHLS: %v", err)
 			}
@@ -683,6 +702,29 @@ func TestStartAirPlayHLSOrdersLateBFramesWithFFmpeg(t *testing.T) {
 			requireInSync(t, ffmpeg, output)
 		})
 	}
+}
+
+// oldFFmpeg wraps ffmpeg without the bitstream filters and the fd: protocol
+// that FFmpeg before 6.0 lacks.
+func oldFFmpeg(t *testing.T, ffmpeg string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("wrapper needs a shell")
+	}
+	ffprobe, err := ResolveFFprobePath(ffmpeg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in\n*-bsfs*|*-protocols*) exit 0 ;;\nesac\nexec '" + ffmpeg + "' \"$@\"\n"
+	path := filepath.Join(dir, "ffmpeg")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ffprobe, filepath.Join(dir, "ffprobe")); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 // HDR output must reach the receiver as the media playlist with its PQ

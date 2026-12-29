@@ -1097,10 +1097,10 @@ func findCopySeek(ctx context.Context, ffmpegPath string, input any, in string, 
 	}
 }
 
-// mediaProbeStdin hands cmd the file of an fd: input. The probe shares its
-// offset; the job's runner rewinds again.
+// mediaProbeStdin hands cmd the file of an fd: or stdinPath input. The probe
+// shares its offset; the job's runner rewinds again.
 func mediaProbeStdin(cmd *exec.Cmd, input any, in string) error {
-	if in != "fd:" {
+	if in != "fd:" && in != stdinPath {
 		return nil
 	}
 	f, ok := input.(*os.File)

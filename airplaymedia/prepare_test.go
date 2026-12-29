@@ -69,6 +69,8 @@ type fakeEnv struct {
 	// hdrEncoder: a hardware HEVC Main 10 encoder exists; hdrFails makes
 	// the job tone-map instead, as when it fails to start.
 	hdrEncoder, hdrFails bool
+	// lateBFrames: a copy would judder on this FFmpeg.
+	lateBFrames bool
 
 	probed   []string
 	hlsOpts  *utils.TranscodeOptions
@@ -93,15 +95,21 @@ func (e *fakeEnv) install(t *testing.T) {
 	t.Helper()
 	oldFind, oldProbe, oldProbeReader, oldDV := findFFmpeg, probe, probeReader, keepsDolbyVision
 	oldHLS, oldLive, oldStill, oldAudio, oldRemux, oldMP3 := startHLS, startLiveHLS, renderStill, transcodeAudio, remuxAudio, remuxMP3
-	oldExtract, oldExtractReader, oldBurn, oldHDR := extractSub, extractSubReader, burnSubtitle, hdrEncoder
+	oldExtract, oldExtractReader, oldBurn, oldHDR, oldCheck := extractSub, extractSubReader, burnSubtitle, hdrEncoder, checkCopy
 	oldCopyDuration, oldCopyDurationReader := streamCopyDuration, streamCopyDurationReader
 	t.Cleanup(func() {
 		streamCopyDuration, streamCopyDurationReader = oldCopyDuration, oldCopyDurationReader
 		findFFmpeg, probe, probeReader, keepsDolbyVision = oldFind, oldProbe, oldProbeReader, oldDV
 		startHLS, startLiveHLS, renderStill, transcodeAudio, remuxAudio, remuxMP3 = oldHLS, oldLive, oldStill, oldAudio, oldRemux, oldMP3
-		extractSub, extractSubReader, burnSubtitle, hdrEncoder = oldExtract, oldExtractReader, oldBurn, oldHDR
+		extractSub, extractSubReader, burnSubtitle, hdrEncoder, checkCopy = oldExtract, oldExtractReader, oldBurn, oldHDR, oldCheck
 	})
 	hdrEncoder = func(string) bool { return e.hdrEncoder }
+	checkCopy = func(_ context.Context, _ string, _ any, in utils.AirPlayDecisionInput, d utils.AirPlayDecision) utils.AirPlayDecision {
+		if in.LateBFrames = e.lateBFrames; in.LateBFrames {
+			return utils.AirPlayDecide(in)
+		}
+		return d
+	}
 	streamCopyDuration = func(_ context.Context, _ string, path string) (float64, error) {
 		e.copied = append(e.copied, path)
 		return e.copyDuration, nil
@@ -438,6 +446,18 @@ func TestPrepare(t *testing.T) {
 			wantForm: FormDirectFile, wantPlay: airplay.MediaTypeFile, wantSubTrack: -1, wantSeekable: true,
 			check: func(t *testing.T, p *Prepared, _ *fakeEnv) {
 				retries(t, p, Request{}, true, false)
+			},
+		},
+		{
+			name:     "avi whose late b-frames cannot be copied transcodes",
+			req:      Request{Media: "/m/movie.avi", EmbeddedSubtitle: -1},
+			env:      fakeEnv{have: true, lateBFrames: true, streams: h264AAC("avi")},
+			wantForm: FormHLS, wantPlay: airplay.MediaTypeFile, wantSubTrack: -1, wantSeekable: true,
+			check: func(t *testing.T, p *Prepared, e *fakeEnv) {
+				if e.hlsD.Mode != utils.AirPlayTranscode || p.Reason != "B-frames in AVI: transcoding" {
+					t.Fatalf("decision %+v reason %q; want a transcode", e.hlsD, p.Reason)
+				}
+				retries(t, p, Request{}, false, false)
 			},
 		},
 		{

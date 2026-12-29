@@ -287,6 +287,7 @@ var (
 		return utils.FFmpegAtLeast(ctx, ffmpeg, 6, 1)
 	}
 	hdrEncoder  = utils.AirPlayHDREncoderAvailable
+	checkCopy   = utils.AirPlayCheckCopy
 	probe       = utils.GetMediaStreamsContext
 	probeReader = utils.GetMediaStreamsReaderContext
 	// streamCopyDuration and streamCopyDurationReader measure a local file
@@ -588,6 +589,19 @@ func (b *builder) local() error {
 		// Probed only now: most HDR plays directly or remuxes.
 		in.HDREncoder = true
 		d = utils.AirPlayDecide(in)
+	}
+	if d.DecodeLead > 0 && b.have {
+		input, err := b.input()
+		if err != nil {
+			return err
+		}
+		d = checkCopy(b.ctx, b.ffmpeg, input, in, d)
+		if c, ok := input.(io.Closer); ok {
+			_ = c.Close()
+		}
+		if err := b.ctx.Err(); err != nil {
+			return err
+		}
 	}
 	hdr := streams != nil && streams.Video.HDR()
 	if d.NeedsFFmpeg() && !b.have {

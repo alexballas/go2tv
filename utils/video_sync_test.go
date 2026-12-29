@@ -149,7 +149,7 @@ func TestServeTranscodedAVIInSyncWithFFmpeg(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer f.Close()
-				if ffmpegInputForFile(ffmpeg, f) == "pipe:0" {
+				if tc.seek > 0 && ffmpegInputForFile(ffmpeg, f) == "pipe:0" {
 					t.Skip("FFmpeg reads open files as unseekable pipes")
 				}
 				input = f

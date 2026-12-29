@@ -7,11 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -68,7 +70,7 @@ const reorderRoom = 3
 // list, which players need not honor. The finer time base makes room for
 // that; setts can set one itself, but its units differ between versions.
 // nil without a lead or before FFmpeg 6.0, which shows B-frames in decode
-// order.
+// order: AirPlayCheckCopy avoids such copies.
 func copyTimesArgs(ffmpegPath string, lead float64) []string {
 	if lead <= 0 || !ffmpegBSFAvailable(ffmpegPath, "dts2pts") || !ffmpegBSFAvailable(ffmpegPath, "setts") {
 		return nil
@@ -77,6 +79,21 @@ func copyTimesArgs(ffmpegPath string, lead float64) []string {
 		"-time_base:v", "1:90000",
 		"-bsf:v", fmt.Sprintf(`dts2pts,setts=dts=DTS-min(%.6f\,0.75*(DTS-STARTDTS)*TB)/TB:pts=PTS`, lead),
 	}
+}
+
+// AirPlayCheckCopy decides again when d, the decision for in, copies video
+// that would judder: with B-frames that start late and FFmpeg before 6.0,
+// which cannot time them. input is what FFmpeg would read; it stays open.
+func AirPlayCheckCopy(ctx context.Context, ffmpegPath string, input any, in AirPlayDecisionInput, d AirPlayDecision) AirPlayDecision {
+	if d.DecodeLead <= 0 || copyTimesArgs(ffmpegPath, d.DecodeLead) != nil {
+		return d
+	}
+	input, name, err := airPlayFFmpegInput(ffmpegPath, input)
+	if err != nil || probeVideoSync(ctx, ffmpegPath, input, name, nil).delay <= 0 {
+		return d
+	}
+	in.LateBFrames = true
+	return AirPlayDecide(in)
 }
 
 // decodeLead is the lead of copyTimesArgs, 0 for media that needs none.
@@ -142,12 +159,29 @@ func mayLackPTS(input any, in string) bool {
 	}
 }
 
+// stdinPath opens an open file handed over as stdin anew: FFmpeg before 6.0
+// has no fd: and cannot seek pipe:0.
+const stdinPath = "/dev/stdin"
+
 // probeVideoSync probes the correction a transcode of in needs. Media that
-// cannot need one is not read; pipes cannot be. A failed probe corrects
-// nothing.
+// cannot need one is not read; pipes cannot be, unless input is a file. A
+// failed probe corrects nothing.
 func probeVideoSync(ctx context.Context, ffmpegPath string, input any, in string, logger *slog.Logger) videoSync {
-	if in == "pipe:0" || !mayLackPTS(input, in) {
+	if !mayLackPTS(input, in) {
 		return videoSync{}
+	}
+	if in == "pipe:0" {
+		f, ok := input.(*os.File)
+		if !ok || runtime.GOOS == "windows" {
+			return videoSync{}
+		}
+		at, err := f.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return videoSync{}
+		}
+		// FFmpeg reads the same file next, from where it is.
+		defer func() { _, _ = f.Seek(at, io.SeekStart) }()
+		in = stdinPath
 	}
 	v, err := runVideoSyncProbe(ctx, ffmpegPath, input, in)
 	if err != nil && logger != nil {
