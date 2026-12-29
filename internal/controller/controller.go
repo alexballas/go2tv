@@ -2759,6 +2759,10 @@ func (c *Controller) Seek(ctx context.Context, request SeekRequest) Result {
 				case active.server.Transcode:
 					active.server.SeekOffset = request.Seconds
 					active.seekOffset = request.Seconds
+					// The restart dropped every route, the staged next one too.
+					active.queued = nil
+					active.gaplessActive.Store(false)
+					s.reconcileGapless()
 				case active.target.Protocol == "DLNA" && duration > 0:
 					// Renderers resume on the next keyframe, past the target.
 					active.seekHint = &playback.Position{Current: request.Seconds + 1, Duration: duration}
