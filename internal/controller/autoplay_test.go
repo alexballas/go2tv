@@ -290,6 +290,48 @@ func TestDLNAGaplessPromotesQueuedNextWithoutReload(t *testing.T) {
 	}
 }
 
+// A transcoded seek restarts the media server, which drops the staged item's route.
+func TestDLNAGaplessStagesNextAgainAfterTranscodedSeek(t *testing.T) {
+	device := playback.Device{ID: "renderer", Protocol: "DLNA"}
+	c, log, _ := newTestController(device)
+	defer c.Close()
+	awaitDevices(t, c, 1)
+	c.SelectDevice(t.Context(), Mutation{}, device.ID)
+	addTestQueue(t, c,
+		testMedia("a.mp3", mediamodel.MediaKindAudio),
+		testMedia("b.mp3", mediamodel.MediaKindAudio),
+	)
+	c.SetTranscode(t.Context(), Mutation{}, true)
+	policy := Policy{AutoPlayNext: true, GaplessEnabled: true, ImageDurationSeconds: 10}
+	if result := c.SetPolicy(t.Context(), PolicyRequest{Policy: policy}); !result.OK() {
+		t.Fatal(result)
+	}
+	queued, _ := c.Snapshot(t.Context())
+	if result := c.Play(t.Context(), PlayRequest{QueueItemID: queued.Queue[0].ID}); !result.OK() {
+		t.Fatal(result)
+	}
+	playing, _ := c.Snapshot(t.Context())
+	c.HandleMonitorEvent(t.Context(), playback.MonitorEvent{Generation: playing.Generation, Position: 1, Duration: 60})
+	awaitAutoplaySnapshot(t, c, func(s Snapshot) bool { return s.Duration == 60 })
+	if !slices.Contains(log.snapshot(), "next:b.mp3") {
+		t.Fatalf("next URI not queued: %v", log.snapshot())
+	}
+	if result := c.Seek(t.Context(), SeekRequest{Seconds: 12}); !result.OK() {
+		t.Fatal(result)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		events := log.snapshot()
+		if restart := slices.Index(events, "server:stop"); restart >= 0 && slices.Contains(events[restart:], "next:b.mp3") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("next URI not queued again after the restart: %v", events)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestChromecastIgnoresGaplessAndUsesOrdinaryAutoplay(t *testing.T) {
 	device := playback.Device{ID: "renderer", Protocol: "Chromecast"}
 	c, log, _ := newTestController(device)
