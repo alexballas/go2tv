@@ -46,6 +46,9 @@ type SeekResult struct {
 	// Reloaded: the restart loaded a new item on the renderer, replacing
 	// the playing one, even when the seek then failed.
 	Reloaded bool
+	// MediaURL is what a DLNA renderer plays after a restart: every server
+	// start serves the media at a new URL.
+	MediaURL string
 }
 
 func NewSeekEngine(dlna DLNATransport, cast ChromecastTransport, server MediaServer) *SeekEngine {
@@ -123,7 +126,8 @@ func (e *SeekEngine) SeekWithResult(ctx context.Context, req SeekRequest) (SeekR
 			err = e.dlna.Seek(ctx, clockTime(req.Seconds))
 			break
 		}
-		err, restarted = e.restartDLNA(ctx, req), true
+		result.MediaURL, err = e.restartDLNA(ctx, req)
+		restarted = true
 	case "Chromecast":
 		if e.cast == nil {
 			err = ErrSeekUnsupported
@@ -178,32 +182,33 @@ func (e *SeekEngine) airplayNativeTarget(ctx context.Context, req SeekRequest) (
 	return req.Seconds - offset, true
 }
 
-func (e *SeekEngine) restartDLNA(ctx context.Context, req SeekRequest) error {
+// restartDLNA reloads the renderer at req.Seconds and returns the new media URL.
+func (e *SeekEngine) restartDLNA(ctx context.Context, req SeekRequest) (string, error) {
 	if e.server == nil {
-		return errors.New("media server unavailable")
+		return "", errors.New("media server unavailable")
 	}
 	if err := e.dlna.Stop(ctx); err != nil {
-		return fmt.Errorf("stop DLNA: %w", err)
+		return "", fmt.Errorf("stop DLNA: %w", err)
 	}
 	if err := e.server.Stop(ctx); err != nil {
-		return fmt.Errorf("stop media server: %w", err)
+		return "", fmt.Errorf("stop media server: %w", err)
 	}
 	req.Server.SeekOffset = req.Seconds
 	route, err := e.server.Start(ctx, req.Server)
 	if err != nil {
-		return fmt.Errorf("restart media server: %w", err)
+		return "", fmt.Errorf("restart media server: %w", err)
 	}
 	req.Load.MediaURL, req.Load.Start = route.URL, 0
 	req.Load.SubtitleURL = route.SubtitleURL
 	req.Load.TorrentSubtitleURL = route.TorrentSubtitleURL
 	e.restoreArtwork(ctx, &req.Load)
 	if err := e.dlna.Load(ctx, req.Load); err != nil {
-		return fmt.Errorf("reload DLNA: %w", err)
+		return "", fmt.Errorf("reload DLNA: %w", err)
 	}
 	if err := e.dlna.Play(ctx); err != nil {
-		return fmt.Errorf("replay DLNA: %w", err)
+		return "", fmt.Errorf("replay DLNA: %w", err)
 	}
-	return nil
+	return route.URL, nil
 }
 
 func (e *SeekEngine) restartCast(ctx context.Context, req SeekRequest) error {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"go2tv.app/go2tv/v3/internal/mediamodel"
+	"go2tv.app/go2tv/v3/internal/mediaserver"
 	"go2tv.app/go2tv/v3/internal/playback"
 	"go2tv.app/go2tv/v3/metadata"
 )
@@ -1252,6 +1253,68 @@ func TestTranscodedSeekIgnoresOldMonitorStop(t *testing.T) {
 	if !after.HasSession || after.Position != 12 {
 		t.Fatalf("snapshot = %#v", after)
 	}
+}
+
+// urlTransport reports the URL it plays, as DLNA renderers do.
+type urlTransport struct {
+	*fakeTransport
+	url atomic.Value
+}
+
+func (t *urlTransport) Load(_ context.Context, request playback.LoadRequest) error {
+	t.url.Store(request.MediaURL)
+	return nil
+}
+
+func (t *urlTransport) Position(context.Context) (playback.Position, error) {
+	return playback.Position{Current: 4, Duration: 60, TrackURI: t.url.Load().(string)}, nil
+}
+
+type transportFactoryFunc func() Transport
+
+func (f transportFactoryFunc) Open(context.Context, playback.Device) (Transport, error) {
+	return f(), nil
+}
+
+type fastTicker struct{ *time.Ticker }
+
+func (t fastTicker) C() <-chan time.Time { return t.Ticker.C }
+
+type fastClock struct{ playback.Clock }
+
+func (fastClock) NewTicker(time.Duration) playback.Ticker {
+	return fastTicker{time.NewTicker(time.Millisecond)}
+}
+
+func TestDLNAPositionMovesAfterTranscodedSeek(t *testing.T) {
+	device := playback.Device{ID: "one", Protocol: "DLNA"}
+	c := New(Config{
+		Discovery: newFakeDiscovery(device),
+		TransportFactory: transportFactoryFunc(func() Transport {
+			return &urlTransport{fakeTransport: &fakeTransport{id: device.ID, log: &eventLog{}}}
+		}),
+		// The real server: each start serves the media at a new URL.
+		MediaServer:      mediaserver.New(mediaserver.Config{ListenAddr: "127.0.0.1:0"}),
+		OperationTimeout: time.Second,
+		Clock:            fastClock{},
+		RunMonitor: func(ctx context.Context, cfg playback.MonitorConfig, _ playback.Device, transport Transport) {
+			playback.RunDLNAMonitor(ctx, cfg, transport.(playback.DLNAPositionTransport), nil)
+		},
+	})
+	defer c.Close()
+	awaitDevices(t, c, 1)
+	c.SelectDevice(t.Context(), Mutation{}, device.ID)
+	c.SelectMedia(t.Context(), Mutation{}, testMedia("a.mp3", mediamodel.MediaKindAudio))
+	c.SetTranscode(t.Context(), Mutation{}, true)
+	if result := c.Play(t.Context(), PlayRequest{}); !result.OK() {
+		t.Fatal(result)
+	}
+	awaitSnapshotState(t, c, func(s Snapshot) bool { return s.Position == 4 && s.Duration == 60 })
+	// The restarted stream counts from 0: 4s in is 34s of the media.
+	if result := c.Seek(t.Context(), SeekRequest{Seconds: 30}); !result.OK() {
+		t.Fatal(result)
+	}
+	awaitSnapshotState(t, c, func(s Snapshot) bool { return s.Position == 34 })
 }
 
 func TestStopCancelsPendingPlay(t *testing.T) {

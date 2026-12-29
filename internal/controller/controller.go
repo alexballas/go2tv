@@ -2759,6 +2759,10 @@ func (c *Controller) Seek(ctx context.Context, request SeekRequest) Result {
 				case active.server.Transcode:
 					active.server.SeekOffset = request.Seconds
 					active.seekOffset = request.Seconds
+					if result.MediaURL != "" {
+						// The monitor ignores positions of any other URL.
+						active.load.MediaURL = result.MediaURL
+					}
 					// The restart dropped every route, the staged next one too.
 					active.queued = nil
 					active.gaplessActive.Store(false)
