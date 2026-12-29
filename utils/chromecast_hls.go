@@ -781,6 +781,11 @@ func (f *chromecastHLSFFmpeg) run(ctx context.Context, runDir string, first, cou
 	if args.copyTS() {
 		f.originOnce.Do(func() { f.origin = formatStartTime(ctx, opts.FFmpegPath, f.in) })
 		args.origin = f.origin
+		// Burn-in reads the caption file in container time: evaluate it in media
+		// time so a source that starts past zero keeps its cues where they belong.
+		if burn.filter != "" && burn.filterOrigin == 0 {
+			burn.fromZero = f.origin
+		}
 	}
 	wrote := func() bool { return chromecastHLSWritten(runDir, first, collected) > first }
 	last := *encoder

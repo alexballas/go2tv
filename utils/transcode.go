@@ -81,6 +81,11 @@ func serveDLNATranscodedStream(ctx context.Context, w io.Writer, input any, ff *
 			logger.WarnContext(ctx, "subtitle burn-in skipped", "error", err)
 		}
 	}
+	// A seek and -copyts keep the container's own times, which start at the
+	// file's start time, while an external caption file counts from zero.
+	if seekSeconds > 0 && opts.SubsPath != "" && burn.filter != "" && burn.filterOrigin == 0 {
+		burn.fromZero = subtitleBurnFromZero(ctx, ffmpegPath, in)
+	}
 
 	encoderPlan, err := selectTranscodeVideoEncoder(ffmpegPath, videoEncoderProfileDLNA)
 	if err != nil {

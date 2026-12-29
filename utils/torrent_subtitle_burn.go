@@ -32,11 +32,16 @@ const (
 type subtitleBurn struct {
 	filter       string
 	filterOrigin float64
-	overlay      string
-	bitmap       *EmbeddedSubtitle
-	bitmapSeek   bool
-	origin       float64
-	cleanup      func()
+	// fromZero is where the container starts when the burn filter reads an
+	// external caption file. Under -copyts the frames carry container times
+	// (media time plus that start), while the file counts from zero, so the
+	// filter has to evaluate them in media time.
+	fromZero   float64
+	overlay    string
+	bitmap     *EmbeddedSubtitle
+	bitmapSeek bool
+	origin     float64
+	cleanup    func()
 }
 
 // prepareSubtitleBurn keeps external captions on the existing file-filter path.
@@ -225,12 +230,30 @@ func (b *subtitleBurn) enabled() string {
 
 // videoFilter evaluates embedded text in its container timeline, then restores
 // the video's rebased timestamps. Seeks using -copyts already share that timeline.
+//
+// An external caption file counts from the start of the media, so under -copyts
+// its filter reads media time: subtract the container start before it and add it
+// back afterwards, which leaves the encoded timestamps untouched.
 func (b *subtitleBurn) videoFilter(copyTS bool) string {
+	if copyTS && b.filter != "" && b.filterOrigin == 0 && b.fromZero != 0 {
+		origin := strconv.FormatFloat(b.fromZero, 'f', -1, 64)
+		return joinVideoFilters("setpts=PTS-("+origin+")/TB", b.filter, "setpts=PTS+("+origin+")/TB")
+	}
 	if copyTS || b.filter == "" || b.filterOrigin == 0 {
 		return b.filter
 	}
 	origin := strconv.FormatFloat(b.filterOrigin, 'f', -1, 64)
 	return joinVideoFilters("setpts=PTS+("+origin+")/TB", b.filter, "setpts=PTS-("+origin+")/TB")
+}
+
+// subtitleBurnFromZero returns where the container starts, so a burn filter under
+// -copyts can be evaluated in media time. A pipe or fd input has no readable
+// start time before the first frame, and reports none.
+func subtitleBurnFromZero(ctx context.Context, ffmpegPath, in string) float64 {
+	if in == "" || in == "pipe:0" || in == "fd:" {
+		return 0
+	}
+	return formatStartTime(ctx, ffmpegPath, in)
 }
 
 // videoArgs overlays local bitmap tracks or adds a progressive torrent PNG input.

@@ -108,6 +108,11 @@ func ServeChromecastTranscodedStream(
 			opts.LogError("ServeChromecastTranscodedStream", "subtitle burn-in skipped", err)
 		}
 	}
+	// A seek and -copyts keep the container's own times, which start at the
+	// file's start time, while an external caption file counts from zero.
+	if opts.SeekSeconds > 0 && opts.SubsPath != "" && burn.filter != "" && burn.filterOrigin == 0 {
+		burn.fromZero = subtitleBurnFromZero(ctx, opts.FFmpegPath, in)
+	}
 
 	profile := videoEncoderProfileChromecastFile
 	if isRawInput {
