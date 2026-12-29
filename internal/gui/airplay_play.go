@@ -348,7 +348,7 @@ func airplayLoadPrepared(ctx context.Context, screen *FyneScreen, actionID uint6
 		if err != nil {
 			return err
 		}
-		if mediaURL, err = p.Register(srv, "http://"+srv.GetAddr()); err != nil {
+		if mediaURL, err = p.Register(srv, utils.ListenBaseURL(srv.GetAddr())); err != nil {
 			return err
 		}
 	}

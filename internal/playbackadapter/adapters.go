@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -424,7 +425,8 @@ func (d *DLNA) configureCallbacksLocked() error {
 		return nil
 	}
 	generation, sid, epoch := d.callbackGeneration, d.sid, d.callbackEpoch
-	if err := d.callbacks.configure(generation, sid, net.ParseIP(d.payload.PinnedIP), d.mediaType, func(stream *callbackStream) httphandlers.CallbackGapHandler {
+	source, _ := netip.ParseAddr(d.payload.PinnedIP) // an IPv6 zone is dropped below
+	if err := d.callbacks.configure(generation, sid, net.IP(source.AsSlice()), d.mediaType, func(stream *callbackStream) httphandlers.CallbackGapHandler {
 		return callbackGapRecovery{dlna: d, generation: generation, sid: sid, epoch: epoch, stream: stream}
 	}); err != nil {
 		return err

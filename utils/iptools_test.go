@@ -78,6 +78,26 @@ func TestURLtoListenIPandPortIPv6(t *testing.T) {
 	}
 }
 
+func TestListenBaseURL(t *testing.T) {
+	tt := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"ipv4", "192.168.1.10:3500", "http://192.168.1.10:3500"},
+		{"ipv6", "[2001:db8::1]:3500", "http://[2001:db8::1]:3500"},
+		{"link-local", "[fe80::1%eth0]:3500", "http://[fe80::1]:3500"},
+		{"host name", "localhost:3500", "http://localhost:3500"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ListenBaseURL(tc.input); got != tc.want {
+				t.Fatalf("ListenBaseURL(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestListenFromPort(t *testing.T) {
 	tt := []struct {
 		name     string

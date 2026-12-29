@@ -3,6 +3,7 @@ package soapcalls
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"time"
 
@@ -48,7 +49,7 @@ func newHTTPClient() *http.Client {
 
 func (p *TVPayload) httpClient(endpoint *url.URL) *http.Client {
 	if p != nil && endpoint != nil {
-		if pinned := net.ParseIP(p.PinnedIP); pinned != nil {
+		if pinned, err := netip.ParseAddr(p.PinnedIP); err == nil {
 			return rendererHTTPClient(endpoint, pinned)
 		}
 	}

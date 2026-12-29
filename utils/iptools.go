@@ -3,6 +3,7 @@ package utils
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"sync"
@@ -25,6 +26,8 @@ func GetOutboundIP() string {
 // URLtoListenIPandPort for a given internal URL,
 // find the correct IP/Interface to listen to.
 // The port may be taken before the caller binds it; ReserveListenAddress keeps it.
+// A link-local IPv6 address keeps its zone, which listening needs; use
+// ListenBaseURL for the URLs sent to a device.
 func URLtoListenIPandPort(u string) (string, error) {
 	ln, addr, err := listenForURL(u)
 	if err != nil {
@@ -107,6 +110,15 @@ func listenForURL(u string) (net.Listener, string, error) {
 	}
 
 	return ln, addr, nil
+}
+
+// ListenBaseURL returns the http://host:port under which a device reaches
+// listenAddr. An IPv6 zone names an interface of this machine, so it's left out.
+func ListenBaseURL(listenAddr string) string {
+	if addr, err := netip.ParseAddrPort(listenAddr); err == nil {
+		listenAddr = netip.AddrPortFrom(addr.Addr().WithZone(""), addr.Port()).String()
+	}
+	return "http://" + listenAddr
 }
 
 // listenFromPort listens on the first free port of ip from port up.

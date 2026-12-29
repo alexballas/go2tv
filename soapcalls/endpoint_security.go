@@ -24,23 +24,25 @@ const (
 
 var errResponseTooLarge = errors.New("renderer response too large")
 
-func validateRendererLocation(ctx context.Context, raw string) (*url.URL, net.IP, error) {
+// validateRendererLocation returns the renderer URL and the address it's pinned
+// to, which keeps the zone of a link-local IPv6 host (fe80::1%eth0).
+func validateRendererLocation(ctx context.Context, raw string) (*url.URL, netip.Addr, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
-		return nil, nil, errors.New("renderer URL invalid")
+		return nil, netip.Addr{}, errors.New("renderer URL invalid")
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, nil, errors.New("renderer URL scheme invalid")
+		return nil, netip.Addr{}, errors.New("renderer URL scheme invalid")
 	}
 	if u.User != nil {
-		return nil, nil, errors.New("renderer URL userinfo forbidden")
+		return nil, netip.Addr{}, errors.New("renderer URL userinfo forbidden")
 	}
-	addresses, err := net.DefaultResolver.LookupIP(ctx, "ip", u.Hostname())
+	addresses, err := net.DefaultResolver.LookupIPAddr(ctx, u.Hostname())
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve renderer: %w", err)
+		return nil, netip.Addr{}, fmt.Errorf("resolve renderer: %w", err)
 	}
 	if len(addresses) == 0 {
-		return nil, nil, errors.New("renderer did not resolve")
+		return nil, netip.Addr{}, errors.New("renderer did not resolve")
 	}
 
 	// The pinned address is what every later request dials, so a renderer cannot
@@ -48,7 +50,11 @@ func validateRendererLocation(ctx context.Context, raw string) (*url.URL, net.IP
 	// not additionally require it to sit on one of our own subnets: renderers
 	// reached through a router are legitimate, and Android blocks interface
 	// enumeration outright, which made such a check reject every device.
-	return u, addresses[0], nil
+	pinned, ok := netip.AddrFromSlice(addresses[0].IP)
+	if !ok {
+		return nil, netip.Addr{}, errors.New("renderer address invalid")
+	}
+	return u, pinned.Unmap().WithZone(addresses[0].Zone), nil
 }
 
 // PinnedListenAddress returns the local ip:port to serve media from for the
@@ -69,14 +75,15 @@ func ReservePinnedListenAddress(pinnedIP string) (addr string, release func(), e
 		return "", func() {}, fmt.Errorf("PinnedListenAddress: %w", err)
 	}
 	// The port only completes the address; no packet is sent to it.
-	addr, release, err = utils.ReserveListenAddress("http://" + netip.AddrPortFrom(ip, 80).String())
+	target := url.URL{Scheme: "http", Host: netip.AddrPortFrom(ip, 80).String()}
+	addr, release, err = utils.ReserveListenAddress(target.String())
 	if err != nil {
 		return "", release, fmt.Errorf("PinnedListenAddress: %w", err)
 	}
 	return addr, release, nil
 }
 
-func rendererHTTPClient(location *url.URL, pinned net.IP) *http.Client {
+func rendererHTTPClient(location *url.URL, pinned netip.Addr) *http.Client {
 	base := soapHTTPTransport.Clone()
 	base.Proxy = nil
 	// Each call gets its own transport, so pooled conns are never reused; some
@@ -112,10 +119,12 @@ func rendererHTTPClient(location *url.URL, pinned net.IP) *http.Client {
 // IP-literal endpoint must equal pinned, and a hostname endpoint is accepted
 // unchecked because discovery never contacts endpoints. Selection re-runs
 // DMRextractor, which resolves and checks every endpoint before any SOAP call.
+// Zones are ignored: renderers don't know ours, and only pinned is dialed.
 // The port is free: many renderers serve control on a different port than the
 // description.
-func validateServiceEndpoints(ctx context.Context, pinned net.IP, extracted *DMRextracted, literalOnly bool) error {
+func validateServiceEndpoints(ctx context.Context, pinned netip.Addr, extracted *DMRextracted, literalOnly bool) error {
 	values := []string{extracted.AvtransportControlURL, extracted.AvtransportEventSubURL, extracted.RenderingControlURL, extracted.ConnectionManagerURL}
+	pinnedIP := net.IP(pinned.Unmap().AsSlice())
 	for _, raw := range values {
 		if raw == "" {
 			continue
@@ -140,7 +149,7 @@ func validateServiceEndpoints(ctx context.Context, pinned net.IP, extracted *DMR
 				return fmt.Errorf("resolve service endpoint: %w", err)
 			}
 		}
-		if !slices.ContainsFunc(ips, pinned.Equal) {
+		if !slices.ContainsFunc(ips, pinnedIP.Equal) {
 			return errors.New("service endpoint host differs from discovery host")
 		}
 		if port := u.Port(); port != "" {

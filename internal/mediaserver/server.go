@@ -243,7 +243,7 @@ func (s *Server) start(ctx context.Context, request playback.ServerRequest, with
 		done <- err
 		close(done)
 	})
-	base := "http://" + listener.Addr().String()
+	base := utils.ListenBaseURL(listener.Addr().String())
 	s.mu.Unlock()
 
 	select {
@@ -285,7 +285,7 @@ func (s *Server) CallbackURL() string {
 	}
 	for path := range s.routes {
 		if strings.Contains(path, "/callback/") {
-			return "http://" + s.listener.Addr().String() + path
+			return utils.ListenBaseURL(s.listener.Addr().String()) + path
 		}
 	}
 	return ""
@@ -311,7 +311,7 @@ func (s *Server) Add(_ context.Context, request playback.RouteRequest) (playback
 	if err != nil {
 		return playback.MediaRoute{}, err
 	}
-	return playback.MediaRoute{URL: "http://" + s.listener.Addr().String() + r.path, ID: r.id}, nil
+	return playback.MediaRoute{URL: utils.ListenBaseURL(s.listener.Addr().String()) + r.path, ID: r.id}, nil
 }
 
 // AddMedia registers another media and optional subtitle route without
@@ -348,7 +348,7 @@ func (s *Server) AddMedia(_ context.Context, request playback.ServerRequest) (pl
 		}
 		return playback.MediaRoute{}, err
 	}
-	base := "http://" + s.listener.Addr().String()
+	base := utils.ListenBaseURL(s.listener.Addr().String())
 	result := playback.MediaRoute{URL: base + r.path, ID: r.id}
 	if subtitle.path != "" {
 		result.SubtitleURL = base + subtitle.path
@@ -417,7 +417,7 @@ func (s *Server) addPrefixRoute(r route) (playback.MediaRoute, error) {
 	r.path = s.hlsPrefixLocked() + token + "/"
 	s.routes[r.path] = r
 	s.byID[r.id] = r.path
-	return playback.MediaRoute{URL: "http://" + s.listener.Addr().String() + r.path, ID: r.id}, nil
+	return playback.MediaRoute{URL: utils.ListenBaseURL(s.listener.Addr().String()) + r.path, ID: r.id}, nil
 }
 
 func (s *Server) hlsPrefixLocked() string {
@@ -772,9 +772,9 @@ func targetListenAddr(ctx context.Context, endpoint string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("renderer route address: %w", err)
 	}
-	local := conn.LocalAddr().(*net.UDPAddr).IP.String()
+	local := conn.LocalAddr().(*net.UDPAddr)
 	_ = conn.Close()
-	return net.JoinHostPort(local, "0"), nil
+	return (&net.TCPAddr{IP: local.IP, Zone: local.Zone}).String(), nil
 }
 
 func extensionForType(mediaType string) string {

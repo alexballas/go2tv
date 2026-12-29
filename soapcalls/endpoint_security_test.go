@@ -60,7 +60,7 @@ func TestRendererLocationAcceptsRoutedAddress(t *testing.T) {
 		t.Fatalf("validateRendererLocation() host = %q, want %q", u.Host, "192.0.2.1:8080")
 	}
 
-	if !pinned.Equal(net.ParseIP("192.0.2.1")) {
+	if pinned != netip.MustParseAddr("192.0.2.1") {
 		t.Fatalf("validateRendererLocation() pinned = %v, want 192.0.2.1", pinned)
 	}
 }

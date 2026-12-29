@@ -88,6 +88,41 @@ func TestTargetAwareRouteLocalBind(t *testing.T) {
 	}
 }
 
+// A link-local target needs the interface its zone names to listen, and must
+// get a route without that zone.
+func TestLinkLocalTargetRoute(t *testing.T) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		t.Skipf("no interfaces: %v", err)
+	}
+	for _, iface := range ifaces {
+		target := (&net.UDPAddr{IP: net.ParseIP("fe80::1"), Zone: iface.Name, Port: 1400}).String()
+		conn, err := net.Dial("udp", target)
+		if err != nil {
+			continue
+		}
+		local := conn.LocalAddr().(*net.UDPAddr)
+		_ = conn.Close()
+		if !local.IP.IsLinkLocalUnicast() {
+			continue
+		}
+
+		server := New(Config{})
+		request := mediaRequest([]byte("media"), ".mp4", "video/mp4")
+		request.Target = playback.Device{ID: "renderer", Endpoint: "http://" + strings.Replace(target, "%", "%25", 1) + "/desc.xml"}
+		route := startTestServer(t, server, request)
+		u, err := url.Parse(route.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.Hostname() != local.IP.String() {
+			t.Fatalf("route host = %q, want %q", u.Hostname(), local.IP)
+		}
+		return
+	}
+	t.Skip("no usable link-local IPv6 address")
+}
+
 func TestTokenRotationRevocationAndStaleRoutes(t *testing.T) {
 	server := New(Config{ListenAddr: "127.0.0.1:0"})
 	first := startTestServer(t, server, mediaRequest([]byte("media"), ".mp4", "video/mp4"))
