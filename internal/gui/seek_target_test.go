@@ -366,3 +366,25 @@ func TestFailedSeekRestartKeepsSelectedDevice(t *testing.T) {
 		t.Fatalf("selected device lost: %q %q", s.controlURL, s.selectedDevice.addr)
 	}
 }
+
+// The TV of a cast that has ended is no longer the one Next plays on, even while
+// something else holds up the controls.
+func TestNextAfterSeekedCastEndedUsesSelectedDevice(t *testing.T) {
+	s, _, other, _, _ := newSeekRestartTest(t, nil)
+	old := s.tvdata
+	restartDLNATranscode(s, old, 60, s.seekEpoch.Load())
+	awaitRestart(t, s, old)
+	fyne.DoAndWait(func() {
+		s.beginDLNAFollowup(autoPlayPlaybackTarget(s), "", s.dlnaMonitor, false) // the end of the last item
+		s.torrent.mu.Lock()
+		s.torrent.cancelDone = make(chan struct{})
+		s.torrent.mu.Unlock()
+		got := traversalPlaybackTarget(s).device.addr
+		s.torrent.mu.Lock()
+		s.torrent.cancelDone = nil
+		s.torrent.mu.Unlock()
+		if got != other.URL {
+			t.Errorf("Next plays on %s, want the selected %s", got, other.URL)
+		}
+	})
+}

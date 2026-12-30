@@ -309,6 +309,9 @@ func (s *FyneScreen) syncTranscodeForDevice() {
 	default:
 		return
 	}
+	if s.transcodeLocked() {
+		return // restoreTranscode catches up
+	}
 	// A seek restart is between two casts of the same item.
 	if s.playbackStartupPending() || s.dlnaSeekRestart.Load() || s.getActiveDevice().addr != "" {
 		return

@@ -263,6 +263,9 @@ func TestAirPlayTranscodesOnlyOnRequest(t *testing.T) {
 			s.Screencast = true
 			s.TranscodeCheckBox.SetChecked(true)
 			selectDevice(s, devices.DeviceTypeDLNA)
+			if !s.TranscodeCheckBox.Checked {
+				t.Error("Transcode is off during Cast Desktop")
+			}
 			s.Screencast = false
 			s.restoreTranscode(before)
 		})

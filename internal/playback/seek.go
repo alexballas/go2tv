@@ -46,9 +46,14 @@ type SeekResult struct {
 	// Reloaded: the restart loaded a new item on the renderer, replacing
 	// the playing one, even when the seek then failed.
 	Reloaded bool
-	// MediaURL is what a DLNA renderer plays after a restart: every server
-	// start serves the media at a new URL.
+	// RoutesDropped: the restart stopped the media server, and with it every
+	// earlier route, even when the seek then failed.
+	RoutesDropped bool
+	// MediaURL is what the renderer plays after a restart: every server start
+	// serves the media at a new URL. RouteIDs are the routes of that start.
+	// Both are set even when the seek then failed.
 	MediaURL string
+	RouteIDs []string
 }
 
 func NewSeekEngine(dlna DLNATransport, cast ChromecastTransport, server MediaServer) *SeekEngine {
@@ -126,8 +131,7 @@ func (e *SeekEngine) SeekWithResult(ctx context.Context, req SeekRequest) (SeekR
 			err = e.dlna.Seek(ctx, clockTime(req.Seconds))
 			break
 		}
-		result.MediaURL, err = e.restartDLNA(ctx, req)
-		restarted = true
+		err, restarted = e.restartDLNA(ctx, req, &result), true
 	case "Chromecast":
 		if e.cast == nil {
 			err = ErrSeekUnsupported
@@ -137,7 +141,7 @@ func (e *SeekEngine) SeekWithResult(ctx context.Context, req SeekRequest) (SeekR
 			err = e.cast.Seek(ctx, req.Seconds)
 			break
 		}
-		err, restarted = e.restartCast(ctx, req), true
+		err, restarted = e.restartCast(ctx, req, &result), true
 	case "AirPlay":
 		if e.airplay == nil {
 			err = ErrSeekUnsupported
@@ -147,7 +151,7 @@ func (e *SeekEngine) SeekWithResult(ctx context.Context, req SeekRequest) (SeekR
 			err = e.airplay.Seek(ctx, target)
 			break
 		}
-		offset, result.Reloaded, err = e.restartAirPlay(ctx, req)
+		offset, err = e.restartAirPlay(ctx, req, &result)
 		restarted = true
 	default:
 		err = ErrSeekUnsupported
@@ -182,51 +186,58 @@ func (e *SeekEngine) airplayNativeTarget(ctx context.Context, req SeekRequest) (
 	return req.Seconds - offset, true
 }
 
-// restartDLNA reloads the renderer at req.Seconds and returns the new media URL.
-func (e *SeekEngine) restartDLNA(ctx context.Context, req SeekRequest) (string, error) {
-	if e.server == nil {
-		return "", errors.New("media server unavailable")
-	}
-	if err := e.dlna.Stop(ctx); err != nil {
-		return "", fmt.Errorf("stop DLNA: %w", err)
-	}
+// restartServer serves the media from req.Seconds on, points req.Load at it and
+// notes the new routes in result.
+func (e *SeekEngine) restartServer(ctx context.Context, req *SeekRequest, result *SeekResult) (MediaRoute, error) {
 	if err := e.server.Stop(ctx); err != nil {
-		return "", fmt.Errorf("stop media server: %w", err)
+		return MediaRoute{}, fmt.Errorf("stop media server: %w", err)
 	}
+	result.RoutesDropped = true
 	req.Server.SeekOffset = req.Seconds
 	route, err := e.server.Start(ctx, req.Server)
 	if err != nil {
-		return "", fmt.Errorf("restart media server: %w", err)
+		return MediaRoute{}, fmt.Errorf("restart media server: %w", err)
 	}
 	req.Load.MediaURL, req.Load.Start = route.URL, 0
 	req.Load.SubtitleURL = route.SubtitleURL
 	req.Load.TorrentSubtitleURL = route.TorrentSubtitleURL
-	e.restoreArtwork(ctx, &req.Load)
-	if err := e.dlna.Load(ctx, req.Load); err != nil {
-		return "", fmt.Errorf("reload DLNA: %w", err)
+	artworkID := e.restoreArtwork(ctx, &req.Load)
+	result.MediaURL = route.URL
+	for _, id := range []string{route.ID, route.SubtitleID, route.TorrentSubtitleID, artworkID} {
+		if id != "" {
+			result.RouteIDs = append(result.RouteIDs, id)
+		}
 	}
-	if err := e.dlna.Play(ctx); err != nil {
-		return "", fmt.Errorf("replay DLNA: %w", err)
-	}
-	return route.URL, nil
+	return route, nil
 }
 
-func (e *SeekEngine) restartCast(ctx context.Context, req SeekRequest) error {
+// restartDLNA reloads the renderer at req.Seconds.
+func (e *SeekEngine) restartDLNA(ctx context.Context, req SeekRequest, result *SeekResult) error {
 	if e.server == nil {
 		return errors.New("media server unavailable")
 	}
-	if err := e.server.Stop(ctx); err != nil {
-		return fmt.Errorf("stop media server: %w", err)
+	if err := e.dlna.Stop(ctx); err != nil {
+		return fmt.Errorf("stop DLNA: %w", err)
 	}
-	req.Server.SeekOffset = req.Seconds
-	route, err := e.server.Start(ctx, req.Server)
-	if err != nil {
-		return fmt.Errorf("restart media server: %w", err)
+	if _, err := e.restartServer(ctx, &req, result); err != nil {
+		return err
 	}
-	req.Load.MediaURL, req.Load.Start = route.URL, 0
-	req.Load.SubtitleURL = route.SubtitleURL
-	req.Load.TorrentSubtitleURL = route.TorrentSubtitleURL
-	e.restoreArtwork(ctx, &req.Load)
+	if err := e.dlna.Load(ctx, req.Load); err != nil {
+		return fmt.Errorf("reload DLNA: %w", err)
+	}
+	if err := e.dlna.Play(ctx); err != nil {
+		return fmt.Errorf("replay DLNA: %w", err)
+	}
+	return nil
+}
+
+func (e *SeekEngine) restartCast(ctx context.Context, req SeekRequest, result *SeekResult) error {
+	if e.server == nil {
+		return errors.New("media server unavailable")
+	}
+	if _, err := e.restartServer(ctx, &req, result); err != nil {
+		return err
+	}
 	if err := e.cast.LoadOnExisting(ctx, req.Load); err != nil {
 		return fmt.Errorf("reload Chromecast: %w", err)
 	}
@@ -235,18 +246,13 @@ func (e *SeekEngine) restartCast(ctx context.Context, req SeekRequest) error {
 
 // restartAirPlay restarts production at req.Seconds and returns the source
 // second the new stream really starts at (a stream copy begins on a keyframe).
-// reloaded reports a load on the receiver, failed or not.
-func (e *SeekEngine) restartAirPlay(ctx context.Context, req SeekRequest) (offset int, reloaded bool, err error) {
+func (e *SeekEngine) restartAirPlay(ctx context.Context, req SeekRequest, result *SeekResult) (offset int, err error) {
 	if e.server == nil {
-		return 0, false, errors.New("media server unavailable")
+		return 0, errors.New("media server unavailable")
 	}
-	if err := e.server.Stop(ctx); err != nil {
-		return 0, false, fmt.Errorf("stop media server: %w", err)
-	}
-	req.Server.SeekOffset = req.Seconds
-	route, err := e.server.Start(ctx, req.Server)
+	route, err := e.restartServer(ctx, &req, result)
 	if err != nil {
-		return 0, false, fmt.Errorf("restart media server: %w", err)
+		return 0, err
 	}
 	// Prepare starts the output of a seek at the end a few seconds before
 	// it: the receiver starts there too, not past the end.
@@ -257,29 +263,29 @@ func (e *SeekEngine) restartAirPlay(ctx context.Context, req SeekRequest) (offse
 	}
 	// A stream copy begins on the keyframe before the target: start the
 	// receiver at the target inside it instead of replaying up to a GOP.
-	req.Load.MediaURL, req.Load.Start = route.URL, max(target-offset, 0)
-	req.Load.SubtitleURL = route.SubtitleURL
-	req.Load.TorrentSubtitleURL = route.TorrentSubtitleURL
+	req.Load.Start = max(target-offset, 0)
 	if route.MediaType != "" {
 		req.Load.MediaType = route.MediaType
 	}
-	e.restoreArtwork(ctx, &req.Load)
+	result.Reloaded = true
 	if err := e.airplay.LoadOnExisting(ctx, req.Load); err != nil {
-		return 0, true, fmt.Errorf("reload AirPlay: %w", err)
+		return 0, fmt.Errorf("reload AirPlay: %w", err)
 	}
-	return offset, true, nil
+	return offset, nil
 }
 
-func (e *SeekEngine) restoreArtwork(ctx context.Context, load *LoadRequest) {
+// restoreArtwork serves the artwork again and returns its route ID, "" for none.
+func (e *SeekEngine) restoreArtwork(ctx context.Context, load *LoadRequest) string {
 	if e.server == nil || load == nil || len(load.ArtworkData) == 0 || load.Metadata.Artwork == nil {
-		return
+		return ""
 	}
 	route, err := e.server.Add(ctx, RouteRequest{MediaType: load.Metadata.Artwork.MIMEType, Contents: load.ArtworkData})
 	if err != nil {
 		load.Metadata.Artwork = nil
-		return
+		return ""
 	}
 	load.Metadata.Artwork.URL = route.URL
+	return route.ID
 }
 
 func clockTime(seconds int) string {

@@ -3,8 +3,10 @@ package controller
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"path"
 	"path/filepath"
 	"slices"
@@ -1259,6 +1261,15 @@ func TestTranscodedSeekIgnoresOldMonitorStop(t *testing.T) {
 type urlTransport struct {
 	*fakeTransport
 	url atomic.Value
+	// playLost loses the renderer's replies to Play: it plays all the same.
+	playLost atomic.Bool
+}
+
+func (t *urlTransport) Play(ctx context.Context) error {
+	if t.playLost.Load() {
+		return errors.New("no reply")
+	}
+	return t.fakeTransport.Play(ctx)
 }
 
 func (t *urlTransport) Load(_ context.Context, request playback.LoadRequest) error {
@@ -1288,11 +1299,10 @@ func (fastClock) NewTicker(time.Duration) playback.Ticker {
 
 func TestDLNAPositionMovesAfterTranscodedSeek(t *testing.T) {
 	device := playback.Device{ID: "one", Protocol: "DLNA"}
+	transport := &urlTransport{fakeTransport: &fakeTransport{id: device.ID, log: &eventLog{}}}
 	c := New(Config{
-		Discovery: newFakeDiscovery(device),
-		TransportFactory: transportFactoryFunc(func() Transport {
-			return &urlTransport{fakeTransport: &fakeTransport{id: device.ID, log: &eventLog{}}}
-		}),
+		Discovery:        newFakeDiscovery(device),
+		TransportFactory: transportFactoryFunc(func() Transport { return transport }),
 		// The real server: each start serves the media at a new URL.
 		MediaServer:      mediaserver.New(mediaserver.Config{ListenAddr: "127.0.0.1:0"}),
 		OperationTimeout: time.Second,
@@ -1315,6 +1325,64 @@ func TestDLNAPositionMovesAfterTranscodedSeek(t *testing.T) {
 		t.Fatal(result)
 	}
 	awaitSnapshotState(t, c, func(s Snapshot) bool { return s.Position == 34 })
+	// So it does when only the renderer's reply was lost.
+	transport.playLost.Store(true)
+	if result := c.Seek(t.Context(), SeekRequest{Seconds: 40}); result.OK() {
+		t.Fatal("seek without a reply succeeded")
+	}
+	awaitSnapshotState(t, c, func(s Snapshot) bool { return s.Position == 44 })
+}
+
+// A transcoded seek serves the item at a new URL, which must end like any other
+// once gapless playback has moved on.
+func TestTranscodedSeekRouteEndsWithItsItem(t *testing.T) {
+	device := playback.Device{ID: "one", Protocol: "DLNA"}
+	log := &eventLog{}
+	transport := &urlTransport{fakeTransport: &fakeTransport{id: device.ID, log: log}}
+	c := New(Config{
+		Discovery:        newFakeDiscovery(device),
+		TransportFactory: transportFactoryFunc(func() Transport { return transport }),
+		MediaServer:      mediaserver.New(mediaserver.Config{ListenAddr: "127.0.0.1:0"}),
+		OperationTimeout: time.Second,
+	})
+	defer c.Close()
+	awaitDevices(t, c, 1)
+	ctx := t.Context()
+	c.SelectDevice(ctx, Mutation{}, device.ID)
+	addTestQueue(t, c, testMedia("a.mp3", mediamodel.MediaKindAudio), testMedia("b.mp3", mediamodel.MediaKindAudio))
+	c.SetTranscode(ctx, Mutation{}, true)
+	c.SetPolicy(ctx, PolicyRequest{Policy: Policy{AutoPlayNext: true, GaplessEnabled: true}})
+	queued, _ := c.Snapshot(ctx)
+	if result := c.Play(ctx, PlayRequest{QueueItemID: queued.Queue[0].ID}); !result.OK() {
+		t.Fatal(result)
+	}
+	setDuration := func() {
+		playing, _ := c.Snapshot(ctx)
+		c.HandleMonitorEvent(ctx, playback.MonitorEvent{Generation: playing.Generation, Position: 1, Duration: 60, PositionValid: true})
+		awaitSnapshotState(t, c, func(s Snapshot) bool { return s.Duration == 60 })
+	}
+	served := func(url string) bool {
+		response, err := http.Head(url)
+		if err != nil {
+			return false
+		}
+		_ = response.Body.Close()
+		return response.StatusCode == http.StatusOK
+	}
+	setDuration()
+	if result := c.Seek(ctx, SeekRequest{Seconds: 12}); !result.OK() {
+		t.Fatal(result)
+	}
+	finished := transport.url.Load().(string)
+	// Staged for the start and again after the seek.
+	awaitSnapshotState(t, c, func(Snapshot) bool { return count(log.snapshot(), "next:b.mp3") == 2 })
+	if !served(finished) {
+		t.Fatal("playing item is not served")
+	}
+	awaitSnapshotState(t, c, func(s Snapshot) bool {
+		c.HandleMonitorEvent(ctx, playback.MonitorEvent{Generation: s.Generation, GaplessPromoted: true, GaplessURI: transport.next.MediaURL})
+		return !served(finished)
+	})
 }
 
 func TestStopCancelsPendingPlay(t *testing.T) {

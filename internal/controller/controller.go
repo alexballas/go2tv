@@ -2726,6 +2726,17 @@ func (c *Controller) Seek(ctx context.Context, request SeekRequest) Result {
 					return
 				}
 				s.mutation = false
+				if result.RoutesDropped {
+					// The staged next item's route is gone too.
+					active.routeIDs, active.queued = result.RouteIDs, nil
+					active.gaplessActive.Store(false)
+				}
+				if airplay == nil && result.MediaURL != "" {
+					// Also after a failed seek: a renderer whose reply was lost
+					// plays this. The monitor ignores positions of any other URL.
+					active.load.MediaURL = result.MediaURL
+					active.server.SeekOffset, active.seekOffset = request.Seconds, request.Seconds
+				}
 				if err != nil {
 					s.lastError = "seek failed"
 					if airplay != nil && result.Reloaded {
@@ -2757,15 +2768,6 @@ func (c *Controller) Seek(ctx context.Context, request SeekRequest) Result {
 						active.seekOffset = result.SeekOffset
 					}
 				case active.server.Transcode:
-					active.server.SeekOffset = request.Seconds
-					active.seekOffset = request.Seconds
-					if result.MediaURL != "" {
-						// The monitor ignores positions of any other URL.
-						active.load.MediaURL = result.MediaURL
-					}
-					// The restart dropped every route, the staged next one too.
-					active.queued = nil
-					active.gaplessActive.Store(false)
 					s.reconcileGapless()
 				case active.target.Protocol == "DLNA" && duration > 0:
 					// Renderers resume on the next keyframe, past the target.

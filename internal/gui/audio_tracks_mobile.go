@@ -36,3 +36,5 @@ func (s *FyneScreen) audioTrackMedia() (string, func(context.Context) ([]utils.A
 }
 
 func (s *FyneScreen) audioTranscodeReverted() {}
+
+func (s *FyneScreen) transcodeLocked() bool { return false }

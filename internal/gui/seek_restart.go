@@ -66,6 +66,7 @@ func (s *FyneScreen) settleDLNARestart() {
 // and the controls from waiting for the restart.
 func (s *FyneScreen) abandonDLNARestart() {
 	s.ffmpegSeek = 0
+	s.seekRestartTarget.Store(nil)
 	s.dlnaSeekRestart.Store(false)
 	setPlayPauseView("", s)
 	s.syncTranscodeAfterCast()

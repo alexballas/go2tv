@@ -3099,6 +3099,7 @@ func stopActionInternal(screen *FyneScreen, wait bool) {
 	// clears it. sliderUpdate skips the reset while ffmpegSeek is set.
 	if !screen.dlnaSeekRestart.Load() {
 		screen.ffmpegSeek = 0
+		screen.seekRestartTarget.Store(nil) // Next must not go back to its TV
 		fyne.Do(func() {
 			if screen.SlideBar != nil {
 				screen.SlideBar.SetValue(0)
