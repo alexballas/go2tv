@@ -3,6 +3,7 @@ package radiometadata
 import (
 	"cmp"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -276,7 +277,29 @@ func (d *titleDecoder) guess(raw []byte, received string) string {
 	if best.language != languages[0] && readings[rival].cost-best.cost >= leadKnown {
 		d.known = best.language
 	}
+	// A lone accented letter or symbol also reads as another language. Away
+	// from where it is spoken, leaving the Western reading takes a clear lead.
+	if received == "" && highBytes(raw) == 1 && !d.regional(best.language) && best.language != d.known {
+		western := readings[slices.IndexFunc(readings, func(r reading) bool { return r.language == languages[0] && r.charset == charmap.Windows1252 })]
+		// A symbol against a letter ("Mg³a") is not a Western reading.
+		if western.cost-best.cost < leadKnown && !symbolAtLetter.MatchString(western.text) {
+			return western.text
+		}
+	}
 	return best.text
+}
+
+// symbolAtLetter matches a non-ASCII non-letter next to a letter.
+var symbolAtLetter = regexp.MustCompile(`\p{L}[^\p{L}\x00-\x7f]|[^\p{L}\x00-\x7f]\p{L}`)
+
+func highBytes(raw []byte) int {
+	count := 0
+	for _, b := range raw {
+		if b >= utf8.RuneSelf {
+			count++
+		}
+	}
+	return count
 }
 
 func (d *titleDecoder) regional(l *language) bool {
