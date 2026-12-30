@@ -268,6 +268,18 @@ func (p *FyneScreen) changeScreenState(a string, allowed func() bool) bool {
 	return true
 }
 
+// castPlaying shows the cast of actionID as playing on device, like
+// updateCastState. Nothing here names the playing media.
+func (p *FyneScreen) castPlaying(actionID uint64, device devType, _ string) bool {
+	return p.changeScreenState("Playing", func() bool {
+		if p.chromecastActionID != actionID {
+			return false
+		}
+		p.activeDevice = device
+		return true
+	})
+}
+
 func (p *FyneScreen) setActiveDevice(device devType) {
 	p.mu.Lock()
 	p.activeDevice = device

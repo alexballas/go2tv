@@ -3,6 +3,7 @@
 package gui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -557,6 +558,9 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 	}
 	defer releaseListen()
 
+	// What this cast plays: another file can be picked for later while it loads.
+	mediaURI, mediaName := screen.mediafile, screen.MediaText.Text
+	var artwork *metadata.ArtworkAsset
 	var mediaType string
 
 	callbackPath, err := utils.RandomString()
@@ -565,12 +569,12 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 		return
 	}
 
-	if screen.mediafile != nil {
+	if mediaURI != nil {
 		// http.ServeContent needs an io.ReadSeeker for range requests. We try
 		// storage.ReaderSeeker first (a real seekable handle, no copy) and fall
 		// back to a temp file copy when the platform can't provide one. See
 		// seekableMediaForCasting.
-		mediaType, err = mobileMediaMIMEContext(startupCtx, screen.mediafile)
+		mediaType, err = mobileMediaMIMEContext(startupCtx, mediaURI)
 		if startupCtx.Err() != nil {
 			return
 		}
@@ -585,7 +589,7 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 
 		// Images: read to byte buffer (small, no seeking needed)
 		if strings.Contains(mediaType, "image") {
-			mediaReader, err := storage.Reader(screen.mediafile)
+			mediaReader, err := storage.Reader(mediaURI)
 			if err != nil {
 				check(w, err)
 				startAfreshPlayButton(screen)
@@ -609,32 +613,32 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 			}
 			source = newMobileCastSource(screen, mediaFile)
 			if !screen.ExternalMediaURL.Checked && !torrentMediaSelected(screen) {
-				screen.resolveCurrentMobileGUIArtwork(screen.mediafile, mediaType, mediaFile)
+				artwork = screen.resolveCurrentMobileGUIArtwork(mediaURI, mediaType, mediaFile)
 			}
 		}
 	}
 
 	if screen.ExternalMediaURL.Checked {
-		screen.resolveCurrentRadioArtwork(startupCtx, screen.MediaText.Text)
-		mediaURL, inferredMediaType, err := utils.StreamURLWithMime(streamCtx, screen.MediaText.Text)
+		artwork = screen.resolveCurrentRadioArtwork(startupCtx, mediaName)
+		mediaURL, inferredMediaType, err := utils.StreamURLWithMime(streamCtx, mediaName)
 		if startupCtx.Err() != nil {
 			if mediaURL != nil {
 				_ = mediaURL.Close()
 			}
 			return
 		}
-		check(screen.Current, screen.radioStartError(screen.MediaText.Text, err))
+		check(screen.Current, screen.radioStartError(mediaName, err))
 		if err != nil {
 			startAfreshPlayButton(screen)
 			return
 		}
 
-		mediaType = screen.radioMediaType(screen.MediaText.Text, inferredMediaType, screen.Transcode)
+		mediaType = screen.radioMediaType(mediaName, inferredMediaType, screen.Transcode)
 
 		mediaFile = mediaURL
-		if _, radioSelected := screen.radioStationForURL(screen.MediaText.Text); radioSelected {
+		if _, radioSelected := screen.radioStationForURL(mediaName); radioSelected {
 			_ = mediaURL.Close()
-			mediaFile = httphandlers.RemoteMediaURL{URL: screen.MediaText.Text, OnTitle: screen.radioRelayTitles(screen.MediaText.Text), Country: screen.radioCountry(screen.MediaText.Text)}
+			mediaFile = httphandlers.RemoteMediaURL{URL: mediaName, OnTitle: screen.radioRelayTitles(mediaName), Country: screen.radioCountry(mediaName)}
 		}
 		if strings.Contains(mediaType, "image") {
 			readerToBytes, err := io.ReadAll(mediaURL)
@@ -653,7 +657,7 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 	// A chosen audio track is transcoded through FFmpeg.
 	audioMedia, _ := screen.audioTrackMedia()
 	audioTrack, transcodeEnabled := screen.audioCast(audioMedia, mediaTranscodeEnabled(screen, mediaType))
-	storedResume := screen.prepareResumeSession(mediaType)
+	storedResume := screen.prepareResumeSession(mediaURI, mediaType)
 	var directResumeSeek int
 	screen.ffmpegSeek, directResumeSeek = computeResumeStart(existingSeek, storedResume, transcodeEnabled)
 
@@ -704,7 +708,7 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 		RenderingControlURL:         target.renderingControlURL,
 		ConnectionManagerURL:        target.connectionManagerURL,
 		PinnedIP:                    target.pinnedIP,
-		MediaURL:                    utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(screen.MediaText.Text),
+		MediaURL:                    utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(mediaName),
 		SubtitlesURL:                utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(screen.SubsText.Text),
 		CallbackURL:                 utils.ListenBaseURL(whereToListen) + "/" + callbackPath,
 		MediaType:                   mediaType,
@@ -722,11 +726,10 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 		TorrentSource:               mobileTorrentSubtitleSource(screen),
 		FFmpegAudioTrack:            audioTrack,
 	}
-	if directURL := screen.radioDirectHLSURL(screen.MediaText.Text, mediaType, transcodeEnabled); directURL != "" {
+	if directURL := screen.radioDirectHLSURL(mediaName, mediaType, transcodeEnabled); directURL != "" {
 		screen.tvdata.MediaURL = directURL
 	}
 	screen.tvdata.SetContext(streamCtx)
-	artwork := screen.getCurrentArtwork()
 	switch {
 	case source == nil:
 	case !transcodeEnabled, screen.ExternalMediaURL.Checked:
@@ -734,11 +737,11 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 	default:
 		source.artwork = artwork
 	}
-	if !launchDLNACast(screen, startupCtx, target, whereToListen, screen.MediaText.Text, mediaFile, subsFile, artwork) {
+	if !launchDLNACast(screen, startupCtx, target, whereToListen, mediaName, mediaFile, subsFile, artwork) {
 		return
 	}
 	screen.castSource = source
-	screen.reportRadioPlayback(screen.MediaText.Text)
+	screen.reportRadioPlayback(mediaName)
 	screen.applyInitialDLNAResume(screen.tvdata, directResumeSeek)
 }
 
@@ -1416,7 +1419,8 @@ func airplayMobilePlay(screen *FyneScreen, ctx context.Context) {
 // airplayMobileFileInput is the AirPlay item of a picked file or torrent.
 // Seekable content:// media are read through Open, never copied.
 func airplayMobileFileInput(ctx context.Context, screen *FyneScreen) (airplayPlayInput, error) {
-	mediaType, err := mobileMediaMIMEContext(ctx, screen.mediafile)
+	mediaURI := screen.mediafile // another file can be picked for later meanwhile
+	mediaType, err := mobileMediaMIMEContext(ctx, mediaURI)
 	if err != nil {
 		return airplayPlayInput{}, err
 	}
@@ -1432,11 +1436,11 @@ func airplayMobileFileInput(ctx context.Context, screen *FyneScreen) (airplayPla
 	}
 	torrent := torrentMediaSelected(screen)
 	if !torrent {
-		screen.resolveCurrentMobileGUIArtwork(screen.mediafile, mediaType, media)
+		screen.resolveCurrentMobileGUIArtwork(mediaURI, mediaType, media)
 	}
 	audioMedia, _ := screen.audioTrackMedia()
 	audioTrack, transcode := screen.airplayAudioCast(audioMedia, mediaTranscodeEnabled(screen, mediaType) && !isAudioMediaType(mediaType))
-	start := computeChromecastResumeStart(0, screen.prepareResumeSession(mediaType))
+	start := computeChromecastResumeStart(0, screen.prepareResumeSession(mediaURI, mediaType))
 	in := airplayPlayInput{
 		MediaType:  mediaType,
 		Image:      image,
@@ -1449,7 +1453,7 @@ func airplayMobileFileInput(ctx context.Context, screen *FyneScreen) (airplayPla
 	case string:
 		in.MediaPath = source
 	case httphandlers.MediaReaderSeeker:
-		in.MediaPath, in.Open = screen.mediafile.Name(), source
+		in.MediaPath, in.Open = mediaURI.Name(), source
 	}
 	switch {
 	case screen.subsfile != nil:
@@ -1600,10 +1604,13 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 	screen.ffmpegSeek = 0
 	screen.mediaDuration = 0
 	screen.captureChromecastSubtitleSettings()
+	// What this cast plays: another file can be picked for later while it loads.
+	mediaURI, mediaName, external := screen.mediafile, screen.MediaText.Text, screen.ExternalMediaURL.Checked
+	mediaTitle := chromecastMediaTitle(screen, "")
 
-	if screen.ExternalMediaURL.Checked {
-		artworkAsset = screen.resolveCurrentRadioArtwork(startupCtx, screen.MediaText.Text)
-		mediaURL = screen.MediaText.Text
+	if external {
+		artworkAsset = screen.resolveCurrentRadioArtwork(startupCtx, mediaName)
+		mediaURL = mediaName
 
 		mediaURLinfo, inferredMediaType, err := utils.StreamURLWithMime(streamCtx, mediaURL)
 		if startupCtx.Err() != nil {
@@ -1705,7 +1712,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 		// a seekable reader directly when available and fall back to a temp file
 		// copy otherwise (see seekableMediaForCasting).
 		var err error
-		mediaType, err = mobileMediaMIMEContext(startupCtx, screen.mediafile)
+		mediaType, err = mobileMediaMIMEContext(startupCtx, mediaURI)
 		if startupCtx.Err() != nil {
 			return
 		}
@@ -1717,7 +1724,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 
 		audioMedia, _ := screen.audioTrackMedia()
 		_, transcode = screen.audioCast(audioMedia, mediaTranscodeEnabled(screen, mediaType) && !isAudioMediaType(mediaType))
-		storedResume := screen.prepareResumeSession(mediaType)
+		storedResume := screen.prepareResumeSession(mediaURI, mediaType)
 		resumeStart := computeChromecastResumeStart(0, storedResume)
 		sourceType := mediaType
 		if transcode {
@@ -1744,7 +1751,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 		}
 		source := newMobileCastSource(screen, media)
 		if !torrentMediaSelected(screen) {
-			artworkAsset = screen.resolveCurrentMobileGUIArtwork(screen.mediafile, mediaType, media)
+			artworkAsset = screen.resolveCurrentMobileGUIArtwork(mediaURI, mediaType, media)
 		}
 
 		var tcOpts *utils.TranscodeOptions
@@ -1774,7 +1781,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 			return
 		}
 
-		servedURL, serverCTX, err := startChromecastMediaServer(screen, sessionDevice.addr, screen.MediaText.Text, tcOpts, media, artworkAsset)
+		servedURL, serverCTX, err := startChromecastMediaServer(screen, sessionDevice.addr, mediaName, tcOpts, media, artworkAsset)
 		if err != nil {
 			check(w, err)
 			startAfreshPlayButton(screen)
@@ -1815,13 +1822,13 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 	}
 
 	// Use LIVE stream type for URL streams (DMR shows LIVE badge, but buffer unchanged)
-	live := screen.ExternalMediaURL.Checked
+	live := external
 	listenAddress := ""
 	if parsedMediaURL, err := url.Parse(mediaURL); err == nil {
 		listenAddress = parsedMediaURL.Host
 	}
 	torrentSubtitleURL := ""
-	if screen.mediafile != nil {
+	if mediaURI != nil {
 		offset := 0
 		if transcode && hlsURL == "" {
 			offset = screen.ffmpegSeek
@@ -1834,7 +1841,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 	req := castprotocol.LoadRequest{
 		MediaURL:           mediaURL,
 		ContentType:        mediaType,
-		Metadata:           screen.radioMediaMetadata(screen.MediaText.Text, chromecastMediaTitle(screen, mediaURL), chromecastRadioArtworkAddress(listenAddress, subtitleHost, artworkAsset), artworkAsset),
+		Metadata:           screen.radioMediaMetadata(mediaName, cmp.Or(mediaTitle, mediaURL), chromecastRadioArtworkAddress(listenAddress, subtitleHost, artworkAsset), artworkAsset),
 		StartTime:          playbackStart,
 		Duration:           screen.mediaDuration,
 		SubtitleURL:        subtitleURL,
@@ -1857,8 +1864,8 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 	}
 	screen.castSource = seekSource
 	screen.setActiveDevice(sessionDevice)
-	if screen.ExternalMediaURL.Checked {
-		screen.reportRadioPlayback(screen.MediaText.Text)
+	if external {
+		screen.reportRadioPlayback(mediaName)
 	}
 	screen.updateScreenState("Playing")
 	setPlayPauseView("Pause", screen)

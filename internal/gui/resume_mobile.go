@@ -290,13 +290,13 @@ func (s *FyneScreen) clearResumeSession() {
 	s.mu.Unlock()
 }
 
-// prepareResumeSession returns a stored offset for the current local/content
-// media. Call it once while setting up a new playback session, before starting
-// the progress watcher. The caller applies the returned offset after the target
-// renderer reports that media is ready.
-func (s *FyneScreen) prepareResumeSession(mediaType string) int {
+// prepareResumeSession returns a stored offset for media, the local/content
+// media a cast starts. Call it once while setting up a new playback session,
+// before starting the progress watcher. The caller applies the returned offset
+// after the target renderer reports that media is ready.
+func (s *FyneScreen) prepareResumeSession(media fyne.URI, mediaType string) int {
 	s.clearResumeSession()
-	if s == nil || !rememberPlaybackPositionEnabled() || s.mediafile == nil {
+	if s == nil || !rememberPlaybackPositionEnabled() || media == nil {
 		return 0
 	}
 	if s.ExternalMediaURL != nil && s.ExternalMediaURL.Checked {
@@ -306,7 +306,7 @@ func (s *FyneScreen) prepareResumeSession(mediaType string) int {
 	if !ok {
 		return 0
 	}
-	identity, ok, err := resolveMobileResumeIdentity(s.mediafile, mediaKind)
+	identity, ok, err := resolveMobileResumeIdentity(media, mediaKind)
 	if err != nil || !ok {
 		return 0
 	}

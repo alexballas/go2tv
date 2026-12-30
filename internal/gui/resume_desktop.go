@@ -369,7 +369,9 @@ func (s *FyneScreen) clearResumeSession() {
 	s.mu.Unlock()
 }
 
-func (s *FyneScreen) prepareResumeSession(mediaType string) int {
+// prepareResumeSession tracks the position of mediaPath, which a cast starts, and
+// returns the stored one.
+func (s *FyneScreen) prepareResumeSession(mediaPath, mediaType string) int {
 	s.clearResumeSession()
 
 	if !rememberPlaybackPositionEnabled() {
@@ -387,7 +389,7 @@ func (s *FyneScreen) prepareResumeSession(mediaType string) int {
 		return 0
 	}
 
-	identity, ok, err := resolveResumeIdentity(s.mediafile, mediaKind)
+	identity, ok, err := resolveResumeIdentity(mediaPath, mediaKind)
 	if err != nil || !ok {
 		return 0
 	}

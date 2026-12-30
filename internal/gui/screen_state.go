@@ -49,18 +49,6 @@ func (p *FyneScreen) updateCastState(actionID uint64, a string) bool {
 	return p.changeScreenState(a, func() bool { return p.chromecastActionID == actionID })
 }
 
-// castPlaying shows the cast of actionID as playing on device, like
-// updateCastState.
-func (p *FyneScreen) castPlaying(actionID uint64, device devType) bool {
-	return p.changeScreenState("Playing", func() bool {
-		if p.chromecastActionID != actionID {
-			return false
-		}
-		p.activeDevice = device
-		return true
-	})
-}
-
 // showToggledCast shows the cast of actionID in state after a pause or resume,
 // with button for the next press. The press turned the button off, so it is
 // refreshed even when Stop, a seek or another cast took over.

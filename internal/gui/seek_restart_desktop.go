@@ -16,16 +16,19 @@ import (
 // castMediaSelected reports that the selection still is the media at path (a
 // file or a URL).
 func (s *FyneScreen) castMediaSelected(path string) (selected bool) {
-	fyne.DoAndWait(func() {
-		switch {
-		case s.Screencast, s.rtmpServerCheck != nil && s.rtmpServerCheck.Checked:
-		case s.ExternalMediaURL != nil && s.ExternalMediaURL.Checked:
-			selected = s.MediaText.Text == path
-		default:
-			selected = s.mediafile == path
-		}
-	})
+	fyne.DoAndWait(func() { selected = s.mediaSelected(path) })
 	return selected
+}
+
+// mediaSelected is castMediaSelected for the UI thread.
+func (s *FyneScreen) mediaSelected(path string) bool {
+	switch {
+	case s.Screencast, s.rtmpServerCheck != nil && s.rtmpServerCheck.Checked:
+		return false
+	case s.ExternalMediaURL != nil && s.ExternalMediaURL.Checked:
+		return s.MediaText.Text == path
+	}
+	return s.mediafile == path
 }
 
 func (s *FyneScreen) dlnaMediaSelected(tv *soapcalls.TVPayload) bool {
@@ -103,8 +106,6 @@ func replayDLNACast(ctx context.Context, screen *FyneScreen, target playbackTarg
 		if !ok {
 			return
 		}
-		// Starting names the selection as playing.
-		screen.setPlayingMediaPath(old.MediaPath)
 		screen.keepResumeSession(resume)
 		screen.notifyMPRISSeek(seconds)
 		queueNextAfterStart(screen, session)

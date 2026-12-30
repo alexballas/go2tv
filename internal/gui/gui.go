@@ -802,8 +802,6 @@ func (p *FyneScreen) changeScreenState(a string, allowed func() bool) bool {
 	p.State = a
 	if a == "Stopped" {
 		p.playingMediaPath = ""
-	} else if (a == "Playing" || a == "Paused") && p.playingMediaPath == "" {
-		p.playingMediaPath = p.mediafile
 	}
 	p.mu.Unlock()
 	if cancel != nil {
@@ -829,12 +827,21 @@ func (p *FyneScreen) changeScreenState(a string, allowed func() bool) bool {
 	return true
 }
 
+// castPlaying shows the cast of actionID as playing mediaPath on device, like
+// updateCastState.
+func (p *FyneScreen) castPlaying(actionID uint64, device devType, mediaPath string) bool {
+	return p.changeScreenState("Playing", func() bool {
+		if p.chromecastActionID != actionID {
+			return false
+		}
+		p.activeDevice, p.playingMediaPath = device, mediaPath
+		return true
+	})
+}
+
 func (p *FyneScreen) setActiveDevice(device devType) {
 	p.mu.Lock()
 	p.activeDevice = device
-	if device.addr != "" {
-		p.playingMediaPath = p.mediafile
-	}
 	p.mu.Unlock()
 
 	fyne.Do(func() {
@@ -855,6 +862,8 @@ func (p *FyneScreen) nowPlayingPath() string {
 	return p.playingMediaPath
 }
 
+// setPlayingMediaPath names what a cast plays, which each start has to do: by
+// then another file may be selected for later.
 func (p *FyneScreen) setPlayingMediaPath(path string) {
 	p.mu.Lock()
 	p.playingMediaPath = path

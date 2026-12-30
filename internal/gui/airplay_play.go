@@ -89,6 +89,14 @@ func (in airplayPlayInput) mediaName() string {
 	return in.MediaPath
 }
 
+// playingName is what the UI shows as playing.
+func (in airplayPlayInput) playingName() string {
+	if in.Screencast {
+		return lang.L("Cast Desktop Live Stream")
+	}
+	return in.mediaName()
+}
+
 // kind is the mediamodel kind of the source, "" when unknown.
 func (in airplayPlayInput) kind() string {
 	mt := strings.ToLower(in.MediaType)
@@ -295,7 +303,7 @@ func airplayRunItem(ctx context.Context, screen *FyneScreen, actionID uint64, de
 	if in.Radio {
 		screen.reportRadioPlayback(in.MediaURL)
 	}
-	if !screen.castPlaying(actionID, dev) {
+	if !screen.castPlaying(actionID, dev, in.playingName()) {
 		airplayEndLoad(screen, actionID)
 		return
 	}

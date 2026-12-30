@@ -94,6 +94,7 @@ func TestSkipButtonsFollowSeekAndPreviewTarget(t *testing.T) {
 type castCommandConn struct {
 	*radioCastReceiver
 	commands chan string
+	onLoad   func()
 	onStatus func()
 }
 
@@ -103,6 +104,9 @@ func (c *castCommandConn) Send(id int, payload cast.Payload, source, destination
 	_ = json.Unmarshal(data, &command)
 	switch command.Type {
 	case "LOAD":
+		if c.onLoad != nil {
+			c.onLoad()
+		}
 		c.commands <- "LOAD " + path.Base(command.Media.ContentId)
 	case "SEEK":
 		c.commands <- "SEEK"

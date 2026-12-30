@@ -423,10 +423,19 @@ func (s *dlnaPlaybackSession) promote(uri string, epoch uint64) {
 		s.queued.Store(nil)
 		s.tvdata = queued
 		s.dlnaQueueMu.Unlock()
-		s.promoteQueuedArtwork(guiArtworkIdentity(queued.MediaPath), s.server)
-		if err := setCurrentMediaPath(s.FyneScreen, queued.MediaPath); err != nil {
-			check(s.FyneScreen, err)
+		// A file picked for later stays selected, except over an image, which
+		// auto-play leaves from the selection.
+		if s.mediaSelected(old.MediaPath) || strings.HasPrefix(queued.MediaType, "image/") {
+			s.promoteQueuedArtwork(guiArtworkIdentity(queued.MediaPath), s.server)
+			if err := setCurrentMediaPath(s.FyneScreen, queued.MediaPath); err != nil {
+				check(s.FyneScreen, err)
+			}
+		} else {
+			s.resetQueuedArtworkState() // the current one is the selection's
 		}
+		// Until the next poll, Stop would save the old item's position for it.
+		_ = s.CurrentPos.Set("00:00:00")
+		_ = s.EndPos.Set("00:00:00")
 		s.setPlayingMediaPath(queued.MediaPath)
 		s.SetMediaType(queued.MediaType)
 		s.updateScreenState("Playing")
@@ -437,6 +446,7 @@ func (s *dlnaPlaybackSession) promote(uri string, epoch uint64) {
 	if queued == nil {
 		return
 	}
+	s.prepareResumeSession(queued.MediaPath, queued.MediaType)
 	// Preserve a shared URL (e.g. a one-item looping queue).
 	for _, pair := range [][2]string{{old.MediaURL, queued.MediaURL}, {old.SubtitlesURL, queued.SubtitlesURL}} {
 		if pair[0] != pair[1] {

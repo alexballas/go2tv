@@ -25,6 +25,8 @@ func (s *FyneScreen) playRadioStation() { playAction(s) }
 
 func (s *FyneScreen) replaceRadioStation() {
 	s.cancelDLNAFollowup()
+	// The old station plays until the new one loads, but its name is gone.
+	s.setPlayingMediaPath(s.mediafile)
 	playActionOnTargetContext(s, selectedPlaybackTarget(s), context.Background(), true)
 }
 
