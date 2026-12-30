@@ -17,6 +17,7 @@ import (
 
 	"go2tv.app/go2tv/v3/httphandlers"
 	"go2tv.app/go2tv/v3/internal/mediamodel"
+	"go2tv.app/go2tv/v3/internal/mediasource"
 	"go2tv.app/go2tv/v3/internal/playback"
 	"go2tv.app/go2tv/v3/internal/radiometadata"
 	"go2tv.app/go2tv/v3/metadata"
@@ -119,6 +120,8 @@ type gaplessCandidate struct {
 	subtitle   SubtitleRef
 	audioTrack int
 	transcode  bool
+	// torrentSource has the torrent captions a transcode burns.
+	torrentSource mediasource.Source
 }
 
 type gaplessSession struct {
@@ -1233,21 +1236,40 @@ func (s *actorState) desiredGapless(itemID string, target playback.Device) *gapl
 		// this item either.
 		subtitle, audioTrack, transcode = SubtitleRef{}, 0, s.transcode && !s.audioTranscode
 	}
-	return &gaplessCandidate{item: item, media: media, subtitle: subtitle, audioTrack: audioTrack, transcode: transcode}
+	candidate := &gaplessCandidate{item: item, media: media, subtitle: subtitle, audioTrack: audioTrack, transcode: transcode}
+	if transcode {
+		candidate.torrentSource = automaticTorrentSource(media, subtitle, !s.policy.DisableTorrentSubtitles)
+	}
+	return candidate
+}
+
+// automaticTorrentSource is the source of media's automatic torrent captions,
+// nil for none. A chosen subtitle replaces them.
+func automaticTorrentSource(media MediaRef, subtitle SubtitleRef, enabled bool) mediasource.Source {
+	if !enabled || subtitle.valid() {
+		return nil
+	}
+	switch strings.ToLower(media.extension()) {
+	case ".mkv", ".webm":
+		return media.TorrentSource
+	}
+	return nil
 }
 
 func gaplessMatches(candidate *gaplessCandidate, queued *gaplessSession) bool {
 	if candidate == nil || queued == nil {
 		return candidate == nil && queued == nil
 	}
-	return candidate.item.ID() == queued.itemID && candidate.transcode == queued.transcode && candidate.audioTrack == queued.server.AudioTrack && candidate.subtitle.ID == queued.subtitle.ID
+	return candidate.item.ID() == queued.itemID && candidate.transcode == queued.transcode && candidate.audioTrack == queued.server.AudioTrack && candidate.subtitle.ID == queued.subtitle.ID &&
+		(candidate.torrentSource != nil) == (queued.server.TorrentSource != nil)
 }
 
 func sameGaplessCandidate(a, b *gaplessCandidate) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	return a.item.ID() == b.item.ID() && a.transcode == b.transcode && a.audioTrack == b.audioTrack && a.subtitle.ID == b.subtitle.ID
+	return a.item.ID() == b.item.ID() && a.transcode == b.transcode && a.audioTrack == b.audioTrack && a.subtitle.ID == b.subtitle.ID &&
+		(a.torrentSource != nil) == (b.torrentSource != nil)
 }
 
 func (s *actorState) selectedDevice() (playback.Device, bool) {
@@ -1718,12 +1740,8 @@ func (c *Controller) playIO(ctx context.Context, operation *playOperation, targe
 		serverRequest.Subtitle, serverRequest.SubtitleExt = subtitle.Open, subtitle.extension()
 		serverRequest.BurnSubtitle = burn
 	}
-	if !subtitle.valid() && automaticTorrentSubtitles {
-		switch strings.ToLower(media.extension()) {
-		case ".mkv", ".webm":
-			serverRequest.TorrentSource = media.TorrentSource
-			serverRequest.BurnSubtitle = burn
-		}
+	if source := automaticTorrentSource(media, subtitle, automaticTorrentSubtitles); source != nil {
+		serverRequest.TorrentSource, serverRequest.BurnSubtitle = source, burn
 	}
 	duration := 0.0
 	if transcode && live == nil && c.cfg.DurationProbe != nil {
@@ -2140,12 +2158,13 @@ func (c *Controller) queueGapless(ctx context.Context, active *activeSession, ca
 		}
 	}
 	serverRequest := playback.ServerRequest{
-		Media:      opener,
-		MediaExt:   candidate.media.extension(),
-		MediaType:  mediaMIME(candidate.media, candidate.item.MediaKind()),
-		Transcode:  candidate.transcode,
-		Target:     active.target,
-		AudioTrack: candidate.audioTrack,
+		Media:         opener,
+		MediaExt:      candidate.media.extension(),
+		MediaType:     mediaMIME(candidate.media, candidate.item.MediaKind()),
+		Transcode:     candidate.transcode,
+		Target:        active.target,
+		AudioTrack:    candidate.audioTrack,
+		TorrentSource: candidate.torrentSource,
 	}
 	if candidate.transcode && c.cfg.DurationProbe != nil {
 		if duration, probeErr := c.cfg.DurationProbe(ctx, candidate.media.OpenDirect); probeErr == nil && duration > 0 {
