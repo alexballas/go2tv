@@ -17,34 +17,17 @@ var (
 	ffmpegOptionCache sync.Map
 )
 
-// subtitleBurnFilter builds the ffmpeg "subtitles" filter used to burn
-// subtitles into the video. It returns "" when no subtitles are configured or
-// the ffmpeg build lacks the filter, and an error when the subtitle file's
-// charset can't be detected.
-func subtitleBurnFilter(ffmpegPath, subsPath string, size SubtitleSize, fontsDir ...string) (string, error) {
-	if subsPath == "" || !ffmpegFilterAvailable(ffmpegPath, "subtitles") {
-		return "", nil
-	}
-
-	charenc, err := getCharDet(subsPath)
-	if err != nil {
-		return "", err
-	}
-
-	forceStyle := subtitleBurnStyle(size)
+// subtitleBurnFilter builds the ffmpeg "subtitles" filter used to burn a UTF-8
+// subtitle file (see utf8SubtitleFile) into the video.
+func subtitleBurnFilter(subsPath string, size SubtitleSize, fontsDir string) string {
+	style := subtitleBurnStyle(size)
 	if styledSubtitlePath(subsPath) {
-		forceStyle = ""
-		if len(fontsDir) > 0 && fontsDir[0] != "" {
-			forceStyle = fmt.Sprintf(":fontsdir='%s'", escapeFFmpegPath(fontsDir[0]))
+		style = ""
+		if fontsDir != "" {
+			style = fmt.Sprintf(":fontsdir='%s'", escapeFFmpegPath(fontsDir))
 		}
 	}
-	escapedPath := escapeFFmpegPath(subsPath)
-
-	if charenc == "UTF-8" {
-		return fmt.Sprintf("subtitles='%s'%s", escapedPath, forceStyle), nil
-	}
-
-	return fmt.Sprintf("subtitles='%s':charenc=%s%s", escapedPath, charenc, forceStyle), nil
+	return fmt.Sprintf("subtitles='%s'%s", escapeFFmpegPath(subsPath), style)
 }
 
 func subtitleBurnStyle(size SubtitleSize) string {

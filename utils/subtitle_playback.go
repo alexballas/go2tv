@@ -178,7 +178,8 @@ func decodeSubtitleCharset(data []byte) ([]byte, error) {
 		}
 		return decoded, nil
 	}
-	if utf8.Valid(data) {
+	// ISO-2022-JP is ASCII with escape sequences, so it is valid UTF-8.
+	if utf8.Valid(data) && !bytes.Contains(data, []byte("\x1b$")) {
 		return data, nil
 	}
 	if mostlyUTF8(data) {

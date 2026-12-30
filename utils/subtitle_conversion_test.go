@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/japanese"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	textunicode "golang.org/x/text/encoding/unicode"
 )
@@ -191,6 +192,11 @@ func TestSRTToWebVTTDecodesLegacyCharsets(t *testing.T) {
 			name:   "Windows-1257",
 			text:   "Aš nežinau, kur jis yra. Ką tu čia veiki?",
 			encode: charmap.Windows1257.NewEncoder().Bytes,
+		},
+		{
+			name:   "ISO-2022-JP",
+			text:   "日本語の字幕です。こんにちは。",
+			encode: japanese.ISO2022JP.NewEncoder().Bytes,
 		},
 		{
 			name:   "UTF-16 LE BOM",

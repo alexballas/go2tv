@@ -2,6 +2,7 @@ package utils
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -148,6 +149,37 @@ func styledSubtitlePath(path string) bool {
 		return true
 	}
 	return false
+}
+
+// utf8SubtitleFile returns path if FFmpeg can read the file as it is, or else a
+// temporary UTF-8 copy, which the caller removes. FFmpeg's own conversion needs
+// iconv, which some builds lack and which names charsets differently.
+func utf8SubtitleFile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return path, err
+	}
+	decoded, err := decodeSubtitleCharset(data)
+	if err != nil {
+		return path, err
+	}
+	if len(bytes.TrimSpace(decoded)) == 0 {
+		// FFmpeg would fail to open it, and the cast with it.
+		return path, errors.New("empty subtitle file")
+	}
+	if bytes.Equal(decoded, data) {
+		return path, nil
+	}
+	file, err := os.CreateTemp("", "go2tv-sub-*"+filepath.Ext(path))
+	if err != nil {
+		return path, err
+	}
+	_, writeErr := file.Write(decoded)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		_ = os.Remove(file.Name())
+		return path, err
+	}
+	return file.Name(), nil
 }
 
 // libass reads every file in fontsdir. Stage only adjacent fonts so a sidecar

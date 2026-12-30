@@ -20,7 +20,8 @@ func escapeFFmpegPath(path string) string {
 	path = absLocalPath(path)
 	// Order matters: escape backslashes first
 	path = strings.ReplaceAll(path, "\\", "\\\\")
-	path = strings.ReplaceAll(path, "'", "'\\''")
+	// Out of the quotes and back, escaped for the filter and its option alike.
+	path = strings.ReplaceAll(path, "'", `\'\''`)
 	path = strings.ReplaceAll(path, ":", "\\:")
 	path = strings.ReplaceAll(path, "[", "\\[")
 	path = strings.ReplaceAll(path, "]", "\\]")

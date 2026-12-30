@@ -111,8 +111,11 @@ func prepareSubtitleBurn(ctx context.Context, opts *TranscodeOptions) (*subtitle
 		return burn, nil
 	}
 	if opts.SubsPath != "" || opts.TorrentSource == nil {
+		if opts.SubsPath == "" || !ffmpegFilterAvailable(opts.FFmpegPath, "subtitles") {
+			return burn, nil
+		}
 		fontsDir := ""
-		if styledSubtitlePath(opts.SubsPath) && ffmpegFilterAvailable(opts.FFmpegPath, "subtitles") {
+		if styledSubtitlePath(opts.SubsPath) {
 			dir := opts.SubtitleFontsDir
 			if dir == "" {
 				dir = filepath.Dir(opts.SubsPath)
@@ -122,17 +125,22 @@ func prepareSubtitleBurn(ctx context.Context, opts *TranscodeOptions) (*subtitle
 			if err != nil {
 				return burn, fmt.Errorf("prepare subtitle fonts: %w", err)
 			}
+		}
+		subsPath, err := utf8SubtitleFile(opts.SubsPath)
+		burn.cleanup = func() {
 			if fontsDir != "" {
-				burn.cleanup = func() { _ = os.RemoveAll(fontsDir) }
+				_ = os.RemoveAll(fontsDir)
+			}
+			if subsPath != opts.SubsPath {
+				_ = os.Remove(subsPath)
 			}
 		}
-		var err error
-		burn.filter, err = subtitleBurnFilter(opts.FFmpegPath, opts.SubsPath, opts.SubtitleSize, fontsDir)
 		if err != nil {
-			burn.cleanup()
+			return burn, fmt.Errorf("prepare subtitles: %w", err)
 		}
-		burn.external = burn.filter != ""
-		return burn, err
+		burn.filter = subtitleBurnFilter(subsPath, opts.SubtitleSize, fontsDir)
+		burn.external = true
+		return burn, nil
 	}
 	return prepareWindowedSubtitleBurn(ctx, opts, opts.TorrentSource, -1)
 }
