@@ -158,9 +158,42 @@ func TestSRTToWebVTTDecodesLegacyCharsets(t *testing.T) {
 			encode: simplifiedchinese.GBK.NewEncoder().Bytes,
 		},
 		{
+			name:   "Windows-1251 with tags",
+			text:   `<font color="#ffffff">Привет, как дела?</font>`,
+			encode: charmap.Windows1251.NewEncoder().Bytes,
+		},
+		{
+			name:   "Windows-1250 single cue",
+			text:   "Są tu wszyscy. Idą do domu, bo mają dużo pracy",
+			encode: charmap.Windows1250.NewEncoder().Bytes,
+		},
+		{
+			name:   "Windows-1250 with a late dash",
+			text:   strings.Repeat("Nem tudom, hogy hol van az erdő.\n", 400) + "– Itt van",
+			encode: charmap.Windows1250.NewEncoder().Bytes,
+		},
+		{
+			name:   "ISO-8859-2",
+			text:   "Řekni mi, kde jsi byl. Už je příliš pozdě, musíš jít.",
+			encode: charmap.ISO8859_2.NewEncoder().Bytes,
+		},
+		{
+			name:   "Windows-1257",
+			text:   "Aš nežinau, kur jis yra. Ką tu čia veiki?",
+			encode: charmap.Windows1257.NewEncoder().Bytes,
+		},
+		{
 			name:   "UTF-16 LE BOM",
 			text:   "こんにちは世界",
 			encode: textunicode.UTF16(textunicode.LittleEndian, textunicode.UseBOM).NewEncoder().Bytes,
+		},
+		{
+			name: "UTF-8 BOM with a damaged character",
+			text: "Здравей",
+			want: "\uFFFDдравей",
+			encode: func(data []byte) ([]byte, error) {
+				return append([]byte("\uFEFF"), bytes.Replace(data, []byte("З"), []byte{0xd0}, 1)...), nil
+			},
 		},
 		{
 			name: "UTF-8 with a damaged character",
@@ -189,6 +222,23 @@ func TestSRTToWebVTTDecodesLegacyCharsets(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// Captions are converted again after a seek, so ties must not change them.
+func TestShortLegacySRTAlwaysDecodesTheSame(t *testing.T) {
+	encoded, err := simplifiedchinese.GBK.NewEncoder().String("1\n00:00:01,000 --> 00:00:02,000\n你好，谢谢你。\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		got, err := SubtitlesReaderForPlayback(strings.NewReader(encoded), ".srt", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(got, []byte("你好，谢谢你。")) {
+			t.Fatalf("got %q", got)
+		}
 	}
 }
 
