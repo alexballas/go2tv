@@ -1,9 +1,11 @@
 package gui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 	"sync"
@@ -17,6 +19,9 @@ import (
 	"go2tv.app/go2tv/v3/devices"
 	"go2tv.app/go2tv/v3/internal/logging"
 )
+
+// airplayDefaultPort is the port airplaycast uses when an address has none.
+const airplayDefaultPort = "7000"
 
 // Test seams; nil means the airplay package defaults.
 var (
@@ -55,24 +60,27 @@ func airplayCredentialStore(screen *FyneScreen) airplaycreds.Store {
 	return screen.airplayStore
 }
 
-func airplayDeviceHost(device devType) string {
+// airplayDeviceAddr is device's host:port as airplaycast.Client.Addr gives it,
+// or "" for a device of another type.
+func airplayDeviceAddr(device devType) string {
 	if device.deviceType != devices.DeviceTypeAirPlay || device.addr == "" {
 		return ""
 	}
 	u, err := url.Parse(device.addr)
-	if err != nil {
+	if err != nil || u.Hostname() == "" {
 		return ""
 	}
-	return u.Hostname()
+	return net.JoinHostPort(u.Hostname(), cmp.Or(u.Port(), airplayDefaultPort))
 }
 
-// airplayClientOwnsDevice reports whether client talks to device.
+// airplayClientOwnsDevice reports whether client talks to device. The port
+// counts: one machine can run several receivers.
 func airplayClientOwnsDevice(client *airplaycast.Client, device devType) bool {
 	if client == nil {
 		return false
 	}
-	host := airplayDeviceHost(device)
-	return host != "" && strings.EqualFold(client.Host(), host)
+	addr := airplayDeviceAddr(device)
+	return addr != "" && strings.EqualFold(client.Addr(), addr)
 }
 
 // activeAirPlayClient is the client of the playing or paused AirPlay cast.

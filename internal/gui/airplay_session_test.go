@@ -213,6 +213,7 @@ func connectedAirPlayClient(t *testing.T, addr string) (*airplaycast.Client, *fa
 func TestAirPlayClientOwnership(t *testing.T) {
 	mac := devType{name: "Mac", addr: "http://192.0.2.10:7000", deviceType: devices.DeviceTypeAirPlay}
 	tv := devType{name: "TV", addr: "http://192.0.2.11:7000", deviceType: devices.DeviceTypeAirPlay}
+	otherOnMacHost := devType{name: "UxPlay", addr: "http://192.0.2.10:7100", deviceType: devices.DeviceTypeAirPlay}
 	castOnMacHost := devType{name: "Cast", addr: "http://192.0.2.10:8009", deviceType: devices.DeviceTypeChromecast}
 
 	tt := []struct {
@@ -229,6 +230,8 @@ func TestAirPlayClientOwnership(t *testing.T) {
 		{name: "starting on the device", state: "Stopped", active: mac, wantReusable: true},
 		{name: "idle after playback", state: "Stopped", wantReusable: true, wantCloseOn: true},
 		{name: "other device active", state: "Stopped", active: tv, wantReusable: true, wantCloseOn: true},
+		{name: "other receiver on the same host", state: "Playing", active: otherOnMacHost, wantReusable: true},
+		{name: "idle, other receiver on the same host chosen", state: "Stopped", active: otherOnMacHost, wantReusable: true, wantCloseOn: true},
 		{name: "same host other protocol", state: "Playing", active: castOnMacHost, wantReusable: true},
 		{name: "session ended", state: "Playing", active: mac, closed: true},
 	}
@@ -247,11 +250,38 @@ func TestAirPlayClientOwnership(t *testing.T) {
 			if got := screen.reusableAirPlayClientForDevice(mac) == client; got != tc.wantReusable {
 				t.Fatalf("reusable for mac = %v, want %v", got, tc.wantReusable)
 			}
-			if screen.reusableAirPlayClientForDevice(tv) != nil {
-				t.Fatal("client reused for another receiver")
+			for _, other := range []devType{tv, otherOnMacHost} {
+				if screen.reusableAirPlayClientForDevice(other) != nil {
+					t.Fatalf("client reused for %s", other.name)
+				}
 			}
 			if got := screen.shouldCloseAirPlayClientOnSelectionChange(tc.state); got != tc.wantCloseOn {
 				t.Fatalf("close on selection change = %v, want %v", got, tc.wantCloseOn)
+			}
+		})
+	}
+}
+
+func TestAirPlayClientOwnsDeviceAddress(t *testing.T) {
+	tt := []struct {
+		name   string
+		client string
+		device string
+		want   bool
+	}{
+		{name: "same address", client: "http://192.0.2.10:7000", device: "http://192.0.2.10:7000", want: true},
+		{name: "other port", client: "http://192.0.2.10:7000", device: "http://192.0.2.10:7100"},
+		{name: "default port", client: "http://192.0.2.10", device: "http://192.0.2.10:7000", want: true},
+		{name: "no port in the device's address", client: "http://192.0.2.10:7000", device: "http://192.0.2.10", want: true},
+		{name: "IPv6 with a zone", client: "http://[fe80::1%25eth0]:7000", device: "http://[fe80::1%25eth0]:7000", want: true},
+		{name: "IPv6, other port", client: "http://[fe80::1%25eth0]:7000", device: "http://[fe80::1%25eth0]:7100"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			client := airplaycast.New(airplaycast.Config{Addr: tc.client})
+			device := devType{addr: tc.device, deviceType: devices.DeviceTypeAirPlay}
+			if got := airplayClientOwnsDevice(client, device); got != tc.want {
+				t.Fatalf("owns %s = %v, want %v", tc.device, got, tc.want)
 			}
 		})
 	}
