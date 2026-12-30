@@ -24,12 +24,21 @@ func ConvertSRTtoWebVTT(srtPath string) ([]byte, error) {
 
 // ConvertSRTReaderToWebVTT converts SRT content from a reader to WebVTT.
 func ConvertSRTReaderToWebVTT(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return nil, fmt.Errorf("read srt: %w", err)
+	}
+	// WebVTT is always UTF-8. An unknown charset keeps its bytes.
+	if decoded, err := decodeSubtitleCharset(data); err == nil {
+		data = decoded
+	}
+
 	var buf bytes.Buffer
 
 	// WebVTT header
 	buf.WriteString("WEBVTT\n\n")
 
-	scanner := bufio.NewScanner(r)
+	scanner := bufio.NewScanner(bytes.NewReader(data))
 	// SRT uses comma for milliseconds, WebVTT uses dot
 	timeRegex := regexp.MustCompile(`(\d{2}:\d{2}:\d{2}),(\d{3})`)
 

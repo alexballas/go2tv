@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/simplifiedchinese"
 	textunicode "golang.org/x/text/encoding/unicode"
 )
 
@@ -77,6 +78,13 @@ func TestASSConversionPreservesLegacyAndUTF16Text(t *testing.T) {
 			},
 		},
 		{
+			name: "GBK",
+			text: "你好，今天怎么样？我不知道该怎么办，这是一个很好的问题。",
+			encode: func(data []byte) ([]byte, error) {
+				return simplifiedchinese.GBK.NewEncoder().Bytes(data)
+			},
+		},
+		{
 			name: "UTF-16 LE BOM",
 			text: "こんにちは世界",
 			encode: func(data []byte) ([]byte, error) {
@@ -121,6 +129,126 @@ func TestASSConversionPreservesLegacyAndUTF16Text(t *testing.T) {
 				t.Fatalf("decoded cue or timing missing: %s", got)
 			}
 		})
+	}
+}
+
+func TestSRTToWebVTTDecodesLegacyCharsets(t *testing.T) {
+	tt := []struct {
+		name, text, want string
+		encode           func([]byte) ([]byte, error)
+	}{
+		{
+			name:   "Windows-1252",
+			text:   "Où est-il allé ? Ça va très bien.",
+			encode: charmap.Windows1252.NewEncoder().Bytes,
+		},
+		{
+			name:   "Windows-1252 English with a few other characters",
+			text:   "That'll be £20, Señor.\nWhat do you want me to do with it?\n© 2009",
+			encode: charmap.Windows1252.NewEncoder().Bytes,
+		},
+		{
+			name:   "Windows-1252 Italian with a few foreign names",
+			text:   strings.Repeat("Non so che cosa è, ma non è per me. Perché lo fai così?\nPuò essere più di un giorno.\n", 20) + "Miloš, Žan e Márquez sono lì.",
+			encode: charmap.Windows1252.NewEncoder().Bytes,
+		},
+		{
+			name:   "Windows-1250",
+			text:   "Cześć, jak się masz? Nie wiem, co się dzieje w tym mieście.",
+			encode: charmap.Windows1250.NewEncoder().Bytes,
+		},
+		{
+			name:   "Windows-1251",
+			text:   "Привет, как дела? Сегодня прекрасный день в городе",
+			encode: charmap.Windows1251.NewEncoder().Bytes,
+		},
+		{
+			name:   "GBK",
+			text:   "你好，今天怎么样？我不知道该怎么办，这是一个很好的问题。",
+			encode: simplifiedchinese.GBK.NewEncoder().Bytes,
+		},
+		{
+			name:   "Windows-1251 with tags",
+			text:   `<font color="#ffffff">Привет, как дела?</font>`,
+			encode: charmap.Windows1251.NewEncoder().Bytes,
+		},
+		{
+			name:   "Windows-1250 single cue",
+			text:   "Są tu wszyscy. Idą do domu, bo mają dużo pracy",
+			encode: charmap.Windows1250.NewEncoder().Bytes,
+		},
+		{
+			name:   "Windows-1250 with a late dash",
+			text:   strings.Repeat("Nem tudom, hogy hol van az erdő.\n", 400) + "– Itt van",
+			encode: charmap.Windows1250.NewEncoder().Bytes,
+		},
+		{
+			name:   "ISO-8859-2",
+			text:   "Řekni mi, kde jsi byl. Už je příliš pozdě, musíš jít.",
+			encode: charmap.ISO8859_2.NewEncoder().Bytes,
+		},
+		{
+			name:   "Windows-1257",
+			text:   "Aš nežinau, kur jis yra. Ką tu čia veiki?",
+			encode: charmap.Windows1257.NewEncoder().Bytes,
+		},
+		{
+			name:   "UTF-16 LE BOM",
+			text:   "こんにちは世界",
+			encode: textunicode.UTF16(textunicode.LittleEndian, textunicode.UseBOM).NewEncoder().Bytes,
+		},
+		{
+			name: "UTF-8 BOM with a damaged character",
+			text: "Здравей",
+			want: "\uFFFDдравей",
+			encode: func(data []byte) ([]byte, error) {
+				return append([]byte("\uFEFF"), bytes.Replace(data, []byte("З"), []byte{0xd0}, 1)...), nil
+			},
+		},
+		{
+			name: "UTF-8 with a damaged character",
+			text: "Сегодня прекрасный день в городе",
+			want: "\uFFFDегодня прекрасный день в городе",
+			encode: func(data []byte) ([]byte, error) {
+				return bytes.Replace(data, []byte("С"), []byte{0xd0}, 1), nil
+			},
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded, err := tc.encode([]byte("1\n00:00:01,000 --> 00:00:02,000\n" + tc.text + "\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := SubtitlesReaderForPlayback(bytes.NewReader(encoded), ".srt", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := tc.want
+			if text == "" {
+				text = tc.text
+			}
+			if want := "WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.000\n" + text + "\n"; string(got) != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Captions are converted again after a seek, so ties must not change them.
+func TestShortLegacySRTAlwaysDecodesTheSame(t *testing.T) {
+	encoded, err := simplifiedchinese.GBK.NewEncoder().String("1\n00:00:01,000 --> 00:00:02,000\n你好，谢谢你。\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		got, err := SubtitlesReaderForPlayback(strings.NewReader(encoded), ".srt", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(got, []byte("你好，谢谢你。")) {
+			t.Fatalf("got %q", got)
+		}
 	}
 }
 
