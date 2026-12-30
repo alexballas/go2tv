@@ -112,9 +112,6 @@ func TestServeTranscodedBurnedCaptionTimesWithFFmpeg(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer f.Close()
-					if ffmpegInputForFile(ffmpeg, f) == "pipe:0" {
-						t.Skip("FFmpeg reads open files as unseekable pipes")
-					}
 					input = f
 				}
 				out, err := os.Create(filepath.Join(t.TempDir(), tc.out))

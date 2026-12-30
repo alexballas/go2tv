@@ -243,11 +243,6 @@ func TestGetMediaStreamsDurationEstimated(t *testing.T) {
 			var got *MediaStreams
 			var err error
 			if tc.reader {
-				if !ffmpegInputProtocolAvailableContext(t.Context(), ffmpeg, "fd") {
-					// FFmpeg 4.4: readers go through pipe:0, whose unknown size
-					// leaves the duration unknown, not estimated.
-					t.Skip("FFmpeg lacks the fd protocol")
-				}
 				f, ferr := os.Open(media)
 				if ferr != nil {
 					t.Fatal(ferr)
@@ -375,7 +370,7 @@ func TestGetMediaStreamsUnreadable(t *testing.T) {
 		{name: "file reader", wantUnreadable: true, probe: func(t *testing.T) (*MediaStreams, error) {
 			return GetMediaStreamsReaderContext(context.Background(), ffmpeg, open(t))
 		}},
-		// FFmpeg 4.4 lacks fd:, so the file goes through pipe:0.
+		// FFmpeg before 6.0 lacks fd:.
 		{name: "file reader without fd protocol", wantUnreadable: true, probe: func(t *testing.T) (*MediaStreams, error) {
 			ffmpegProtocolCache.Store(ffmpeg+"|fd", false)
 			t.Cleanup(func() { ffmpegProtocolCache.Delete(ffmpeg + "|fd") })

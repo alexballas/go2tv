@@ -83,7 +83,7 @@ func runFFmpegProcess(ctx context.Context, ff *exec.Cmd, input any, in, dir stri
 
 	*ff = *cmd
 	switch in {
-	case "fd:":
+	case "fd:", stdinPath:
 		// The child reads fd 0 directly and shares its offset, so rewind to
 		// keep retries (e.g. hardware -> software encoder) deterministic.
 		f := input.(*os.File)

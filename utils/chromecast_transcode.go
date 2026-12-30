@@ -85,7 +85,7 @@ func ServeChromecastTranscodedStream(
 		fileInput = true
 	case *os.File:
 		in = ffmpegInputForFile(opts.FFmpegPath, f)
-		// Seekable files still pipe on FFmpeg without the fd: protocol.
+		// Even one FFmpeg can only read as a pipe (filePathInput).
 		_, err := f.Seek(0, io.SeekCurrent)
 		fileInput = err == nil
 	case io.Reader:

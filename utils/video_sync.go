@@ -7,13 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -159,29 +157,12 @@ func mayLackPTS(input any, in string) bool {
 	}
 }
 
-// stdinPath opens an open file handed over as stdin anew: FFmpeg before 6.0
-// has no fd: and cannot seek pipe:0.
-const stdinPath = "/dev/stdin"
-
 // probeVideoSync probes the correction a transcode of in needs. Media that
-// cannot need one is not read; pipes cannot be, unless input is a file. A
-// failed probe corrects nothing.
+// cannot need one is not read; pipes cannot be. A failed probe corrects
+// nothing.
 func probeVideoSync(ctx context.Context, ffmpegPath string, input any, in string, logger *slog.Logger) videoSync {
-	if !mayLackPTS(input, in) {
+	if in == "pipe:0" || !mayLackPTS(input, in) {
 		return videoSync{}
-	}
-	if in == "pipe:0" {
-		f, ok := input.(*os.File)
-		if !ok || runtime.GOOS == "windows" {
-			return videoSync{}
-		}
-		at, err := f.Seek(0, io.SeekCurrent)
-		if err != nil {
-			return videoSync{}
-		}
-		// FFmpeg reads the same file next, from where it is.
-		defer func() { _, _ = f.Seek(at, io.SeekStart) }()
-		in = stdinPath
 	}
 	v, err := runVideoSyncProbe(ctx, ffmpegPath, input, in)
 	if err != nil && logger != nil {

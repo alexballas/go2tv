@@ -274,7 +274,8 @@ type ffprobeRotation struct {
 }
 
 // videoRotationContext returns the first video stream's display rotation in
-// degrees. in is the FFmpeg input URL; "fd:" probes the *os.File input.
+// degrees. in is the FFmpeg input URL; "fd:" and stdinPath probe the *os.File
+// input.
 func videoRotationContext(ctx context.Context, ffmpegPath string, input any, in string) (int, error) {
 	ffprobePath, err := ResolveFFprobePath(ffmpegPath)
 	if err != nil {
@@ -295,7 +296,7 @@ func videoRotationContext(ctx context.Context, ffmpegPath string, input any, in 
 	cmd.WaitDelay = time.Second
 
 	switch in {
-	case "fd:":
+	case "fd:", stdinPath:
 		// ffprobe shares the offset; runFFmpegTranscode rewinds again.
 		f, ok := input.(*os.File)
 		if !ok {
@@ -563,8 +564,7 @@ func GetMediaStreamsReaderContext(ctx context.Context, ffmpegPath string, r io.R
 
 	input := io.Reader(r)
 	inputURL := "pipe:0"
-	// A seekable local file is complete even when FFmpeg lacks fd: and
-	// reads it through pipe:0.
+	// A seekable local file is complete, however FFmpeg reads it.
 	localFile := false
 	if url := progressiveReaderURL(r); url != "" {
 		input, inputURL = nil, url

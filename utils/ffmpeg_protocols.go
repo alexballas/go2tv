@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -13,11 +15,14 @@ import (
 
 var ffmpegProtocolCache sync.Map
 
+// stdinPath is the file handed over as stdin by path: unlike pipe:0, it seeks.
+const stdinPath = "/dev/stdin"
+
 // ffmpegInputForFile returns the ffmpeg input URL for media handed over as an
 // open file descriptor. ffmpeg's pipe: protocol never seeks, even when fd 0 is
-// a regular file, which breaks demuxing of e.g. MP4s with a trailing moov
-// atom. The fd: protocol does seek, so prefer it and only fall back to pipe:0
-// when the file isn't seekable or the binary lacks the protocol.
+// a regular file, which breaks seeks and demuxing of e.g. MP4s with a trailing
+// moov atom. The fd: protocol does seek; ffmpeg before 6.0 lacks it and gets
+// the file by path. Only files that cannot seek are left to pipe:0.
 func ffmpegInputForFile(ffmpegPath string, f *os.File) string {
 	return ffmpegInputForFileContext(context.Background(), ffmpegPath, f)
 }
@@ -26,11 +31,27 @@ func ffmpegInputForFileContext(ctx context.Context, ffmpegPath string, f *os.Fil
 	if _, err := f.Seek(0, io.SeekCurrent); err != nil {
 		return "pipe:0"
 	}
-	if !ffmpegInputProtocolAvailableContext(ctx, ffmpegPath, "fd") {
+	if ffmpegInputProtocolAvailableContext(ctx, ffmpegPath, "fd") {
+		return "fd:"
+	}
+	return filePathInput(runtime.GOOS, f)
+}
+
+// filePathInput is a path ffmpeg can open the seekable file f by, or pipe:0.
+func filePathInput(goos string, f *os.File) string {
+	if goos != "windows" {
+		return stdinPath
+	}
+	// No path for stdin there: use the file's own if it still leads to it.
+	name := f.Name()
+	opened, err := f.Stat()
+	if err != nil || !filepath.IsAbs(name) {
 		return "pipe:0"
 	}
-
-	return "fd:"
+	if named, err := os.Stat(name); err != nil || !os.SameFile(opened, named) {
+		return "pipe:0"
+	}
+	return name
 }
 
 // underlyingOSFile returns the *os.File backing r, unwrapping reader wrappers

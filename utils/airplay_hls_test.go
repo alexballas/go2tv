@@ -704,6 +704,62 @@ func TestStartAirPlayHLSOrdersLateBFramesWithFFmpeg(t *testing.T) {
 	}
 }
 
+// The receiver starts at the target of a seek, so the output must begin there,
+// also for open files (Web UI) with FFmpeg before 6.0. A stream it cannot seek
+// must fail rather than play from the beginning.
+func TestStartAirPlayHLSSeeksReadersWithFFmpeg(t *testing.T) {
+	ffmpeg := requireFFmpegTools(t)
+	source := makeHLSSource(t, ffmpeg)
+	const seek, duration = 7, 10.0
+	tt := []struct {
+		name    string
+		old     bool
+		input   func(*os.File) any
+		wantErr error
+	}{
+		{name: "open file with old ffmpeg", old: true, input: func(f *os.File) any { return f }},
+		{name: "plain reader", input: func(f *os.File) any { return struct{ io.ReadCloser }{f} }, wantErr: ErrHLSSeek},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			ffmpeg := ffmpeg
+			if tc.old {
+				ffmpeg = oldFFmpeg(t, ffmpeg)
+			}
+			f, err := os.Open(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			d := AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", AudioCodec: "aac"}
+			dir := filepath.Join(t.TempDir(), "job")
+			job, err := StartAirPlayHLS(t.Context(), tc.input(f), &TranscodeOptions{FFmpegPath: ffmpeg, SeekSeconds: seek}, d, dir)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("StartAirPlayHLS error = %v, want %v", err, tc.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = job.Close() })
+			select {
+			case <-job.Done():
+			case <-time.After(time.Minute):
+				t.Fatal("job did not finish")
+			}
+			if err := job.Err(); err != nil {
+				t.Fatalf("job: %v", err)
+			}
+			playlist, err := readMediaPlaylist(filepath.Join(dir, hlsStreamName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := playlist.duration(); job.Origin() != seek || math.Abs(got-(duration-seek)) > 0.3 {
+				t.Fatalf("%vs of output from %v, want %vs from %v", got, job.Origin(), duration-seek, seek)
+			}
+		})
+	}
+}
+
 // oldFFmpeg wraps ffmpeg without the bitstream filters and the fd: protocol
 // that FFmpeg before 6.0 lacks.
 func oldFFmpeg(t *testing.T, ffmpeg string) string {

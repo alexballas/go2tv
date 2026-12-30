@@ -30,6 +30,9 @@ var (
 	ErrHLSMode = errors.New("decision does not produce HLS")
 	// ErrHLSDirNotEmpty protects caller data: the job removes its dir on Close.
 	ErrHLSDirNotEmpty = errors.New("HLS output directory is not empty")
+	// ErrHLSSeek reports a start past 0 in a stream FFmpeg can only read from
+	// its beginning.
+	ErrHLSSeek = errors.New("cannot seek in this media: FFmpeg reads it as a stream")
 	// ErrHLSNoOutput reports FFmpeg exiting before the first segment.
 	ErrHLSNoOutput = errors.New("FFmpeg produced no HLS segment")
 	// ErrHLSJobClosed is the job error after Close stopped production.
@@ -323,7 +326,8 @@ func hlsDirFiles(dir string) []string {
 // input is a file path, torrent logical path, http(s) URL or reader; once
 // started the job owns an io.Closer reader and closes it when production
 // ends. dir must be absent or empty; the job owns it. ctx bounds startup
-// only: production runs until it finishes or Close.
+// only: production runs until it finishes or Close. A reader FFmpeg cannot
+// seek fails with ErrHLSSeek unless it starts at 0.
 func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d AirPlayDecision, dir string) (*HLSJob, error) {
 	if opts == nil || opts.FFmpegPath == "" || dir == "" {
 		return nil, fmt.Errorf("StartAirPlayHLS: %w", ErrInvalidInput)
@@ -344,6 +348,11 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 	if err != nil {
 		return nil, fmt.Errorf("StartAirPlayHLS: %w", err)
 	}
+	if in == "pipe:0" && opts.SeekSeconds > 0 {
+		// Reading up to the start can take minutes, and a receiver told to
+		// start past what is produced shows nothing.
+		return nil, fmt.Errorf("StartAirPlayHLS: %w", ErrHLSSeek)
+	}
 	if err := prepareHLSDir(dir); err != nil {
 		return nil, fmt.Errorf("StartAirPlayHLS: %w", err)
 	}
@@ -361,13 +370,11 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 	logger := opts.Log()
 	transcode := d.Mode == AirPlayTranscode
 
-	a := airPlayHLSArgs{ffmpeg: opts.FFmpegPath, in: in, d: d, track: opts.AudioTrack}
+	a := airPlayHLSArgs{ffmpeg: opts.FFmpegPath, in: in, d: d, track: opts.AudioTrack, seek: max(opts.SeekSeconds, 0)}
 	if a.track <= 0 {
 		a.track = d.AudioTrack
 	}
 	if in != "pipe:0" {
-		// Pipes cannot seek; callers restart from 0.
-		a.seek = max(opts.SeekSeconds, 0)
 		// Older FFmpeg rejects unknown options: unpaced there.
 		a.pace = ffmpegOptionAvailable(opts.FFmpegPath, "readrate_initial_burst")
 		a.catchup = a.pace && ffmpegOptionAvailable(opts.FFmpegPath, "readrate_catchup")

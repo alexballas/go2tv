@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -43,6 +44,44 @@ func TestUnderlyingOSFile(t *testing.T) {
 			got, ok := underlyingOSFile(tt.input)
 			if ok != tt.ok || got != tt.want {
 				t.Fatalf("underlyingOSFile() = (%v, %v), want (%v, %v)", got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
+
+// Windows has no path for stdin, so FFmpeg before 6.0 gets the file's own: it
+// must never open another file that took the name.
+func TestFilePathInputWindows(t *testing.T) {
+	tt := []struct {
+		name     string
+		replaced bool
+	}{
+		{name: "same file"},
+		{name: "replaced file", replaced: true},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.replaced && runtime.GOOS == "windows" {
+				t.Skip("Windows cannot replace an open file")
+			}
+			path := filepath.Join(t.TempDir(), "media.mp4")
+			f, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			want := path
+			if tc.replaced {
+				want = "pipe:0"
+				if err := os.Rename(path, path+".old"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := filePathInput("windows", f); got != want {
+				t.Fatalf("filePathInput() = %q, want %q", got, want)
 			}
 		})
 	}
