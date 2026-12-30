@@ -6,7 +6,6 @@ import (
 	"context"
 	"embed"
 	"errors"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -896,32 +895,6 @@ func (p *FyneScreen) updateActiveDeviceView() {
 	} else {
 		p.ActiveDeviceCard.Hide()
 	}
-}
-
-func chromecastDeviceHost(device devType) string {
-	if device.deviceType != devices.DeviceTypeChromecast || device.addr == "" {
-		return ""
-	}
-
-	u, err := url.Parse(device.addr)
-	if err != nil {
-		return ""
-	}
-
-	return u.Hostname()
-}
-
-func chromecastClientOwnsDevice(client *castprotocol.CastClient, device devType) bool {
-	if client == nil {
-		return false
-	}
-
-	deviceHost := chromecastDeviceHost(device)
-	if deviceHost == "" {
-		return false
-	}
-
-	return strings.EqualFold(client.Host(), deviceHost)
 }
 
 func (p *FyneScreen) chromecastSessionClient() *castprotocol.CastClient {

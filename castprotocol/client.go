@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -763,4 +764,12 @@ func (c *CastClient) Host() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.host
+}
+
+// Addr returns the host:port of the Chromecast device. One host can have
+// several: a speaker and the groups it leads differ by port.
+func (c *CastClient) Addr() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return net.JoinHostPort(c.host, strconv.Itoa(c.port))
 }

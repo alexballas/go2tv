@@ -1,17 +1,48 @@
 package gui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/url"
+	"strings"
 	"time"
 
 	"go2tv.app/go2tv/v3/castprotocol"
+	"go2tv.app/go2tv/v3/devices"
 )
 
-const chromecastConnectAttempts = 2
+const (
+	chromecastConnectAttempts = 2
+	// chromecastDefaultPort is the port castprotocol uses when an address has none.
+	chromecastDefaultPort = "8009"
+)
+
+// chromecastDeviceAddr is device's host:port as castprotocol.CastClient.Addr
+// gives it, or "" for a device of another type.
+func chromecastDeviceAddr(device devType) string {
+	if device.deviceType != devices.DeviceTypeChromecast || device.addr == "" {
+		return ""
+	}
+	u, err := url.Parse(device.addr)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	return net.JoinHostPort(u.Hostname(), cmp.Or(u.Port(), chromecastDefaultPort))
+}
+
+// chromecastClientOwnsDevice reports whether client talks to device. The port
+// counts: a speaker and the groups it leads share a host.
+func chromecastClientOwnsDevice(client *castprotocol.CastClient, device devType) bool {
+	if client == nil {
+		return false
+	}
+	addr := chromecastDeviceAddr(device)
+	return addr != "" && strings.EqualFold(client.Addr(), addr)
+}
 
 func (screen *FyneScreen) shouldCloseChromecastClientOnSelectionChange() bool {
 	if screen.chromecastClient == nil || !screen.chromecastClient.IsConnected() {
