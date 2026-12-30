@@ -143,6 +143,16 @@ func TestSRTToWebVTTDecodesLegacyCharsets(t *testing.T) {
 			encode: charmap.Windows1252.NewEncoder().Bytes,
 		},
 		{
+			name:   "Windows-1252 English with a few other characters",
+			text:   "That'll be £20, Señor.\nWhat do you want me to do with it?\n© 2009",
+			encode: charmap.Windows1252.NewEncoder().Bytes,
+		},
+		{
+			name:   "Windows-1252 Italian with a few foreign names",
+			text:   strings.Repeat("Non so che cosa è, ma non è per me. Perché lo fai così?\nPuò essere più di un giorno.\n", 20) + "Miloš, Žan e Márquez sono lì.",
+			encode: charmap.Windows1252.NewEncoder().Bytes,
+		},
+		{
 			name:   "Windows-1250",
 			text:   "Cześć, jak się masz? Nie wiem, co się dzieje w tym mieście.",
 			encode: charmap.Windows1250.NewEncoder().Bytes,

@@ -3,6 +3,7 @@ package utils
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -84,9 +85,11 @@ var latinAlphabets = []struct {
 	letters, words string
 	charmaps       []*charmap.Charmap
 }{
+	{"éèêëïîôöçñàáâãåæøäüíóú£©®½¼¾¶§¦¬¡¿", "the you to and of it is that in we what me this not he she for on my be do have are your", western},
 	{"äöüß", "ich das ist nicht und sie du wir die der es", western},
 	{"àâæçéèêëîïôœùûüÿ", "je vous que pas le la est un et tu il de les on ne", western},
 	{"áéíñóúü¡¿ªº", "que no de la el es en un lo me se los y por una te con", western},
+	{"ñçü¡¿", "eta da ez bat du zer hau zu dut ni dira nire", western},
 	{"àèéìíîòóùú", "non che di la il un per sono mi ho si ti lo una", western},
 	{"àáâãçéêíóôõúü", "que o de a eu um se me os da uma do isso com para", western},
 	{"àçèéíïòóúü·", "que no de la el en un a i per amb ho una", western},
@@ -111,8 +114,9 @@ var (
 	baltic          = []*charmap.Charmap{charmap.Windows1257}
 )
 
-// detectLatinEncoding picks the alphabet that explains most of the bytes
-// beyond ASCII. If several do, the common words decide.
+// detectLatinEncoding picks the alphabet with the fewest unknown characters for
+// the number of common words. Unknown ones count double, but names and signs
+// from another language must not outweigh a whole file of common words.
 func detectLatinEncoding(text, data []byte) encoding.Encoding {
 	var counts [256]int
 	for _, b := range data {
@@ -122,7 +126,7 @@ func detectLatinEncoding(text, data []byte) encoding.Encoding {
 	for _, word := range bytes.FieldsFunc(bytes.ToLower(text), func(r rune) bool { return r < 'a' }) {
 		words[string(word)]++
 	}
-	best, bestUnknown, bestWords := charmap.Windows1252, len(data), -1
+	best, bestScore := charmap.Windows1252, math.MinInt
 	for _, alphabet := range latinAlphabets {
 		known := alphabet.letters + strings.ToUpper(alphabet.letters) + "\u00a0‚„…‘’“”‹›«»–—•°"
 		common := 0
@@ -136,8 +140,8 @@ func detectLatinEncoding(text, data []byte) encoding.Encoding {
 					unknown += counts[b]
 				}
 			}
-			if unknown < bestUnknown || unknown == bestUnknown && common > bestWords {
-				best, bestUnknown, bestWords = table, unknown, common
+			if score := common - 2*unknown; score > bestScore {
+				best, bestScore = table, score
 			}
 		}
 	}
