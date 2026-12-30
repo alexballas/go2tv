@@ -282,15 +282,24 @@ func (d *titleDecoder) guess(raw []byte, received string) string {
 	if received == "" && highBytes(raw) == 1 && !d.regional(best.language) && best.language != d.known {
 		western := readings[slices.IndexFunc(readings, func(r reading) bool { return r.language == languages[0] && r.charset == charmap.Windows1252 })]
 		// A symbol against a letter ("Mg³a") is not a Western reading.
-		if western.cost-best.cost < leadKnown && !symbolAtLetter.MatchString(western.text) {
+		keep := !symbolAtLetter.MatchString(western.text)
+		// With no region, only a common Western letter may stand against a letter.
+		if match := highAtLetter.FindStringSubmatch(western.text); !regionKnown && match != nil {
+			keep = strings.Contains(languages[0].letters, strings.ToLower(match[1]+match[2]))
+		}
+		if western.cost-best.cost < leadKnown && keep {
 			return western.text
 		}
 	}
 	return best.text
 }
 
-// symbolAtLetter matches a non-ASCII non-letter next to a letter.
-var symbolAtLetter = regexp.MustCompile(`\p{L}[^\p{L}\x00-\x7f]|[^\p{L}\x00-\x7f]\p{L}`)
+// symbolAtLetter matches a non-ASCII non-letter next to a letter. Unicode
+// counts "ª" and "º" as letters, but here they are symbols.
+var symbolAtLetter = regexp.MustCompile(`\p{L}(?:[ªº]|[^\p{L}\x00-\x7f])|(?:[ªº]|[^\p{L}\x00-\x7f])\p{L}`)
+
+// highAtLetter captures a non-ASCII character next to a letter.
+var highAtLetter = regexp.MustCompile(`\p{L}([^\x00-\x7f])|([^\x00-\x7f])\p{L}`)
 
 func highBytes(raw []byte) int {
 	count := 0

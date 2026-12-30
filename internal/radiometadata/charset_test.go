@@ -28,7 +28,8 @@ func TestICYTitleCharset(t *testing.T) {
 		{"German capitals", Station{}, "FU\xdfBALL", "FUßBALL"},
 		{"lone symbol on a US station", Station{Country: "US"}, "50\xa2", "50¢"},
 		{"lone symbol on a German station", Station{Country: "DE"}, "\xb5-Ziq", "µ-Ziq"},
-		{"lone letter from an unknown place", Station{}, "DA\xd0I FREYR - Think", "DAÐI FREYR - Think"},
+		{"Romanian letter from an unknown place", Station{}, "Ie\xbaire", "Ieşire"},
+		{"Turkish letter from an unknown place", Station{}, "S\xfdla", "Sıla"},
 		{"Polish letter inside a word from an unknown place", Station{}, "Mg\xb3a", "Mgła"},
 		{"Western artist in Greece", Station{Country: "GR"}, "Beyonc\xe9 - D\xe9j\xe0 Vu", "Beyoncé - Déjà Vu"},
 
