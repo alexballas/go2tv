@@ -182,6 +182,9 @@ func TestStartAirPlayHLSBitmapSeekWithFFmpeg(t *testing.T) {
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.codec == "dvbsub" && !FFmpegAtLeast(t.Context(), ffmpeg, 5, 0) {
+				t.Skip("FFmpeg 4.4 writes the DVB captions of the test file at its start")
+			}
 			media := renderTestMedia(t, ffmpeg, "captions."+tc.ext, "-stream_loop", "-1", "-i", fixture, "-itsoffset", strconv.Itoa(tc.cue-1), "-i", fixture,
 				"-map", "0:v", "-map", "0:a", "-map", "1:s:1", "-c:v", "mpeg2video", "-c:a", "aac", "-c:s", tc.codec, "-t", strconv.Itoa(tc.cue+9))
 			streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, media)
