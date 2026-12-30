@@ -240,7 +240,15 @@ func (d *titleDecoder) guess(raw []byte, received string) string {
 				continue
 			}
 			text := string(decoded)
-			cost := l.cost(text, charset)
+			rated := text
+			// These words are as common as ASCII ones.
+			switch {
+			case i == 0:
+				rated = westernWord.ReplaceAllString(text, "$1$2$3$4")
+			case d.regional(l):
+				rated = localAnd.ReplaceAllString(text, "$1$2")
+			}
+			cost := l.cost(rated, charset)
 			if !d.regional(l) {
 				switch {
 				case i == 0 || l == d.known:
@@ -265,8 +273,6 @@ func (d *titleDecoder) guess(raw []byte, received string) string {
 			default:
 				cost += costRepair
 			}
-			// A title cut to a byte limit can end in half a character.
-			text = strings.TrimSuffix(text, "\ufffd")
 			readings = append(readings, reading{text, cost, l, charset})
 		}
 	}
@@ -277,10 +283,13 @@ func (d *titleDecoder) guess(raw []byte, received string) string {
 	if best.language != languages[0] && readings[rival].cost-best.cost >= leadKnown {
 		d.known = best.language
 	}
-	// A lone accented letter or symbol also reads as another language. Away
-	// from where it is spoken, leaving the Western reading takes a clear lead.
-	if received == "" && highBytes(raw) == 1 && !d.regional(best.language) && best.language != d.known {
-		western := readings[slices.IndexFunc(readings, func(r reading) bool { return r.language == languages[0] && r.charset == charmap.Windows1252 })]
+	// A lone accented letter or symbol also reads as another language, and so do
+	// the extra letters of a Western alphabet, as in "ÅÄÖ". Away from where it is
+	// spoken, leaving the Western reading takes a clear lead.
+	western := readings[slices.IndexFunc(readings, func(r reading) bool { return r.language == languages[0] && r.charset == charmap.Windows1252 })]
+	high := highBytes(raw)
+	unclear := high == 1 || high > 2 && westernRegion && westernAlphabet.MatchString(western.text)
+	if received == "" && unclear && !d.regional(best.language) && best.language != d.known {
 		// A symbol against a letter ("Mg³a") is not a Western reading.
 		keep := !symbolAtLetter.MatchString(western.text)
 		// With no region, only a common Western letter may stand against a letter.
@@ -288,11 +297,25 @@ func (d *titleDecoder) guess(raw []byte, received string) string {
 			keep = strings.Contains(languages[0].letters, strings.ToLower(match[1]+match[2]))
 		}
 		if western.cost-best.cost < leadKnown && keep {
-			return western.text
+			best = western
 		}
 	}
-	return best.text
+	// A title cut to a byte limit can end in half a character.
+	return strings.TrimSuffix(best.text, "\ufffd")
 }
+
+// westernWord matches an accented letter that is a word of its own among ASCII
+// ones, as in "La vita è bella", but neither an initial nor a whole song name.
+// Other languages have hardly any.
+var westernWord = regexp.MustCompile(`(?i)(^[ -\-/-@’]*|[a-z][ -\-/-@’]+)[àèéòóôåöæø]([ -\-/-@’]+[a-z])|([a-z][ '’]+)[àèéòóôåöæø]([ -\-/-@’]*$)`)
+
+// localAnd matches the "and" of Cyrillic and Arabic stations between names in
+// ASCII ("Timati и Natan"), the same bytes as "è" and "æ".
+var localAnd = regexp.MustCompile(`([!-~] )[иو]( [!-~])`)
+
+// westernAlphabet matches titles whose only non-ASCII characters are the extra
+// letters of one alphabet: Swedish, Danish or German.
+var westernAlphabet = regexp.MustCompile(`(?i)^(?:[åäö\x00-\x7f]+|[æøå\x00-\x7f]+|[äöü\x00-\x7f]+)$`)
 
 // symbolAtLetter matches a non-ASCII non-letter next to a letter. Unicode
 // counts "ª" and "º" as letters, but here they are symbols.
