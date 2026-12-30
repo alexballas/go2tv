@@ -72,6 +72,8 @@ func TestDLNATranscodeSeekKeepsPlayingMedia(t *testing.T) {
 			s.CustomSubsCheck.SetChecked(true)
 			s.subsfile = other(s, "other.srt")
 		}},
+		// Meant for the next cast.
+		{name: "Transcode off", selected: func(s *FyneScreen) { s.Transcode = false }},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -111,7 +113,7 @@ func TestDLNATranscodeSeekKeepsPlayingMedia(t *testing.T) {
 			if got := s.tvdata; got.MediaPath != movie || got.FFmpegSubsPath != wantSubs || got.FFmpegSeek != 60 || !got.Transcode {
 				t.Fatalf("restarted media=%q subs=%q at %ds transcode=%v, want %q %q 60 true", got.MediaPath, got.FFmpegSubsPath, got.FFmpegSeek, got.Transcode, movie, wantSubs)
 			}
-			if tc.wantSubs == "" && s.tvdata.FFmpegAudioTrack != 2 {
+			if s.tvdata.FFmpegAudioTrack != 2 {
 				t.Fatalf("restarted with audio track %d, want 2", s.tvdata.FFmpegAudioTrack)
 			}
 			if s.mediafile != selected {

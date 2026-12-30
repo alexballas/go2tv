@@ -15,11 +15,14 @@ import (
 // user may have selected another device or another file for later, so a restart
 // must not take either from the selection.
 
-// castSeek asks a DLNA cast to start over at seconds. It is void once the cast
-// of epoch has been stopped or replaced.
+// castSeek asks a transcoded DLNA cast to start over at seconds. It is void once
+// the cast of epoch has been stopped or replaced. The cast stays transcoded and
+// keeps its audio track, as on Chromecast and AirPlay: changes to those are for
+// the next cast.
 type castSeek struct {
-	seconds int
-	epoch   uint64
+	seconds    int
+	epoch      uint64
+	audioTrack int
 }
 
 // seekWanted reports that the cast about to start does so for seek, not from
@@ -57,7 +60,7 @@ func restartDLNATranscode(s *FyneScreen, tv *soapcalls.TVPayload, seconds int, e
 	}
 	started, superseded := false, false
 	if selected {
-		started, superseded = s.playAfterCompatibilityCheck(ctx, target, &castSeek{seconds, epoch})
+		started, superseded = s.playAfterCompatibilityCheck(ctx, target, &castSeek{seconds, epoch, tv.FFmpegAudioTrack})
 	}
 	if !started && !superseded {
 		replayDLNACast(ctx, s, target, tv, resume, seconds)

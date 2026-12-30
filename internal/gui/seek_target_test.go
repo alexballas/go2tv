@@ -259,7 +259,7 @@ func TestCastDuringSeekRestartReplacesIt(t *testing.T) {
 }
 
 // Selecting a TV while the running cast starts over must not take the Transcode
-// away that go2tv turned on for it: the seek would start from the beginning.
+// away that go2tv turned on for it: the item after it needs it too.
 func TestSeekRestartKeepsAutomaticTranscode(t *testing.T) {
 	stopping := make(chan struct{})
 	s, _, _, actions, _ := newSeekRestartTest(t, stopping)
@@ -275,8 +275,8 @@ func TestSeekRestartKeepsAutomaticTranscode(t *testing.T) {
 	fyne.DoAndWait(s.syncTranscodeForDevice)
 	close(stopping)
 	awaitRestart(t, s, old)
-	if got := s.tvdata; !got.Transcode || got.FFmpegSeek != 60 {
-		t.Fatalf("restarted with Transcode %v from %ds", got.Transcode, got.FFmpegSeek)
+	if got := s.tvdata; !s.Transcode || !got.Transcode || got.FFmpegSeek != 60 {
+		t.Fatalf("restarted with Transcode %v from %ds, Transcode is %v for the next item", got.Transcode, got.FFmpegSeek, s.Transcode)
 	}
 }
 

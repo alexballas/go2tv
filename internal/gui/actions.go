@@ -941,7 +941,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 		audioTrack, transcodeEnabled := screen.audioCast(audioMedia, screen.Transcode)
 		ffmpegSeek := 0
 		if seekRestart {
-			ffmpegSeek = seek.seconds
+			ffmpegSeek, audioTrack, transcodeEnabled = seek.seconds, seek.audioTrack, true
 		}
 		screen.clearResumeSession()
 

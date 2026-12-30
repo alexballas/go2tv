@@ -657,6 +657,7 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, seek *castSee
 	ffmpegSeek, directResumeSeek := computeResumeStart(0, storedResume, transcodeEnabled)
 	if seekRestart {
 		ffmpegSeek, directResumeSeek = seek.seconds, 0
+		audioTrack, transcodeEnabled = seek.audioTrack, true
 	}
 
 	// Non-transcoded local media is served with HTTP range support (see
