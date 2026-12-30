@@ -101,6 +101,9 @@ type AirPlayDecision struct {
 	// FindVideoDelay: the picture of a transcode may only fall behind later
 	// on, which takes a look into the source (probeVideoSync).
 	FindVideoDelay bool
+	// FindKeyframe: seeks in the transcoded source land between keyframes
+	// (MPEG-TS), so decoding must start at an earlier one (findCopySeek).
+	FindKeyframe bool
 	// DecodeLead is set for copied H.264 without presentation times: FFmpeg
 	// derives them (copyTimesArgs), decoding this many seconds ahead.
 	DecodeLead float64
@@ -487,6 +490,7 @@ func (t airPlayTranscoder) decide(encodeAudio bool, reason string) AirPlayDecisi
 		d.Deinterlace = airPlayInterlaced(t.s.Video.FieldOrder)
 		d.VideoDelay = videoDelay(t.s)
 		d.FindVideoDelay = mayReorderLate(t.s)
+		d.FindKeyframe = slices.Contains(t.s.FormatNames, "mpegts")
 	}
 	switch {
 	case t.keepHDR:

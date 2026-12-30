@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -158,5 +160,63 @@ func TestBitmapSubtitleBurnPlayback(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Bitmap subtitles burned after a seek must keep their time in MPEG-TS (DVB)
+// as in MKV.
+func TestStartAirPlayHLSBitmapSeekWithFFmpeg(t *testing.T) {
+	ffmpeg, fixture := bitmapSubtitleFixture(t)
+	// FFmpeg takes timestamps moved by more than 10s for a jump in MPEG-TS.
+	tt := []struct {
+		name, ext, codec string
+		// The caption shows from cue to cue+4s of a file 5s longer than that.
+		cue, seek int
+		visible   map[string]bool // by seconds after the seek
+	}{
+		{name: "ts", ext: "ts", codec: "dvbsub", cue: 13, seek: 11, visible: map[string]bool{"1.5": false, "2.7": true}},
+		{name: "mkv", ext: "mkv", codec: "copy", cue: 13, seek: 11, visible: map[string]bool{"1.5": false, "2.7": true}},
+		// Past bitmapCueLead, and with the caption on screen already.
+		{name: "ts far", ext: "ts", codec: "dvbsub", cue: 77, seek: 75, visible: map[string]bool{"1.5": false, "2.7": true}},
+		{name: "mkv far", ext: "mkv", codec: "copy", cue: 73, seek: 75, visible: map[string]bool{"0.5": true, "2.7": false}},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			media := renderTestMedia(t, ffmpeg, "captions."+tc.ext, "-stream_loop", "-1", "-i", fixture, "-itsoffset", strconv.Itoa(tc.cue-1), "-i", fixture,
+				"-map", "0:v", "-map", "0:a", "-map", "1:s:1", "-c:v", "mpeg2video", "-c:a", "aac", "-c:s", tc.codec, "-t", strconv.Itoa(tc.cue+9))
+			streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, media)
+			if err != nil {
+				t.Fatalf("probe: %v", err)
+			}
+			selected, err := EmbeddedSubtitleForBurn(ffmpeg, media, 0)
+			if err != nil || selected == nil || !selected.Bitmap {
+				t.Fatalf("select bitmap track: %+v, %v", selected, err)
+			}
+			d := AirPlayDecide(AirPlayDecisionInput{Streams: streams, Ext: tc.ext, Subtitle: AirPlaySubtitleBitmap})
+			dir := filepath.Join(t.TempDir(), "job")
+			job, err := StartAirPlayHLS(t.Context(), media, &TranscodeOptions{FFmpegPath: ffmpeg, SeekSeconds: tc.seek, EmbeddedSubtitle: selected}, d, dir)
+			if err != nil {
+				t.Fatalf("StartAirPlayHLS: %v", err)
+			}
+			t.Cleanup(func() { _ = job.Close() })
+			select {
+			case <-job.Done():
+			case <-time.After(time.Minute):
+				t.Fatal("job did not finish")
+			}
+			if err := job.Err(); err != nil {
+				t.Fatalf("job: %v", err)
+			}
+			for at, want := range tc.visible {
+				frame, err := exec.Command(ffmpeg, "-v", "error", "-i", filepath.Join(dir, hlsStreamName), "-ss", at,
+					"-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-").Output()
+				if err != nil || len(frame) == 0 {
+					t.Fatalf("decode frame at %ss: %v", at, err)
+				}
+				if visible := slices.Max(frame) > 150; visible != want {
+					t.Fatalf("caption %ss after a seek to %ds: visible = %v, want %v", at, tc.seek, visible, want)
+				}
+			}
+		})
 	}
 }

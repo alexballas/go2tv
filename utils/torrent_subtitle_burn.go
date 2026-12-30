@@ -27,6 +27,9 @@ import (
 const (
 	torrentCaptionWindow = 10
 	torrentCaptionFPS    = 25
+	// bitmapCueLead is how many seconds before a seek bitmap cues are read, to
+	// show one that is still on screen without reading the file from its start.
+	bitmapCueLead = 60
 )
 
 type subtitleBurn struct {
@@ -38,7 +41,7 @@ type subtitleBurn struct {
 	origin       float64
 	// outputSeek is the source second at video time 0 when the output is not
 	// in container time (-copyts): subtitles shift there instead.
-	outputSeek int
+	outputSeek float64
 	// external subtitles count from the start of the media, which is at
 	// mediaStart in container time (matchCopyTS).
 	external   bool
@@ -64,9 +67,16 @@ func (b *subtitleBurn) matchCopyTS(ctx context.Context, ffmpegPath string, input
 
 // fromZero matches subtitles to video starting at 0 at source second seek.
 func (b *subtitleBurn) fromZero(seek int) {
-	b.outputSeek = seek
+	b.outputSeek = float64(seek)
 	// The caption stream starts at the seek too.
 	b.origin = 0
+}
+
+// startEarlier matches subtitles to video that starts lead seconds before
+// the seek of fromZero.
+func (b *subtitleBurn) startEarlier(lead float64) {
+	b.outputSeek -= lead
+	b.origin += lead
 }
 
 // prepareSubtitleBurn keeps external captions on the existing file-filter path.
@@ -266,7 +276,7 @@ func (b *subtitleBurn) enabled() string {
 // then restores the video's timestamps. Seeks using -copyts already share the
 // container's timeline.
 func (b *subtitleBurn) videoFilter(copyTS bool) string {
-	shift := b.filterOrigin + float64(b.outputSeek)
+	shift := b.filterOrigin + b.outputSeek
 	if copyTS {
 		shift = -b.mediaStart
 	}
@@ -285,14 +295,16 @@ func (b *subtitleBurn) videoArgs(pre, base, tail string, audioTrack int) []strin
 		// Match the subtitle canvas before scaling the composed video. Both
 		// streams use the same input timestamps, including after a seek.
 		input := 0
+		shift := b.outputSeek
 		var args []string
 		if b.bitmapSeek {
 			// Input seeking discards bitmap cues that started before the seek.
 			// Read the subtitle track separately to retain an active cue; only
 			// the primary input's video/audio is decoded and encoded.
 			input = 1
-			if b.outputSeek > 0 {
-				args = append(args, "-itsoffset", "-"+strconv.Itoa(b.outputSeek))
+			if from := b.outputSeek - bitmapCueLead; from > 0 {
+				args = append(args, "-ss", strconv.FormatFloat(from, 'f', 6, 64))
+				shift = bitmapCueLead
 			}
 			args = append(args, "-i", absLocalPath(b.bitmap.Path))
 		}
@@ -301,7 +313,14 @@ func (b *subtitleBurn) videoArgs(pre, base, tail string, audioTrack int) []strin
 		if pre != "" {
 			graph, video = "[0:v:0]"+pre+"[pre];", "[pre]"
 		}
-		graph += fmt.Sprintf("[%d:s:%d]%sscale2ref[sub][video];[video][sub]overlay=eof_action=pass", input, b.bitmap.Track, video)
+		subs := fmt.Sprintf("[%d:s:%d]", input, b.bitmap.Track)
+		if b.bitmapSeek && b.outputSeek > 0 {
+			// Not -itsoffset: FFmpeg takes a shift over 10s in MPEG-TS for a
+			// discontinuity and undoes it.
+			graph += subs + "setpts=PTS-" + strconv.FormatFloat(shift, 'f', -1, 64) + "/TB[cues];"
+			subs = "[cues]"
+		}
+		graph += subs + video + "scale2ref[sub][video];[video][sub]overlay=eof_action=pass"
 		graph = joinVideoFilters(graph, base, tail) + "[out]"
 		return append(args, "-filter_complex", graph, "-map", "[out]", "-map", audioStreamMap(audioTrack))
 	}

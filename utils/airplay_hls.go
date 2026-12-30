@@ -446,15 +446,28 @@ func StartAirPlayHLS(ctx context.Context, input any, opts *TranscodeOptions, d A
 	hdr.Store(a.d.HDR != "")
 	// Transcodes start exactly at the seek; copies at the keyframe before.
 	origin := float64(a.seek)
-	if !transcode && a.seek > 0 {
-		cut, err := findCopySeek(jobCtx, opts.FFmpegPath, input, in, a.seek)
+	if a.seek > 0 && (!transcode || d.FindKeyframe) {
+		snap, limit := copySeekSnap, mediaProbeTimeout+copySeekSearch
+		if transcode {
+			snap = decodeSeekSnap
+			if isHTTPInput(in) {
+				// Slow links and torrents: a frozen picture beats a longer wait.
+				limit = copySeekSlow
+			}
+		}
+		searchCtx, endSearch := context.WithTimeout(jobCtx, limit)
+		cut, err := findCopySeek(searchCtx, opts.FFmpegPath, input, in, a.seek, snap)
+		endSearch()
 		switch {
 		case jobCtx.Err() != nil:
 			return fail(context.Cause(jobCtx))
 		case err != nil:
-			logger.DebugContext(ctx, "copy seek origin probe failed", "function", "StartAirPlayHLS", "error", err)
-		default:
+			logger.DebugContext(ctx, "seek keyframe probe failed", "function", "StartAirPlayHLS", "error", err)
+		case !transcode:
 			a.cut, origin = &cut, cut.origin
+		case cut.exact && cut.origin <= origin:
+			a.cut = &cut
+			burn.startEarlier(origin - cut.at)
 		}
 	}
 	if jobCtx.Err() != nil {
@@ -761,7 +774,8 @@ type airPlayHLSArgs struct {
 	d      AirPlayDecision
 	track  int // one-based audio track, 0 = first
 	seek   int
-	// cut replaces seek for a stream copy whose keyframe was found.
+	// cut replaces seek for a stream copy whose keyframe was found. A
+	// transcode decodes from there and drops what precedes seek.
 	cut  *copySeek
 	burn *subtitleBurn
 	// pace limits a stream copy or HDR transcode to readRate x realtime
@@ -872,6 +886,9 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 		// of a re-encoded picture, or just before an exact cut.
 		args = append(args, "-copypriorss:a", "0")
 	}
+	if skip := float64(a.seek) - a.inputSeek(); transcode && skip > 0 {
+		args = append(args, "-ss", strconv.FormatFloat(skip, 'f', 6, 64))
+	}
 	args = append(args,
 		"-f", "hls",
 		"-hls_time", "6",
@@ -894,11 +911,19 @@ func (a airPlayHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 	return args
 }
 
+// inputSeek is the media time in seconds the input is read from.
+func (a airPlayHLSArgs) inputSeek() float64 {
+	if a.cut != nil && a.cut.exact {
+		return a.cut.at
+	}
+	return float64(a.seek)
+}
+
 // seekArgs seeks the input so that picture and sound start together.
 func (a airPlayHLSArgs) seekArgs() []string {
 	switch {
 	case a.cut != nil && a.cut.exact:
-		return []string{"-ss", strconv.FormatFloat(a.cut.at, 'f', 6, 64)}
+		return []string{"-ss", strconv.FormatFloat(a.inputSeek(), 'f', 6, 64)}
 	case a.seek <= 0:
 		return nil
 	case a.d.Mode == AirPlayRemux && a.d.AudioCodec != "" && !a.d.AudioCopy:
@@ -1022,6 +1047,9 @@ const (
 	// going back a keyframe, which costs a search and waiting for more
 	// segments.
 	copySeekSnap = 1.0
+	// decodeSeekSnap is copySeekSnap for transcodes, which show the picture at
+	// the seek: about a frame.
+	decodeSeekSnap = 0.05
 	// copySeekSlow is how long finding the landing takes on slow inputs
 	// (torrents, HTTP): they start at the keyframe after the seek instead of
 	// also searching for the one before, which copySeekSearch bounds.
@@ -1038,9 +1066,10 @@ var copySeekWindows = []float64{0, 2, 6, 14, 30}
 
 var errNoKeyframe = errors.New("no keyframe")
 
-// copySeek is where a stream copy starts. Times are media time in seconds.
+// copySeek is where a stream copy starts, or a transcode starts decoding.
+// Times are media time in seconds.
 type copySeek struct {
-	// origin is the first copied keyframe.
+	// origin is the first keyframe.
 	origin float64
 	// exact seeks the input to at and drops audio before it. Otherwise the
 	// plain seek lands on origin, audio included.
@@ -1073,13 +1102,16 @@ func hasBFrames(packets []videoPacket) bool {
 }
 
 // findCopySeek finds the keyframe a stream copy for a start at seek begins
-// with.
+// with, up to snap seconds after it.
 //
 // Demuxers with an index land on the keyframe before the seek, sound and
 // picture alike. MPEG-TS lands anywhere: sound would start there and the
 // picture at the next keyframe, seconds later. So look back for a keyframe
-// and cut both there.
-func findCopySeek(ctx context.Context, ffmpegPath string, input any, in string, seek int) (copySeek, error) {
+// and cut both there. On slow inputs that keyframe can still be the next one.
+//
+// A transcode only decodes from there, if it is not after the seek: its picture
+// would freeze up to the next keyframe otherwise.
+func findCopySeek(ctx context.Context, ffmpegPath string, input any, in string, seek int, snap float64) (copySeek, error) {
 	target := float64(seek)
 	began := time.Now()
 	next, start, err := landedKeyframe(ctx, ffmpegPath, input, in, seek)
@@ -1088,7 +1120,7 @@ func findCopySeek(ctx context.Context, ffmpegPath string, input any, in string, 
 		return copySeek{}, fmt.Errorf("findCopySeek: %w", err)
 	case err == nil && next.pts <= target:
 		return copySeek{origin: next.pts}, nil
-	case err == nil && (next.pts <= target+copySeekSnap || time.Since(began) > copySeekSlow):
+	case err == nil && (next.pts <= target+snap || time.Since(began) > copySeekSlow):
 		return next.cut(), nil
 	}
 	before, beforeErr := keyframeBefore(ctx, ffmpegPath, input, in, start, target)

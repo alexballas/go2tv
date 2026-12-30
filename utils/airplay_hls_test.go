@@ -1,12 +1,14 @@
 package utils
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -890,6 +893,41 @@ func TestStartAirPlayHLSHDRWithFFmpeg(t *testing.T) {
 	}
 }
 
+// Looking for the keyframe before a seek must not hold up the start on a link
+// or torrent too slow for it.
+func TestStartAirPlayHLSSlowLinkSkipsKeyframeSearch(t *testing.T) {
+	ffmpeg := requireFFmpegTools(t)
+	source := renderTestMedia(t, ffmpeg, "movie.ts", "-f", "lavfi", "-i", "testsrc=s=160x96:r=24:d=10", "-c:v", "mpeg2video", "-g", "240")
+	// Burning needs a software decoder, which leaves the search the first to read.
+	subs := filepath.Join(t.TempDir(), "subs.srt")
+	if err := os.WriteFile(subs, []byte("1\n00:00:06,000 --> 00:00:08,000\nHello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			<-r.Context().Done() // the search gets no data
+			return
+		}
+		http.ServeFile(w, r, source)
+	}))
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	d := AirPlayDecision{Mode: AirPlayTranscode, VideoTag: "avc1", FindKeyframe: true, Burn: true}
+	job, err := StartAirPlayHLS(ctx, server.URL+"/movie.ts", &TranscodeOptions{FFmpegPath: ffmpeg, SeekSeconds: 5, SubsPath: subs}, d, filepath.Join(t.TempDir(), "job"))
+	if err != nil {
+		t.Fatalf("StartAirPlayHLS: %v", err)
+	}
+	t.Cleanup(func() { _ = job.Close() })
+	if err := job.Ready(ctx); err != nil {
+		t.Fatalf("not ready: %v", err)
+	}
+	if requests.Load() < 2 {
+		t.Fatal("the source was not searched")
+	}
+}
+
 // An open-GOP HEVC segment starts at a CRA followed by leading pictures
 // that present before it. FFmpeg's DASH sidx fixup moved the CRA onto the
 // first leading picture's time: frames out of order at every segment.
@@ -957,30 +995,40 @@ func TestStartAirPlayHLSOpenGOPKeepsFrameTimes(t *testing.T) {
 }
 
 // Seeking a video that needs re-encoding while its audio is copied must not
-// play the audio since the last keyframe over a missing picture.
+// play the audio since the last keyframe over a missing picture, nor freeze on
+// the next keyframe where the demuxer lands between two (MPEG-TS).
 func TestStartAirPlayHLSTranscodeSeekStartsTogether(t *testing.T) {
 	ffmpeg := requireFFmpegTools(t)
 	ffprobe, err := ResolveFFprobePath(ffmpeg)
 	if err != nil {
 		t.Skip("ffprobe not installed")
 	}
-	// Keyframes every 10s; the tone turns from 1 to 3 kHz at 17s.
-	source := renderTestMedia(t, ffmpeg, "sparse.mkv", "-f", "lavfi", "-i", "testsrc=s=160x96:r=24:d=26",
-		"-f", "lavfi", "-i", "aevalsrc='sin(2*PI*if(lt(t,17),1000,3000)*t)':d=26:s=48000",
-		"-c:v", "mpeg4", "-g", "240", "-sc_threshold", "1000000000", "-c:a", "aac")
 	subs := filepath.Join(t.TempDir(), "subs.srt")
 	if err := os.WriteFile(subs, []byte("1\n00:00:18,000 --> 00:00:20,000\nHello\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)
-	if err != nil {
-		t.Fatalf("probe: %v", err)
+	tt := []struct {
+		name, ext string
+		burn      bool
+	}{
+		{name: "mkv", ext: "mkv"},
+		{name: "mkv burned subtitles", ext: "mkv", burn: true},
+		{name: "ts", ext: "ts"},
 	}
-	for _, burn := range []bool{false, true} {
-		t.Run(fmt.Sprintf("burn=%v", burn), func(t *testing.T) {
-			in := AirPlayDecisionInput{Streams: streams, Ext: "mkv", Subtitle: AirPlaySubtitleNone}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			// Keyframes every 10s; the tone turns from 1 to 3 kHz at 17s, when
+			// the picture is white for a second.
+			source := renderTestMedia(t, ffmpeg, "sparse."+tc.ext, "-f", "lavfi", "-i", "color=black:s=160x96:r=24:d=26,geq=lum='if(between(T,17,18),235,16)'",
+				"-f", "lavfi", "-i", "aevalsrc='sin(2*PI*if(lt(t,17),1000,3000)*t)':d=26:s=48000",
+				"-c:v", "mpeg2video", "-g", "240", "-sc_threshold", "1000000000", "-c:a", "aac")
+			streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)
+			if err != nil {
+				t.Fatalf("probe: %v", err)
+			}
+			in := AirPlayDecisionInput{Streams: streams, Ext: tc.ext, Subtitle: AirPlaySubtitleNone}
 			opts := &TranscodeOptions{FFmpegPath: ffmpeg, SeekSeconds: 17}
-			if burn {
+			if tc.burn {
 				in.Subtitle, in.Burn, opts.SubsPath = AirPlaySubtitleText, true, subs
 			}
 			d := AirPlayDecide(in)
@@ -1016,6 +1064,15 @@ func TestStartAirPlayHLSTranscodeSeekStartsTogether(t *testing.T) {
 			}
 			if hz := crossings / 2; hz < 2700 {
 				t.Fatalf("audio is a %d Hz tone, want 3000: it is from before the seek", hz)
+			}
+			for at, want := range map[string]bool{"0.2": true, "0.8": true, "1.2": false} {
+				frame, err := exec.Command(ffmpeg, "-loglevel", "error", "-i", first, "-ss", at, "-frames:v", "1", "-vf", "scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "-").Output()
+				if err != nil || len(frame) != 1 {
+					t.Fatalf("decode frame at %ss: %v", at, err)
+				}
+				if white := frame[0] > 128; white != want {
+					t.Fatalf("picture %ss after the seek: white = %v, want %v", at, white, want)
+				}
 			}
 		})
 	}
@@ -1151,8 +1208,10 @@ func TestStartAirPlayHLSBurnSeekIgnoresContainerStart(t *testing.T) {
 	tt := []struct {
 		name, ext string
 		embedded  string // subtitle codec burned from the container
+		gop       string // frames at 25 fps, default 25
 	}{
 		{name: "ts external", ext: "ts"},
+		{name: "ts external sparse keyframes", ext: "ts", gop: "250"},
 		{name: "mkv external", ext: "mkv"},
 		{name: "mkv embedded srt", ext: "mkv", embedded: "srt"},
 		{name: "mkv embedded ass", ext: "mkv", embedded: "ass"},
@@ -1163,7 +1222,7 @@ func TestStartAirPlayHLSBurnSeekIgnoresContainerStart(t *testing.T) {
 			if tc.embedded != "" {
 				args = append(args, "-i", subs, "-map", "2:s", "-c:s", tc.embedded)
 			}
-			args = append(args, "-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-g", "25", "-c:a", "aac", "-output_ts_offset", "100")
+			args = append(args, "-map", "0:v", "-map", "1:a", "-c:v", "mpeg2video", "-g", cmp.Or(tc.gop, "25"), "-c:a", "aac", "-output_ts_offset", "100")
 			source := renderTestMedia(t, ffmpeg, "source."+tc.ext, args...)
 			streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)
 			if err != nil {
