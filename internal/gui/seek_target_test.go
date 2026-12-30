@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/alexballas/refyne/v2/widget"
 
 	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/internal/mediasource"
 	"go2tv.app/go2tv/v3/soapcalls"
 )
 
@@ -222,8 +224,8 @@ func TestStopDuringSeekRestartEndsCast(t *testing.T) {
 	if s.getActiveDevice() != next || !s.isChromecastActionCurrent(nextAction) {
 		t.Fatal("the ended restart stopped the next cast")
 	}
-	if s.dlnaSeekRestart.Load() || s.ffmpegSeek != 0 || s.SlideBar.Value != 0 {
-		t.Fatalf("next cast would start at %ds, slider at %v", s.ffmpegSeek, s.SlideBar.Value)
+	if s.dlnaSeekRestart.Load() || s.ffmpegSeek.Load() != 0 || s.SlideBar.Value != 0 {
+		t.Fatalf("next cast would start at %ds, slider at %v", s.ffmpegSeek.Load(), s.SlideBar.Value)
 	}
 }
 
@@ -387,4 +389,55 @@ func TestNextAfterSeekedCastEndedUsesSelectedDevice(t *testing.T) {
 			t.Errorf("Next plays on %s, want the selected %s", got, other.URL)
 		}
 	})
+}
+
+// startingMedia runs started while a cast of it starts.
+type startingMedia struct {
+	mediasource.Source
+	started func()
+}
+
+func (m *startingMedia) MIME() string { m.started(); return "video/mp4" }
+func (m *startingMedia) URL() string  { return "http://127.0.0.1:1/movie.mp4" }
+
+// A second seek while the first one starts the cast over goes where it was asked.
+func TestSeekDuringSeekRestartStartup(t *testing.T) {
+	s, _, _, _, _ := newSeekRestartTest(t, nil)
+	old, first, second := s.tvdata, sync.Once{}, make(chan struct{})
+	t.Cleanup(mediasource.Register(s.mediafile, &startingMedia{started: func() {
+		first.Do(func() {
+			startup := s.playbackStartupContext()
+			go func() { defer close(second); restartDLNATranscode(s, old, 90, s.seekEpoch.Load()) }()
+			<-startup.Done() // the second seek has begun
+		})
+	}}))
+	restartDLNATranscode(s, old, 60, s.seekEpoch.Load())
+	select {
+	case <-second:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second seek did not end")
+	}
+	awaitRestart(t, s, old)
+	if s.tvdata.FFmpegSeek != 90 {
+		t.Fatalf("cast from %ds, want 90", s.tvdata.FFmpegSeek)
+	}
+}
+
+// A seek back to the start must not land on the position remembered for the file.
+func TestDLNATranscodeSeekToStartIgnoresSavedPosition(t *testing.T) {
+	s, _, _, _, _ := newSeekRestartTest(t, nil)
+	if err := os.WriteFile(s.mediafile, []byte("\x00\x00\x00\x18ftypisom\x00\x00\x00\x00isommp42"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fyne.CurrentApp().Preferences().SetBool(rememberPlaybackPositionPref, true)
+	if s.prepareResumeSession(s.mediafile, "video/mp4"); !s.resumeSession.Eligible {
+		t.Fatal("position of the movie is not remembered")
+	}
+	s.persistResumeProgress(60, 120, true)
+	old := s.tvdata
+	seekToPosition(s, 0)
+	awaitRestart(t, s, old)
+	if s.tvdata.FFmpegSeek != 0 {
+		t.Fatalf("cast from %ds, want the start", s.tvdata.FFmpegSeek)
+	}
 }

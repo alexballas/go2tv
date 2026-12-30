@@ -18,6 +18,7 @@ func startChromecastHLS(screen *FyneScreen, server *httphandlers.HTTPserver, med
 	if hlsURL == "" {
 		return "", func() {}
 	}
-	screen.mediaDuration, screen.ffmpegSeek = 0, 0
+	screen.mediaDuration = 0
+	screen.ffmpegSeek.Store(0)
 	return hlsURL, server.StopChromecastHLS
 }

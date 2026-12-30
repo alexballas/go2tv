@@ -19,10 +19,11 @@ func syncTorrentBackgroundSession(_ *FyneScreen) {}
 
 // Desktop Play may run on the UI goroutine; cancellation needs that goroutine
 // for its final cleanup, so queue one continuation instead of blocking it.
-func (s *FyneScreen) deferTorrentPlayback(target playbackTarget) bool {
+func (s *FyneScreen) deferTorrentPlayback(target playbackTarget, seek *castSeek) bool {
 	done := s.torrentCancellationDone()
 	s.mu.Lock()
 	if s.torrentPlayPending != nil {
+		s.torrentPlaySeek = seek // the last request counts
 		s.mu.Unlock()
 		return true
 	}
@@ -31,7 +32,7 @@ func (s *FyneScreen) deferTorrentPlayback(target playbackTarget) bool {
 		return false
 	}
 	abort := make(chan struct{})
-	s.torrentPlayPending = abort
+	s.torrentPlayPending, s.torrentPlaySeek = abort, seek
 	s.mu.Unlock()
 	fyne.Do(func() { s.PlayPause.Disable() })
 	go func() {
@@ -42,7 +43,7 @@ func (s *FyneScreen) deferTorrentPlayback(target playbackTarget) bool {
 		}
 		fyne.Do(func() {
 			s.mu.Lock()
-			current := s.torrentPlayPending == abort
+			current, seek := s.torrentPlayPending == abort, s.torrentPlaySeek
 			if current {
 				s.torrentPlayPending = nil
 			}
@@ -50,7 +51,7 @@ func (s *FyneScreen) deferTorrentPlayback(target playbackTarget) bool {
 			if current {
 				// Recheck cancellation in case another teardown was queued.
 				go func() {
-					s.playAfterCompatibilityCheck(context.Background(), target)
+					s.playAfterCompatibilityCheck(context.Background(), target, seek)
 					s.settleDLNARestart()
 				}()
 			}

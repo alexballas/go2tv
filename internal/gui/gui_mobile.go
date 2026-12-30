@@ -103,7 +103,7 @@ type FyneScreen struct {
 	tempMediaFile          string // Temp file path for mobile media serving (cleanup on stop)
 	tempSubsFile           string // Temp subtitle path for ffmpeg burn-in (cleanup on stop)
 	ffmpegPath             string
-	ffmpegSeek             int
+	ffmpegSeek             atomic.Int64 // where the running transcode started, not where the next one will
 	mediaDuration          float64
 	currentArtwork         *metadata.ArtworkAsset
 	currentArtworkIdentity string

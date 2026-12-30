@@ -103,6 +103,7 @@ type FyneScreen struct {
 	dlnaQueueOperationMu     sync.Mutex
 	torrent                  torrentUIState
 	torrentPlayPending       chan struct{}
+	torrentPlaySeek          *castSeek // for the cast that waits for torrentPlayPending
 	tabs                     *container.AppTabs
 	CheckVersion             *widget.Button
 	CustomSubsCheck          *widget.Check
@@ -146,7 +147,7 @@ type FyneScreen struct {
 	pinnedIP                 string // address the control URLs were checked against
 	currentmfolder           string
 	ffmpegPath               string
-	ffmpegSeek               int
+	ffmpegSeek               atomic.Int64 // where the running transcode started, not where the next one will
 	castBurnSubtitles        bool
 	castingMediaType         string  // MIME type of currently casting media (e.g., "image/jpeg", "video/mp4")
 	mediaDuration            float64 // Actual media duration in seconds (from ffprobe, for transcoded streams)
@@ -587,7 +588,7 @@ func (p *FyneScreen) Fini() {
 				if !isChromecast && !isAirPlay {
 					stopActionSync(p)
 				}
-				if started, superseded := p.playAfterCompatibilityCheck(context.Background(), target); !started && !superseded {
+				if started, superseded := p.playAfterCompatibilityCheck(context.Background(), target, nil); !started && !superseded {
 					fyne.Do(endSession) // other media was selected
 				}
 			}()

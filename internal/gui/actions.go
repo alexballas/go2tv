@@ -676,11 +676,12 @@ func playAction(screen *FyneScreen) {
 
 func playActionOnTarget(screen *FyneScreen, target playbackTarget) {
 	screen.cancelDLNAFollowup()
-	playActionOnTargetContext(screen, target, context.Background(), false)
+	playActionOnTargetContext(screen, target, context.Background(), false, nil)
 }
 
 // replace loads over a playing Chromecast session instead of toggling pause.
-func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parentCtx context.Context, replace bool) {
+// A seek that starts its DLNA cast over passes itself as seek.
+func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parentCtx context.Context, replace bool, seek *castSeek) {
 	if parentCtx.Err() != nil {
 		return
 	}
@@ -693,7 +694,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 	}
 	// AirPlay never waits for its compatibility probe: Prepare decides the
 	// format itself.
-	if screen.deferTorrentPlayback(target) {
+	if screen.deferTorrentPlayback(target, seek) {
 		return
 	}
 	releasePermit, permitted := screen.rendererPermit(true)
@@ -827,12 +828,13 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 	}
 	startupCtx, finishStartup, starting := screen.beginPlaybackStartupContext(parentCtx, startupPath)
 	if !starting {
-		screen.deferTorrentPlayback(target)
+		screen.deferTorrentPlayback(target, seek)
 		return
 	}
-	// A seek restart is always a DLNA cast.
-	seekRestart := target.device.deviceType == devices.DeviceTypeDLNA && screen.dlnaSeekRestart.Swap(false)
-	if !seekRestart {
+	seekRestart := screen.seekWanted(seek)
+	if seekRestart {
+		screen.dlnaSeekRestart.Store(false)
+	} else {
 		screen.endSeeks()
 	}
 	setPlayPauseView("", screen)
@@ -937,11 +939,10 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 		// A chosen audio track is transcoded through FFmpeg.
 		audioMedia, _ := screen.audioTrackMedia()
 		audioTrack, transcodeEnabled := screen.audioCast(audioMedia, screen.Transcode)
-		existingSeek := 0
+		ffmpegSeek := 0
 		if seekRestart {
-			existingSeek = screen.ffmpegSeek
+			ffmpegSeek = seek.seconds
 		}
-		screen.ffmpegSeek = existingSeek
 		screen.clearResumeSession()
 
 		if !screen.ExternalMediaURL.Checked {
@@ -968,7 +969,9 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 				}
 
 				storedResume := screen.prepareResumeSession(mediaPath, mediaType)
-				screen.ffmpegSeek, directResumeSeek = computeResumeStart(existingSeek, storedResume, transcodeEnabled)
+				if !seekRestart {
+					ffmpegSeek, directResumeSeek = computeResumeStart(0, storedResume, transcodeEnabled)
+				}
 			}
 		}
 
@@ -1060,6 +1063,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 			return
 		}
 		screen.mediaDuration = mediaDuration
+		screen.ffmpegSeek.Store(int64(ffmpegSeek))
 		screen.dlnaQueueMu.Lock()
 		screen.dlnaCastDevice = target.device
 		if screen.rtmpServerCheck != nil && screen.rtmpServerCheck.Checked {
@@ -1105,7 +1109,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 				MediaDuration:               mediaDuration,
 				LogOutput:                   screen.Debug,
 				FFmpegPath:                  screen.ffmpegPath,
-				FFmpegSeek:                  screen.ffmpegSeek,
+				FFmpegSeek:                  ffmpegSeek,
 				FFmpegSubsPath:              screen.subsfile,
 				FFmpegEmbeddedSubtitle:      screen.embeddedSubtitle,
 				TorrentSource:               torrentSubtitleSource(mediaPath, transcodeEnabled && !screen.CustomSubsCheck.Checked),
@@ -1124,7 +1128,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 		}
 		screen.reportRadioPlayback(mediaPath)
 		if seekRestart {
-			screen.notifyMPRISSeek(existingSeek)
+			screen.notifyMPRISSeek(ffmpegSeek)
 		}
 		if directResumeSeek > 0 && !screen.tvdata.Transcode {
 			screen.applyInitialDLNAResume(screen.tvdata, directResumeSeek)
@@ -1288,7 +1292,7 @@ func startChromecastScreencast(screen *FyneScreen, device devType) (string, stri
 
 	go monitorScreencastFFmpeg(screen, session)
 
-	screen.ffmpegSeek = 0
+	screen.ffmpegSeek.Store(0)
 	screen.mediaDuration = 0
 	screen.SetMediaType("application/vnd.apple.mpegurl")
 
@@ -1416,7 +1420,7 @@ func dlnaScreencastPlayAction(ctx context.Context, screen *FyneScreen, target pl
 
 	screen.setActiveDevice(target.device)
 	screen.setPlayingMediaPath(tvdata.Metadata.Title)
-	screen.ffmpegSeek = 0
+	screen.ffmpegSeek.Store(0)
 	screen.mediaDuration = 0
 	screen.SetMediaType(dlnaScreencastMediaType)
 	screen.waitForDLNAPlayback(tvdata)
@@ -1479,7 +1483,7 @@ func stopScreencastSession(screen *FyneScreen) {
 // torrent or URL, subtitle, audio track and resume point. airplaymedia
 // decides the format. Call it off the UI thread.
 func desktopAirPlayInput(ctx context.Context, screen *FyneScreen) (airplayPlayInput, error) {
-	screen.ffmpegSeek = 0
+	screen.ffmpegSeek.Store(0)
 	screen.clearResumeSession()
 	screen.captureChromecastSubtitleSettings()
 	audioMedia, _ := screen.audioTrackMedia()
@@ -1616,13 +1620,13 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 	}
 
 	// Reset seek position for fresh playback (auto-play next file needs this)
-	screen.ffmpegSeek = 0
+	screen.ffmpegSeek.Store(0)
 	screen.clearResumeSession()
 
 	screen.captureChromecastSubtitleSettings()
 	audioMedia, _ := screen.audioTrackMedia()
 	_, transcode := screen.audioCast(audioMedia, screen.Transcode)
-	ffmpegSeek := screen.ffmpegSeek
+	ffmpegSeek := 0
 
 	if err := extractChromecastSubtitles(screen, transcode); err != nil {
 		if startupCtx.Err() != nil {
@@ -1920,9 +1924,9 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 
 		storedResume := screen.prepareResumeSession(mediaPath, mediaType)
 		ffmpegSeek = computeChromecastResumeStart(ffmpegSeek, storedResume)
-		screen.ffmpegSeek = 0
+		screen.ffmpegSeek.Store(0)
 		if transcode {
-			screen.ffmpegSeek = ffmpegSeek
+			screen.ffmpegSeek.Store(int64(ffmpegSeek))
 		}
 
 		// Set casting media type
@@ -2099,7 +2103,7 @@ func chromecastTranscodedSeek(screen *FyneScreen, seekPos int) {
 		return
 	}
 	// Update seek position immediately (used by status watcher)
-	screen.ffmpegSeek = seekPos
+	screen.ffmpegSeek.Store(int64(seekPos))
 	// Shutdown joins the restart so it cannot publish a server afterwards.
 	workCtx, finishWork, ok := screen.beginWork()
 	if !ok {
@@ -2397,7 +2401,7 @@ func chromecastStatusWatcher(ctx context.Context, screen *FyneScreen, actionID u
 			// For transcoded streams, use stored duration from ffprobe (Chromecast only knows buffered duration).
 			currentTime, duration := chromecastProgressTimeline(
 				screen.mediaDuration,
-				screen.ffmpegSeek,
+				int(screen.ffmpegSeek.Load()),
 				status.Duration,
 				status.CurrentTime,
 			)
@@ -2510,7 +2514,7 @@ func startAfreshPlayButton(screen *FyneScreen) {
 		screen.EndPos.Set("00:00:00")
 	})
 
-	screen.ffmpegSeek = 0
+	screen.ffmpegSeek.Store(0)
 	screen.mediaDuration = 0
 	screen.refreshTraversalControls()
 	screen.syncTranscodeAfterCast()
@@ -2653,7 +2657,7 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 		return err
 	}
 	screen.checkCastCompatibility(target)
-	if screen.deferTorrentPlayback(target) {
+	if screen.deferTorrentPlayback(target, nil) {
 		return nil
 	}
 	targetMediaPath := screen.mediafile
@@ -2739,9 +2743,9 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 
 			storedResume := screen.prepareResumeSession(targetMediaPath, mediaType)
 			ffmpegSeek = computeChromecastResumeStart(0, storedResume)
-			screen.ffmpegSeek = 0
+			screen.ffmpegSeek.Store(0)
 			if transcode {
-				screen.ffmpegSeek = ffmpegSeek
+				screen.ffmpegSeek.Store(int64(ffmpegSeek))
 			}
 
 			// Set casting media type
@@ -3048,7 +3052,7 @@ func stopActionInternal(screen *FyneScreen, wait bool) {
 			screen.EndPos.Set("00:00:00")
 		})
 		// Reset transcoding seek state
-		screen.ffmpegSeek = 0
+		screen.ffmpegSeek.Store(0)
 		screen.mediaDuration = 0
 
 		screen.dlnaQueueMu.Lock()
@@ -3086,7 +3090,7 @@ func stopActionInternal(screen *FyneScreen, wait bool) {
 	// A transcode seek restart keeps its timeline; any other stop or finish
 	// clears it. sliderUpdate skips the reset while ffmpegSeek is set.
 	if !screen.dlnaSeekRestart.Load() {
-		screen.ffmpegSeek = 0
+		screen.ffmpegSeek.Store(0)
 		screen.seekRestartTarget.Store(nil) // Next must not go back to its TV
 		fyne.Do(func() {
 			if screen.SlideBar != nil {

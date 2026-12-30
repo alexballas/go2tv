@@ -324,7 +324,7 @@ func playAction(screen *FyneScreen) {
 	var claimed bool
 	fyne.DoAndWait(func() { claimed = claimUserPlayback(screen) })
 	if claimed {
-		playMobileAction(screen, nil, false)
+		playMobileAction(screen, nil, nil, false)
 	}
 }
 
@@ -332,10 +332,10 @@ func playAction(screen *FyneScreen) {
 // device. Android has no Chromecast check to wait for.
 // The end of ctx supersedes it: checked on the UI thread like Stop, which
 // cancels the claim from then on.
-func (s *FyneScreen) playAfterCompatibilityCheck(ctx context.Context, target playbackTarget) (started, superseded bool) {
+func (s *FyneScreen) playAfterCompatibilityCheck(ctx context.Context, target playbackTarget, seek *castSeek) (started, superseded bool) {
 	fyne.DoAndWait(func() { started = ctx.Err() == nil && claimMobilePlayback(s) })
 	if started {
-		playMobileAction(s, &target, false)
+		playMobileAction(s, &target, seek, false)
 	}
 	return started, !started
 }
@@ -345,13 +345,13 @@ func replaceAction(screen *FyneScreen) {
 	var claimed bool
 	fyne.DoAndWait(func() { claimed = claimUserPlayback(screen) })
 	if claimed {
-		playMobileAction(screen, nil, true)
+		playMobileAction(screen, nil, nil, true)
 	}
 }
 
 // playMobileAction toggles the running cast, or starts one on the selected
-// device. A DLNA cast can instead go to the device in restart.
-func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool) {
+// device. A DLNA cast that starts over for seek goes to the device in restart.
+func playMobileAction(screen *FyneScreen, restart *playbackTarget, seek *castSeek, replace bool) {
 	claimCtx := screen.mobilePlaybackContext()
 	finishStartup := func() {}
 	defer func() {
@@ -477,9 +477,10 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 	if startupCtx.Err() != nil {
 		return
 	}
-	// Only a seek restart names its target, a DLNA device.
-	seekRestart := restart != nil && screen.dlnaSeekRestart.Swap(false)
-	if !seekRestart {
+	seekRestart := screen.seekWanted(seek)
+	if seekRestart {
+		screen.dlnaSeekRestart.Store(false)
+	} else {
 		screen.endSeeks()
 	}
 	setPlayPauseView("", screen)
@@ -510,11 +511,6 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 		return
 	}
 
-	existingSeek := 0
-	if seekRestart {
-		existingSeek = screen.ffmpegSeek
-	}
-	screen.ffmpegSeek = existingSeek
 	// One snapshot: another device may be selected while media is prepared.
 	target := selectedPlaybackTarget(screen)
 	if restart != nil {
@@ -658,8 +654,10 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 	audioMedia, _ := screen.audioTrackMedia()
 	audioTrack, transcodeEnabled := screen.audioCast(audioMedia, mediaTranscodeEnabled(screen, mediaType))
 	storedResume := screen.prepareResumeSession(mediaURI, mediaType)
-	var directResumeSeek int
-	screen.ffmpegSeek, directResumeSeek = computeResumeStart(existingSeek, storedResume, transcodeEnabled)
+	ffmpegSeek, directResumeSeek := computeResumeStart(0, storedResume, transcodeEnabled)
+	if seekRestart {
+		ffmpegSeek, directResumeSeek = seek.seconds, 0
+	}
 
 	// Non-transcoded local media is served with HTTP range support (see
 	// seekableMediaForCasting), so advertise it as seekable and let the renderer
@@ -682,6 +680,7 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 		return
 	}
 	screen.mediaDuration = mediaDuration
+	screen.ffmpegSeek.Store(int64(ffmpegSeek))
 	ffmpegSubsPath := ""
 	if screen.subsfile != nil {
 		if transcodeEnabled {
@@ -721,7 +720,7 @@ func playMobileAction(screen *FyneScreen, restart *playbackTarget, replace bool)
 		MediaDuration:               mediaDuration,
 		LogOutput:                   screen.Debug,
 		FFmpegPath:                  screen.ffmpegPath,
-		FFmpegSeek:                  screen.ffmpegSeek,
+		FFmpegSeek:                  ffmpegSeek,
 		FFmpegSubsPath:              ffmpegSubsPath,
 		TorrentSource:               mobileTorrentSubtitleSource(screen),
 		FFmpegAudioTrack:            audioTrack,
@@ -1072,7 +1071,7 @@ func stopActionInternal(screen *FyneScreen, wait bool) {
 			screen.EndPos.Set("00:00:00")
 		})
 		screen.dlnaSeekRestart.Store(false)
-		screen.ffmpegSeek = 0
+		screen.ffmpegSeek.Store(0)
 		screen.mediaDuration = 0
 	}
 
@@ -1344,7 +1343,7 @@ func startAfreshPlayButton(screen *FyneScreen) {
 		screen.CurrentPos.Set("00:00:00")
 		screen.EndPos.Set("00:00:00")
 	})
-	screen.ffmpegSeek = 0
+	screen.ffmpegSeek.Store(0)
 	screen.mediaDuration = 0
 	screen.syncTranscodeAfterCast()
 }
@@ -1396,7 +1395,8 @@ func airplayMobilePlay(screen *FyneScreen, ctx context.Context) {
 		startAfreshPlayButton(screen)
 		return
 	}
-	screen.ffmpegSeek, screen.mediaDuration = 0, 0
+	screen.ffmpegSeek.Store(0)
+	screen.mediaDuration = 0
 	screen.captureChromecastSubtitleSettings()
 	var in airplayPlayInput
 	var err error
@@ -1588,7 +1588,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 	var transcode bool
 	// URL and live sources never carry an audio choice.
 	screen.clearCastAudio()
-	var playbackStart int
+	var playbackStart, ffmpegSeek int
 	var hlsURL string
 	var seekSource *mobileCastSource
 	stopHLS := func() {}
@@ -1601,7 +1601,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 	var serverStoppedCTX context.Context
 	subtitleHost := ""
 	screen.clearResumeSession()
-	screen.ffmpegSeek = 0
+	screen.ffmpegSeek.Store(0)
 	screen.mediaDuration = 0
 	screen.captureChromecastSubtitleSettings()
 	// What this cast plays: another file can be picked for later while it loads.
@@ -1728,7 +1728,8 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 		resumeStart := computeChromecastResumeStart(0, storedResume)
 		sourceType := mediaType
 		if transcode {
-			screen.ffmpegSeek = resumeStart
+			ffmpegSeek = resumeStart
+			screen.ffmpegSeek.Store(int64(ffmpegSeek))
 		} else {
 			playbackStart = resumeStart
 		}
@@ -1762,7 +1763,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 				startAfreshPlayButton(screen)
 				return
 			}
-			tcOpts.SeekSeconds = screen.ffmpegSeek
+			tcOpts.SeekSeconds = ffmpegSeek
 			screen.mediaDuration = 0
 			switch source := media.(type) {
 			case string:
@@ -1809,7 +1810,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 	}
 	offset := 0
 	if transcode && hlsURL == "" {
-		offset = screen.ffmpegSeek
+		offset = ffmpegSeek
 	}
 	subtitleURL, err := registerMobileChromecastSubtitles(screen, subtitleHost, offset, transcode)
 	if startupCtx.Err() != nil {
@@ -1831,7 +1832,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 	if mediaURI != nil {
 		offset := 0
 		if transcode && hlsURL == "" {
-			offset = screen.ffmpegSeek
+			offset = ffmpegSeek
 		}
 		torrentSubtitleURL = registerMobileTorrentSubtitles(screen, listenAddress, offset, transcode)
 	}
@@ -1891,7 +1892,7 @@ func chromecastTranscodedSeek(screen *FyneScreen, seekPos int) {
 	if sessionDevice.addr == "" {
 		sessionDevice = screen.selectedDevice
 	}
-	screen.ffmpegSeek = seekPos
+	screen.ffmpegSeek.Store(int64(seekPos))
 	// Shutdown joins the restart so it cannot publish a server afterwards.
 	workCtx, finishWork, ok := screen.beginWork()
 	if !ok {
@@ -2157,7 +2158,7 @@ func chromecastStatusWatcher(ctx context.Context, screen *FyneScreen, actionID u
 			// For transcoded streams, use the source duration and seek offset.
 			currentTime, duration := chromecastProgressTimeline(
 				screen.mediaDuration,
-				screen.ffmpegSeek,
+				int(screen.ffmpegSeek.Load()),
 				status.Duration,
 				status.CurrentTime,
 			)

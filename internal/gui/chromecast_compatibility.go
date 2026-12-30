@@ -50,7 +50,7 @@ func (s *FyneScreen) waitChromecastCompatibility(ctx context.Context) bool {
 // which stays disabled during the check: playback would drop the request.
 // Another selection cancels it, and so do Stop, Play and Next, which it reports
 // as superseded, like the end of ctx. Call it off the UI thread.
-func (s *FyneScreen) playAfterCompatibilityCheck(ctx context.Context, target playbackTarget) (started, superseded bool) {
+func (s *FyneScreen) playAfterCompatibilityCheck(ctx context.Context, target playbackTarget, seek *castSeek) (started, superseded bool) {
 	actionID := s.cancelDLNAFollowup()
 	selected := s.waitChromecastCompatibility(ctx)
 	if ctx.Err() != nil || s.dlnaActionID.Load() != actionID {
@@ -58,7 +58,7 @@ func (s *FyneScreen) playAfterCompatibilityCheck(ctx context.Context, target pla
 	}
 	if selected {
 		s.cancelDLNAFollowup()
-		playActionOnTargetContext(s, target, ctx, false)
+		playActionOnTargetContext(s, target, ctx, false, seek)
 	}
 	return selected, false
 }

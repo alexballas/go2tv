@@ -167,7 +167,7 @@ func replayDLNACast(ctx context.Context, screen *FyneScreen, target playbackTarg
 	payload.SetContext(streamCtx)
 	screen.SetMediaType(old.MediaType)
 	screen.mediaDuration = old.MediaDuration
-	screen.ffmpegSeek = seconds
+	screen.ffmpegSeek.Store(int64(seconds))
 	screen.dlnaCastDevice = target.device
 	screen.tvdata = payload
 	if !launchDLNACast(screen, startupCtx, target, listenAddress, source.name, source.media, nil, source.artwork) {

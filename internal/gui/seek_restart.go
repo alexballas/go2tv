@@ -15,6 +15,19 @@ import (
 // user may have selected another device or another file for later, so a restart
 // must not take either from the selection.
 
+// castSeek asks a DLNA cast to start over at seconds. It is void once the cast
+// of epoch has been stopped or replaced.
+type castSeek struct {
+	seconds int
+	epoch   uint64
+}
+
+// seekWanted reports that the cast about to start does so for seek, not from
+// its beginning or saved position.
+func (s *FyneScreen) seekWanted(seek *castSeek) bool {
+	return seek != nil && s.seekEpoch.Load() == seek.epoch
+}
+
 // restartDLNATranscode seeks a transcoded DLNA cast by restarting its stream at
 // seconds, unless the cast of epoch has ended. Call it off the UI thread.
 func restartDLNATranscode(s *FyneScreen, tv *soapcalls.TVPayload, seconds int, epoch uint64) {
@@ -27,7 +40,7 @@ func restartDLNATranscode(s *FyneScreen, tv *soapcalls.TVPayload, seconds int, e
 		(*older)()
 	}
 	s.seekRestartTarget.Store(&target)
-	s.ffmpegSeek = seconds
+	s.ffmpegSeek.Store(int64(seconds)) // keeps the timeline on screen
 	s.dlnaSeekRestart.Store(true)
 	if s.seekEpoch.Load() != epoch {
 		cancel()
@@ -44,7 +57,7 @@ func restartDLNATranscode(s *FyneScreen, tv *soapcalls.TVPayload, seconds int, e
 	}
 	started, superseded := false, false
 	if selected {
-		started, superseded = s.playAfterCompatibilityCheck(ctx, target)
+		started, superseded = s.playAfterCompatibilityCheck(ctx, target, &castSeek{seconds, epoch})
 	}
 	if !started && !superseded {
 		replayDLNACast(ctx, s, target, tv, resume, seconds)
@@ -62,10 +75,10 @@ func (s *FyneScreen) settleDLNARestart() {
 	}
 }
 
-// abandonDLNARestart keeps a later cast from starting at the seek's position,
-// and the controls from waiting for the restart.
+// abandonDLNARestart keeps the timeline and the controls from waiting for the
+// restart.
 func (s *FyneScreen) abandonDLNARestart() {
-	s.ffmpegSeek = 0
+	s.ffmpegSeek.Store(0)
 	s.seekRestartTarget.Store(nil)
 	s.dlnaSeekRestart.Store(false)
 	setPlayPauseView("", s)

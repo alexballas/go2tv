@@ -596,7 +596,7 @@ func (s *FyneScreen) beginDLNAFollowup(target playbackTarget, nextPath string, e
 			}
 			go func() {
 				if s.waitChromecastCompatibility(followupCtx) {
-					playActionOnTargetContext(s, target, followupCtx, false)
+					playActionOnTargetContext(s, target, followupCtx, false, nil)
 				}
 			}()
 		})

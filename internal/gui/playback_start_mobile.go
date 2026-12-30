@@ -41,7 +41,7 @@ func claimUserPlayback(s *FyneScreen) bool {
 
 func startMobilePlayback(s *FyneScreen) {
 	if claimUserPlayback(s) {
-		go playMobileAction(s, nil, false)
+		go playMobileAction(s, nil, nil, false)
 	}
 }
 

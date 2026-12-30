@@ -430,7 +430,7 @@ func TestDLNAFinishedTranscodeResetsTimeline(t *testing.T) {
 	s.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 	s.setActiveDevice(s.selectedDevice)
 	// A transcode seek leaves the restart offset behind once playback runs.
-	s.ffmpegSeek = 600
+	s.ffmpegSeek.Store(600)
 	fyne.DoAndWait(func() {
 		s.SlideBar.SetValue(90)
 		_ = s.CurrentPos.Set("00:54:00")
@@ -445,7 +445,7 @@ func TestDLNAFinishedTranscodeResetsTimeline(t *testing.T) {
 	fyne.DoAndWait(func() {})
 	current, _ := s.CurrentPos.Get()
 	end, _ := s.EndPos.Get()
-	if s.SlideBar.Value != 0 || current != "00:00:00" || end != "00:00:00" || s.ffmpegSeek != 0 {
-		t.Fatalf("finished media left timeline at value=%v %s/%s ffmpegSeek=%d", s.SlideBar.Value, current, end, s.ffmpegSeek)
+	if s.SlideBar.Value != 0 || current != "00:00:00" || end != "00:00:00" || s.ffmpegSeek.Load() != 0 {
+		t.Fatalf("finished media left timeline at value=%v %s/%s ffmpegSeek=%d", s.SlideBar.Value, current, end, s.ffmpegSeek.Load())
 	}
 }

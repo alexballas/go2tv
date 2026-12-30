@@ -295,7 +295,7 @@ func airplayRunItem(ctx context.Context, screen *FyneScreen, actionID uint64, de
 	rt.item, rt.device, rt.hasItem = in, dev, true
 	rt.progClient, rt.progAction, rt.duration, rt.seekable = nil, 0, 0, false
 	rt.mu.Unlock()
-	screen.ffmpegSeek = int(math.Round(p.Offset))
+	screen.ffmpegSeek.Store(int64(math.Round(p.Offset)))
 	screen.mediaDuration = p.Duration
 	if in.MediaType != "" {
 		screen.SetMediaType(in.MediaType)
@@ -842,7 +842,7 @@ func airplayDetachFunc(screen *FyneScreen, client *airplaycast.Client, end func(
 	// Without a session the button controls nothing; the next session's
 	// status shows a receiver still muted.
 	airplayShowMuted(screen, false)
-	screen.ffmpegSeek = 0
+	screen.ffmpegSeek.Store(0)
 	screen.mediaDuration = 0
 	fyne.Do(func() {
 		if screen.SlideBar != nil {

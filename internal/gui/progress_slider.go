@@ -344,7 +344,7 @@ func sliderUpdateTick(s *FyneScreen) {
 		return
 	}
 
-	if (state == "Stopped" || state == "") && s.ffmpegSeek == 0 && !activeTranscode {
+	if (state == "Stopped" || state == "") && s.ffmpegSeek.Load() == 0 && !activeTranscode {
 		// Don't reset slider for Chromecast - it has its own status watcher
 		if s.chromecastSessionClient() != nil {
 			return
@@ -396,16 +396,13 @@ func sliderUpdateTick(s *FyneScreen) {
 		}
 
 		valueToSet := float64(current) * s.SlideBar.Max / float64(total)
-		payloadSeek := tvdata.FFmpegSeek
 		currentClock := utils.SecondsToClockTime(current)
 		fyne.Do(func() {
 			if s.tvdata != tvdata {
 				return
 			}
 			s.SlideBar.setDLNADuration(tvdata, float64(total))
-			if s.tvdata == tvdata && s.ffmpegSeek == payloadSeek {
-				s.ffmpegSeek = 0
-			}
+			s.ffmpegSeek.CompareAndSwap(int64(tvdata.FFmpegSeek), 0)
 			s.SlideBar.SetValue(valueToSet)
 			s.CurrentPos.Set(currentClock)
 			s.EndPos.Set(end)
