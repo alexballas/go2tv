@@ -168,7 +168,7 @@ type airplayRuntime struct {
 	duration   float64
 	seekable   bool
 	// Compatibility probe results and the running probe.
-	compat      map[airplayCompatKey]utils.AirPlayDecision
+	compat      map[airplayCompatKey]utils.AirPlayDecisionInput
 	compatProbe *airplayCompatProbe
 	// startupAction is the action of a starting cast, loadAction the one
 	// loading an item; 0 when none. Volume presses meanwhile wait in intent.

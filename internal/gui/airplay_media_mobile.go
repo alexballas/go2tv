@@ -9,6 +9,8 @@ import (
 
 	"go2tv.app/go2tv/v3/airplaymedia"
 	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/internal/mediamodel"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // airplayMediaRequest is the Prepare request of in. content:// media come
@@ -76,6 +78,25 @@ func airplayCompatMediaKey(screen *FyneScreen) string {
 		return screen.mediafile.Path()
 	}
 	return screen.mediafile.String()
+}
+
+// airplayNoteInput is what airplayMobileFileInput would cast now of a file
+// with streams s, as far as the format decision goes. It changes nothing.
+func airplayNoteInput(screen *FyneScreen, s *utils.MediaStreams) airplayPlayInput {
+	in := airplayPlayInput{MediaPath: screen.mediafile.Path()}
+	audioMedia, _ := screen.audioTrackMedia()
+	audioFile := mediamodel.KindForPath(in.MediaPath) == mediamodel.MediaKindAudio
+	in.AudioTrack, in.Transcode = screen.airplayAudioChoice(audioMedia, screen.Transcode && !audioFile)
+	track, automatic := screen.tracks.track, mobileAutomaticSubtitles(screen)
+	switch {
+	case screen.subsfile != nil:
+		in.SubtitlePath = screen.subsfile.Path()
+	case automatic && torrentMediaSelected(screen):
+		in.AutoSubtitles = true
+	case (automatic || screen.tracks.mode == mobileSubsEmbedded) && track >= 0 && track < len(s.Subtitles) && !s.Subtitles[track].Bitmap:
+		in.SubtitlePath = airplayExtractedSubtitle
+	}
+	return in
 }
 
 // airplayShowMuted sets the mute button: after a level change (which unmutes

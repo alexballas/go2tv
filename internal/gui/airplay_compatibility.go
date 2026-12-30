@@ -7,6 +7,7 @@ import (
 
 	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/lang"
+	"go2tv.app/go2tv/v3/airplaymedia"
 	"go2tv.app/go2tv/v3/devices"
 	"go2tv.app/go2tv/v3/internal/mediamodel"
 	"go2tv.app/go2tv/v3/utils"
@@ -21,6 +22,10 @@ type airplayCompatProbe struct {
 	key    airplayCompatKey
 	cancel context.CancelFunc
 }
+
+// airplayExtractedSubtitle stands for the file an embedded text track is
+// extracted to once a cast starts (airplayNoteInput).
+const airplayExtractedSubtitle = "embedded.srt"
 
 // airplayCompatStreams probes a file; a test seam.
 var airplayCompatStreams = utils.GetMediaStreamsContext
@@ -42,7 +47,8 @@ func (s *FyneScreen) airplayCompatibilityPending() bool {
 // checkAirPlayCompatibility probes path in the background for the readiness
 // note on how AirPlay will play it. It leaves Transcode alone: casts decide per
 // file, and a ticked box would also re-encode later files that only need a
-// remux. Results are cached per file.
+// remux. Results are cached per file, without the user's choices: the note
+// adds those.
 func checkAirPlayCompatibility(screen *FyneScreen, path string) {
 	fyne.Do(func() {
 		ffmpeg, deviceType := screen.ffmpegPath, screen.selectedDeviceType
@@ -87,7 +93,8 @@ func checkAirPlayCompatibility(screen *FyneScreen, path string) {
 				Ext:     filepath.Ext(path),
 				Kind:    string(kind),
 			}
-			d := utils.AirPlayCheckCopy(ctx, ffmpeg, path, in, utils.AirPlayDecide(in))
+			d := utils.AirPlayDecide(in)
+			in.LateBFrames = utils.AirPlayCheckCopy(ctx, ffmpeg, path, in, d).Mode != d.Mode
 			if err == nil {
 				err = ctx.Err()
 			}
@@ -97,9 +104,9 @@ func checkAirPlayCompatibility(screen *FyneScreen, path string) {
 				rt.compatProbe = nil
 				if err == nil {
 					if rt.compat == nil {
-						rt.compat = make(map[airplayCompatKey]utils.AirPlayDecision)
+						rt.compat = make(map[airplayCompatKey]utils.AirPlayDecisionInput)
 					}
-					rt.compat[key] = d
+					rt.compat[key] = in
 				}
 			}
 			rt.mu.Unlock()
@@ -125,12 +132,14 @@ func airplayCompatibilityNote(screen *FyneScreen) string {
 	key := airplayCompatKey{airplayCompatMediaKey(screen), screen.ffmpegPath}
 	rt := airplayRT(screen)
 	rt.mu.Lock()
-	d, ok := rt.compat[key]
+	probed, ok := rt.compat[key]
 	rt.mu.Unlock()
 	if !ok {
 		return ""
 	}
-	switch {
+	in := airplayNoteInput(screen, probed.Streams)
+	in.Burn = fyne.CurrentApp().Preferences().Bool(chromecastBurnSubtitlesPref)
+	switch d := airplaymedia.Expect(airplayBaseRequest(screen, in), probed); {
 	case d.Mode == utils.AirPlayRemux, d.Mode == utils.AirPlayAudioFile && d.AudioCopy:
 		return lang.L("Will remux for AirPlay")
 	case d.Mode == utils.AirPlayTranscode:

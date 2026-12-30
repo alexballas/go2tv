@@ -181,6 +181,7 @@ func (c *mobileTracks) refreshSummary(s *FyneScreen) {
 	if c.relayout != nil && (wasVisible != available || oldSize != c.summary.MinSize()) {
 		c.relayout()
 	}
+	s.refreshPlaybackStatus() // the AirPlay note follows the choices
 }
 
 func (c *mobileTracks) refreshModes() {

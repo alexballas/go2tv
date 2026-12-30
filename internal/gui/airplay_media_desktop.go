@@ -4,9 +4,11 @@ package gui
 
 import (
 	"context"
+	"slices"
 
 	"go2tv.app/go2tv/v3/airplaymedia"
 	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // airplayMediaRequest is the Prepare request of in. Generated output goes to
@@ -79,6 +81,27 @@ func airplayItemStarted(screen *FyneScreen, in airplayPlayInput) {
 // airplayCompatMediaKey is the selected media the compatibility check is for.
 func airplayCompatMediaKey(screen *FyneScreen) string {
 	return screen.mediafile
+}
+
+// airplayNoteInput is what desktopAirPlayInput would cast now of a file with
+// streams s, as far as the format decision goes. It changes nothing.
+func airplayNoteInput(screen *FyneScreen, s *utils.MediaStreams) airplayPlayInput {
+	in := airplayPlayInput{MediaPath: screen.mediafile}
+	audioMedia, _ := screen.audioTrackMedia()
+	in.AudioTrack, in.Transcode = screen.airplayAudioChoice(audioMedia, screen.Transcode)
+	torrent, automatic := torrentMediaSelected(screen), !screen.CustomSubsCheck.Checked
+	selected := screen.SelectInternalSubs.SelectedIndex()
+	switch {
+	case selected >= 0 && !torrent:
+		in.EmbeddedSubtitle = selected + 1
+	case screen.subsfile != "":
+		in.SubtitlePath = screen.subsfile
+	case torrent:
+		in.AutoSubtitles = automatic
+	case automatic && slices.ContainsFunc(s.Subtitles, func(sub utils.SubtitleStream) bool { return !sub.Bitmap }):
+		in.SubtitlePath = airplayExtractedSubtitle
+	}
+	return in
 }
 
 // airplayShowMuted sets the mute button when it differs: after a level change

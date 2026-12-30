@@ -684,6 +684,13 @@ func TestPrepare(t *testing.T) {
 			if tc.check != nil {
 				tc.check(t, p, &e)
 			}
+			// What the GUI announces before the cast is what the cast does.
+			if e.have && e.streams != nil && !tc.req.External && !strings.Contains(tc.req.Media, "://") {
+				probed := utils.AirPlayDecisionInput{Streams: e.streams, Ext: filepath.Ext(tc.req.Media), Kind: mediaKind(tc.req, false), LateBFrames: e.lateBFrames}
+				if got := Expect(tc.req, probed); got.Mode != p.Decision.Mode || got.AudioCopy != p.Decision.AudioCopy {
+					t.Fatalf("Expect() = %s (audio copy %v), Prepare() did %s (%v)", got.Mode, got.AudioCopy, p.Decision.Mode, p.Decision.AudioCopy)
+				}
+			}
 		})
 	}
 }

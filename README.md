@@ -47,7 +47,7 @@ See [AirPlay](#airplay) for setup, supported receivers and limits.
 - **Transcoding** - Converts incompatible video formats on-the-fly (requires FFmpeg)
 - **Subtitles** - Supports external SRT/VTT/ASS/SSA files and embedded MKV subtitles
 - **Seek support** - Jump to any position, or skip back 10s / forward 30s
-- **Audio track selection** - Pick another language or commentary track (transcodes with FFmpeg)
+- **Audio track selection** - Pick another language or commentary track (needs FFmpeg)
 - **Torrent playback** - Paste a magnet link or open a .torrent, choose a media file, and cast while downloading. Missing ranges download on demand, including FFmpeg input seeks.
 - **Playlist playback** - Single-file and multi-file playlists with add/remove/reorder/select support
 - **Loop and auto-play** - Loop the current file or auto-play through the playlist
@@ -228,7 +228,8 @@ go2tv -pair -t airplay://192.168.1.60:7000
 go2tv -v movie.mkv -s movie.srt -t airplay://192.168.1.60:7000
 ```
 
-Non-default audio tracks are transcoded with FFmpeg, as with `-tc`. In the
+Non-default audio tracks need FFmpeg. DLNA and Chromecast transcode the video, as
+with `-tc`; [AirPlay](#airplay) does not re-encode it for that. In the
 interactive screen, `←`/`→` skip back 10 seconds and forward 30 seconds.
 
 Omit `-torrent-file` for torrents containing one media file. For multiple media
@@ -278,7 +279,8 @@ such as MKV are remuxed to HLS without re-encoding. Codecs AirPlay cannot play,
 such as VP9, Opus or MPEG-4 Part 2, are transcoded. Remuxing, transcoding, images,
 stdin input and subtitles need FFmpeg. `-s` subtitles are shown through an HLS
 WebVTT track. `-burn-subtitles` burns them into the video, and bitmap subtitles
-are always burned. A chosen `-a` audio track is remuxed, not transcoded. MP3/AAC
+are always burned. A chosen `-a` audio track is remuxed without re-encoding the
+video; its audio is converted only if AirPlay cannot play it. MP3/AAC
 radio streams play directly; other station codecs are relayed as AAC with FFmpeg.
 If the receiver silently refuses a file that FFmpeg can convert, Go2TV retries
 once with a transcode.

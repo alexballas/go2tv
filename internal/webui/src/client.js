@@ -929,7 +929,7 @@ export function startClient(env) {
       ? "Stop playback to change the audio track"
       : !transcodeAvailable
         ? "FFmpeg unavailable"
-        : "Other tracks are transcoded with FFmpeg";
+        : "Other tracks play through FFmpeg";
     return true;
   }
   function renderPlayback() {

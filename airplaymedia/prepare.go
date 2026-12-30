@@ -365,6 +365,32 @@ func Prepare(ctx context.Context, req Request) (*Prepared, error) {
 	return p, nil
 }
 
+// Expect is the decision Prepare would make for req on local media. in is what
+// a probe told of that media: Streams, Ext, Kind and LateBFrames; req fills in
+// the rest. It runs nothing, so it takes chosen subtitles to be usable.
+func Expect(req Request, in utils.AirPlayDecisionInput) utils.AirPlayDecision {
+	in.AudioTrack = audioOverride(in.Streams, req.AudioTrack)
+	in.ForceTranscode, in.ForceSDR, in.Burn = req.ForceTranscode, req.ForceSDR, req.BurnSubtitles
+	switch n := req.EmbeddedSubtitle; {
+	case req.SubtitlePath != "":
+		in.Subtitle = utils.AirPlaySubtitleText
+	case n >= 0:
+		if in.Streams == nil || n >= len(in.Streams.Subtitles) {
+			break
+		}
+		in.Subtitle = utils.AirPlaySubtitleText
+		if in.Streams.Subtitles[n].Bitmap {
+			in.Subtitle = utils.AirPlaySubtitleBitmap
+		}
+		if _, torrent := mediasource.Lookup(req.Media); torrent {
+			in.Burn = true // extracting would download it all
+		}
+	case req.TorrentSource != nil && req.BurnSubtitles && hasTextSubtitle(in.Streams):
+		in.Subtitle = utils.AirPlaySubtitleText
+	}
+	return utils.AirPlayDecide(in)
+}
+
 func (b *builder) run() error {
 	switch {
 	case b.req.Stdin != nil:

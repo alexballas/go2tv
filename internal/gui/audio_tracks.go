@@ -59,9 +59,17 @@ func (s *FyneScreen) audioCast(media string, transcode bool) (track int, transco
 // re-encode and plays another audio track without touching the video. Only the
 // user's own Transcode forces a full re-encode, not one go2tv turned on.
 func (s *FyneScreen) airplayAudioCast(media string, transcode bool) (track int, transcodeOut bool) {
-	track, _ = s.audioCast(media, false)
+	s.audioCast(media, false) // records the track
+	return s.airplayAudioChoice(media, transcode)
+}
+
+// airplayAudioChoice is what airplayAudioCast returns for a cast started now.
+func (s *FyneScreen) airplayAudioChoice(media string, transcode bool) (track int, transcodeOut bool) {
 	s.audio.mu.Lock()
 	defer s.audio.mu.Unlock()
+	if media != "" && audioTrackKey(media, s.ffmpegPath) == s.audio.media {
+		track = utils.AudioTrackOverride(s.audio.tracks, s.audio.chosen)
+	}
 	return track, transcode && !s.audio.autoTranscode && !s.audio.compatTranscode
 }
 
@@ -189,7 +197,7 @@ func (s *FyneScreen) renderAudioPicker(tracks []utils.AudioTrack, chosen int) {
 	default:
 		picker.selectWidget.Enable()
 		if picker.hint != nil {
-			picker.hint(lang.L("Other tracks are transcoded with FFmpeg"))
+			picker.hint(lang.L("Other tracks play through FFmpeg"))
 		}
 	}
 }
@@ -217,6 +225,7 @@ func (s *FyneScreen) chooseAudioTrack(index int) {
 	if set {
 		s.setTranscodeForAudio(value)
 	}
+	s.refreshPlaybackReadiness() // the AirPlay note follows the choice
 }
 
 // audioTranscodeToggled follows user changes to Transcode: turning it off
@@ -238,6 +247,7 @@ func (s *FyneScreen) audioTranscodeToggled(on bool) {
 	if reset {
 		s.refreshAudioPicker()
 	}
+	s.refreshPlaybackReadiness() // the AirPlay note follows the choice
 }
 
 // setTranscodeForAudio changes Transcode on behalf of the audio picker.

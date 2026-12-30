@@ -328,7 +328,7 @@
     "Back 10 seconds": "後退 10 秒",
     "Forward 30 seconds": "前進 30 秒",
     "Stop playback to change the audio track": "停止播放後才能變更音軌",
-    "Other tracks are transcoded with FFmpeg": "其他音軌將透過 FFmpeg 轉碼",
+    "Other tracks play through FFmpeg": "其他音軌將透過 FFmpeg 播放",
     "Audio & subtitles": "音軌與字幕",
     "Browse subtitle file…": "瀏覽字幕檔案…",
     "Subtitle file": "字幕檔案",

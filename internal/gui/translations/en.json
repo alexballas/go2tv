@@ -328,7 +328,7 @@
     "Back 10 seconds": "Back 10 seconds",
     "Forward 30 seconds": "Forward 30 seconds",
     "Stop playback to change the audio track": "Stop playback to change the audio track",
-    "Other tracks are transcoded with FFmpeg": "Other tracks are transcoded with FFmpeg",
+    "Other tracks play through FFmpeg": "Other tracks play through FFmpeg",
     "Audio & subtitles": "Audio & subtitles",
     "Browse subtitle file…": "Browse subtitle file…",
     "Subtitle file": "Subtitle file",

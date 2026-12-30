@@ -10,12 +10,15 @@ const chromecastBurnSubtitlesPref = "BurnChromecastSubtitles"
 
 func newChromecastSubtitleSettings(screen *FyneScreen) *wrappingCheck {
 	prefs := fyne.CurrentApp().Preferences()
-	burn := newWrappingCheck(lang.L("Burn Subtitles (Chromecast/AirPlay)"), func(enabled bool) {
-		prefs.SetBool(chromecastBurnSubtitlesPref, enabled)
-	})
+	burn := newWrappingCheck(lang.L("Burn Subtitles (Chromecast/AirPlay)"), nil)
 	burn.SetChecked(prefs.BoolWithFallback(chromecastBurnSubtitlesPref, false))
 	screen.burnSubtitlesCheck = burn
 	screen.updateChromecastSubtitleAvailability(screen.ffmpegStatus())
+	// Last: mobile builds Settings before the main window.
+	burn.OnChanged = func(enabled bool) {
+		prefs.SetBool(chromecastBurnSubtitlesPref, enabled)
+		screen.refreshPlaybackReadiness() // the AirPlay note follows the choice
+	}
 	return burn
 }
 
