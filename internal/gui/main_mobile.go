@@ -306,10 +306,11 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		// Reset device state when switching, but preserve active Chromecast session
 		// so user can still control it while browsing other devices
 		isActivePlayback := currentState == "Playing" || currentState == "Paused"
-		if !isActivePlayback && s.shouldCloseChromecastClientOnSelectionChange() {
-			s.chromecastClient.Log().Debug("closing idle Chromecast after device selection", "Method", "DeviceSelection")
-			s.chromecastClient.Close(false)
-			s.chromecastClient = nil
+		if !isActivePlayback {
+			if client := s.takeIdleChromecastClient(); client != nil {
+				client.Log().Debug("closing idle Chromecast after device selection", "Method", "DeviceSelection")
+				client.Close(false)
+			}
 		}
 		s.closeIdleAirPlayClient(currentState)
 

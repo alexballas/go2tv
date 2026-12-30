@@ -64,9 +64,9 @@ func (p *FyneScreen) configureImageAutoSkipTimer(mediaType, mediaPath string) {
 		return
 	}
 
+	client := p.installedChromecastClient()
 	isChromecastImageSession := p.getActiveDevice().deviceType == devices.DeviceTypeChromecast &&
-		p.chromecastClient != nil &&
-		p.chromecastClient.IsConnected()
+		client != nil && client.IsConnected()
 
 	// An AirPlay still never finishes on the receiver: this timer ends it.
 	_, airplayImage := p.currentAirPlayMedia()

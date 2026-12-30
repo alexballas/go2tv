@@ -787,8 +787,16 @@ func (p *FyneScreen) isMuted() bool {
 // updateScreenState updates the screen state based on
 // the emitted messages. The State variable is used across
 // the GUI interface to control certain flows.
-func (p *FyneScreen) updateScreenState(a string) {
+func (p *FyneScreen) updateScreenState(a string) { p.changeScreenState(a, nil) }
+
+// changeScreenState is updateScreenState unless allowed, called with mu held,
+// reports false.
+func (p *FyneScreen) changeScreenState(a string, allowed func() bool) bool {
 	p.mu.Lock()
+	if allowed != nil && !allowed() {
+		p.mu.Unlock()
+		return false
+	}
 	cancel := p.cancelEnablePlay
 	p.cancelEnablePlay = nil
 	p.State = a
@@ -818,6 +826,7 @@ func (p *FyneScreen) updateScreenState(a string) {
 		p.refreshPlaybackReadiness()
 		p.refreshQueueStateUI()
 	})
+	return true
 }
 
 func (p *FyneScreen) setActiveDevice(device devType) {
@@ -900,7 +909,7 @@ func (p *FyneScreen) updateActiveDeviceView() {
 }
 
 func (p *FyneScreen) chromecastSessionClient() *castprotocol.CastClient {
-	client := p.chromecastClient
+	client := p.installedChromecastClient()
 	if client == nil || !client.IsConnected() {
 		return nil
 	}
@@ -926,7 +935,7 @@ func (p *FyneScreen) reusableChromecastClientForSelectedDevice() *castprotocol.C
 }
 
 func (p *FyneScreen) reusableChromecastClientForDevice(device devType) *castprotocol.CastClient {
-	client := p.chromecastClient
+	client := p.installedChromecastClient()
 	if client == nil || !client.IsConnected() {
 		return nil
 	}

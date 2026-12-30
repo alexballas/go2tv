@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,6 +94,7 @@ func TestSkipButtonsFollowSeekAndPreviewTarget(t *testing.T) {
 type castCommandConn struct {
 	*radioCastReceiver
 	commands chan string
+	onStatus func()
 }
 
 func (c *castCommandConn) Send(id int, payload cast.Payload, source, destination, namespace string) error {
@@ -104,6 +106,10 @@ func (c *castCommandConn) Send(id int, payload cast.Payload, source, destination
 		c.commands <- "LOAD " + path.Base(command.Media.ContentId)
 	case "SEEK":
 		c.commands <- "SEEK"
+	case "GET_STATUS":
+		if c.onStatus != nil {
+			c.onStatus()
+		}
 	}
 	return c.radioCastReceiver.Send(id, payload, source, destination, namespace)
 }
@@ -456,4 +462,99 @@ func TestAutoplayToMissingFileEndsSession(t *testing.T) {
 	if len(conn.commands) > 0 {
 		t.Fatalf("receiver got %q", <-conn.commands)
 	}
+}
+
+// stopOnRefresh presses Stop once the playing item is announced as media.
+type stopOnRefresh struct {
+	screen  *FyneScreen
+	media   string
+	stopped atomic.Bool
+}
+
+func (m *stopOnRefresh) refresh() {
+	m.screen.mu.RLock()
+	announced := m.screen.playingMediaPath == m.media
+	m.screen.mu.RUnlock()
+	if announced && m.stopped.CompareAndSwap(false, true) {
+		stopAction(m.screen)
+	}
+}
+func (*stopOnRefresh) volume(float64) {}
+func (*stopOnRefresh) seeked(int64)   {}
+func (*stopOnRefresh) close()         {}
+
+// pausingAirPlaySession plays until onPause.
+type pausingAirPlaySession struct {
+	*fakeAirPlaySession
+	onPause func()
+}
+
+func (s *pausingAirPlaySession) Pause(context.Context) error { s.onPause(); return nil }
+func (s *pausingAirPlaySession) PlaybackInfo(context.Context) (airplay.Status, error) {
+	return airplay.Status{State: "playing", Rate: 1, Started: true}, nil
+}
+func (s *pausingAirPlaySession) Status() airplay.Status {
+	return airplay.Status{State: "playing", Rate: 1, Started: true}
+}
+
+// Stop is final: a command still under way to the receiver must not show its
+// cast as playing or paused again.
+func TestStopDuringCommandStaysStopped(t *testing.T) {
+	tt := []struct {
+		name string
+		// press starts a command that Stop overtakes, and returns a report of that.
+		press func(*testing.T) (s *FyneScreen, stopped func() bool)
+	}{
+		{name: "Chromecast, Next", press: func(t *testing.T) (*FyneScreen, func() bool) {
+			s, _ := newChromecastQueueTest(t)
+			bridge := &stopOnRefresh{screen: s, media: filepath.Join(filepath.Dir(s.mediafile), "other.mp4")}
+			s.mpris = bridge
+			fyne.DoAndWait(func() { skipNextAction(s) })
+			return s, bridge.stopped.Load
+		}},
+		{name: "AirPlay, Pause", press: func(t *testing.T) (*FyneScreen, func() bool) {
+			session := &pausingAirPlaySession{fakeAirPlaySession: newFakeAirPlaySession()}
+			s, _ := newAirPlayQueueTest(t, session)
+			var stopped atomic.Bool
+			session.onPause = func() { stopAction(s); stopped.Store(true) }
+			fyne.DoAndWait(func() { playAction(s) })
+			return s, stopped.Load
+		}},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			s, stopped := tc.press(t)
+			waitUI(t, 5*time.Second, stopped)
+			// Both hold the renderer until they are done.
+			waitUI(t, 5*time.Second, func() bool {
+				release, err := s.renderGate.acquireRemoteLease()
+				if err == nil {
+					release()
+				}
+				return err == nil
+			})
+			if state := s.getScreenState(); state != "Stopped" || s.nowPlayingPath() != "" || s.getActiveDevice().addr != "" {
+				t.Fatalf("stopped cast shows %q on %q as %s", s.nowPlayingPath(), s.getActiveDevice().addr, state)
+			}
+		})
+	}
+}
+
+// Pause asks the receiver first. A seek that starts the cast over meanwhile must
+// not leave the button off.
+func TestSeekDuringPauseKeepsButton(t *testing.T) {
+	s, conn := newChromecastQueueTest(t)
+	conn.media.ContentId = "movie.mp4"
+	taken := make(chan struct{})
+	conn.onStatus = sync.OnceFunc(func() {
+		s.nextChromecastActionID() // as the seek does, without its own commands
+		close(taken)
+	})
+	fyne.DoAndWait(func() { playAction(s) })
+	select {
+	case <-taken:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Pause did not ask the receiver")
+	}
+	waitUI(t, 5*time.Second, func() bool { return !s.PlayPause.Disabled() })
 }

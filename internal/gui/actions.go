@@ -772,6 +772,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 	}
 
 	// Active Chromecast session: control the session owner, not a warm reusable client.
+	castAction := screen.castActionID()
 	if client := screen.activeChromecastPlaybackClient(); client != nil && isActivePlayback && !replace {
 		// Network round trips, so off the tap thread; hand the permit over.
 		permitHandedOff = true
@@ -783,9 +784,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 			status, err := client.GetStatus()
 			if err != nil {
 				// Dead session: drop the client so follow-up actions reconnect.
-				if screen.chromecastClient == client {
-					screen.chromecastClient = nil
-				}
+				screen.dropChromecastClient(client)
 				go client.Close(false)
 				startAfreshPlayButton(screen)
 				return
@@ -796,20 +795,16 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 					check(screen, err)
 					return
 				}
-				setPlayPauseView("Play", screen)
-				screen.updateScreenState("Paused")
+				screen.showToggledCast(castAction, "Paused", "Play")
 			case "PAUSED":
 				if err := client.Play(); err != nil {
 					check(screen, err)
 					return
 				}
-				setPlayPauseView("Pause", screen)
-				screen.updateScreenState("Playing")
+				screen.showToggledCast(castAction, "Playing", "Pause")
 			default:
 				// IDLE: playback ended while the UI still showed a session.
-				if screen.chromecastClient == client {
-					screen.chromecastClient = nil
-				}
+				screen.dropChromecastClient(client)
 				go client.Close(false)
 				startAfreshPlayButton(screen)
 			}
@@ -1650,9 +1645,9 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 	// Reuse an existing client only for the target Chromecast device.
 	client := screen.reusableChromecastClientForDevice(sessionDevice)
 	if client == nil {
-		staleClient := screen.chromecastClient
-		if staleClient != nil && staleClient.IsConnected() && !chromecastClientOwnsDevice(staleClient, sessionDevice) {
-			screen.chromecastClient = nil
+		staleClient := screen.installedChromecastClient()
+		if staleClient != nil && staleClient.IsConnected() && !chromecastClientOwnsDevice(staleClient, sessionDevice) &&
+			screen.dropChromecastClient(staleClient) {
 			go staleClient.Close(false)
 		}
 
@@ -2243,7 +2238,7 @@ func chromecastStatusWatcher(ctx context.Context, screen *FyneScreen, actionID u
 				return
 			}
 			// Capture client once to avoid race with stopAction nilling it
-			client := screen.chromecastClient
+			client := screen.installedChromecastClient()
 			if client == nil || !client.IsConnected() {
 				return
 			}
@@ -2273,9 +2268,7 @@ func chromecastStatusWatcher(ctx context.Context, screen *FyneScreen, actionID u
 
 				// Drop the dead client so follow-up actions reconnect
 				// from scratch instead of reusing it.
-				if screen.chromecastClient == client {
-					screen.chromecastClient = nil
-				}
+				screen.dropChromecastClient(client)
 				go client.Close(false)
 
 				if nearEnd {
@@ -2328,20 +2321,15 @@ func chromecastStatusWatcher(ctx context.Context, screen *FyneScreen, actionID u
 			case "PLAYING":
 				mediaStarted = true
 				startupIdleTicks = 0
-				if screen.getScreenState() != "Playing" {
-					// Double check to avoid a race condition when clicking the stop button
-					if client.IsConnected() {
-						setPlayPauseView("Pause", screen)
-						screen.updateScreenState("Playing")
-					}
+				if screen.getScreenState() != "Playing" && screen.updateCastState(actionID, "Playing") {
+					setPlayPauseView("Pause", screen)
 				}
 				screen.refreshImageAutoSkipTimer()
 			case "PAUSED":
 				mediaStarted = true
 				startupIdleTicks = 0
-				if screen.getScreenState() != "Paused" {
+				if screen.getScreenState() != "Paused" && screen.updateCastState(actionID, "Paused") {
 					setPlayPauseView("Play", screen)
-					screen.updateScreenState("Paused")
 				}
 			case "IDLE":
 				// Only treat IDLE as "finished" if media had actually started playing
@@ -2371,9 +2359,7 @@ func chromecastStatusWatcher(ctx context.Context, screen *FyneScreen, actionID u
 					if !screen.isChromecastActionCurrent(actionID) {
 						return
 					}
-					if screen.chromecastClient == client {
-						screen.chromecastClient = nil
-					}
+					screen.dropChromecastClient(client)
 					go client.Close(false)
 					if isScreencast {
 						server := screen.httpserver
@@ -2866,7 +2852,9 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 			}
 
 			// Set state to Waiting to ensure status watcher triggers UI update when playing starts
-			screen.updateScreenState("Waiting")
+			if !screen.updateCastState(actionID, "Waiting") {
+				return
+			}
 			registerGUIArtwork(server, artworkAsset)
 
 			if client == nil || !client.IsConnected() {
@@ -2897,7 +2885,9 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 			removeGUIArtworkHandler(server, oldArtwork, artworkAsset)
 			screen.setPlayingMediaPath(targetMediaPath)
 			screen.chromecastTranscode = seekSource
-			screen.updateScreenState("Playing")
+			if !screen.updateCastState(actionID, "Playing") {
+				return
+			}
 			setPlayPauseView("Pause", screen)
 			armChromecastImageAutoSkipAfterReady(screen, client, actionID, mediaType, targetMediaPath)
 			go chromecastStatusWatcher(serverStoppedCTX, screen, actionID)
@@ -3050,7 +3040,7 @@ func stopActionInternal(screen *FyneScreen, wait bool) {
 		screen.serverStopCTX = nil
 
 		// Clear references immediately to prevent status watcher from continuing
-		screen.chromecastClient = nil
+		screen.dropChromecastClient(chromecastClient)
 		screen.httpserver = nil
 
 		// Reset progress bar and time labels immediately (UI update)

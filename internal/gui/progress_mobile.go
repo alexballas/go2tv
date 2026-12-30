@@ -16,7 +16,7 @@ func (s *FyneScreen) rendererPermit(bool) (func(), bool) {
 }
 
 func (s *FyneScreen) chromecastSessionClient() *castprotocol.CastClient {
-	client := s.chromecastClient
+	client := s.installedChromecastClient()
 	if client == nil || !client.IsConnected() {
 		return nil
 	}

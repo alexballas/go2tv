@@ -142,12 +142,12 @@ func TestChromecastSelectionKeepsStartupClient(t *testing.T) {
 		State:            "Stopped",
 	}
 
-	if screen.shouldCloseChromecastClientOnSelectionChange() {
+	if screen.takeIdleChromecastClient() != nil {
 		t.Fatal("selection would close a Chromecast client while its cast is starting")
 	}
 
 	screen.clearActiveDevice()
-	if !screen.shouldCloseChromecastClientOnSelectionChange() {
+	if screen.takeIdleChromecastClient() != client {
 		t.Fatal("selection should close an idle client after playback ends")
 	}
 }

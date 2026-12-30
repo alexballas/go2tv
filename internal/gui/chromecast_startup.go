@@ -44,12 +44,39 @@ func chromecastClientOwnsDevice(client *castprotocol.CastClient, device devType)
 	return addr != "" && strings.EqualFold(client.Addr(), addr)
 }
 
-func (screen *FyneScreen) shouldCloseChromecastClientOnSelectionChange() bool {
-	if screen.chromecastClient == nil || !screen.chromecastClient.IsConnected() {
+// installedChromecastClient is the open or reusable connection, nil for none.
+// It and the helpers below hold mu for the field only: a client's own methods
+// can wait for the network.
+func (screen *FyneScreen) installedChromecastClient() *castprotocol.CastClient {
+	screen.mu.RLock()
+	defer screen.mu.RUnlock()
+	return screen.chromecastClient
+}
+
+// dropChromecastClient forgets client, for the caller to close. It reports false
+// when another one is installed by now.
+func (screen *FyneScreen) dropChromecastClient(client *castprotocol.CastClient) bool {
+	screen.mu.Lock()
+	defer screen.mu.Unlock()
+	if screen.chromecastClient != client {
 		return false
 	}
+	screen.chromecastClient = nil
+	return true
+}
+
+// takeIdleChromecastClient drops and returns a connection no cast uses, for the
+// caller to close once another device is selected.
+func (screen *FyneScreen) takeIdleChromecastClient() *castprotocol.CastClient {
+	client := screen.installedChromecastClient()
+	if client == nil || !client.IsConnected() {
+		return nil
+	}
 	// Active device is set before loading; keep that connection during startup.
-	return screen.chromecastSessionClient() == nil
+	if chromecastClientOwnsDevice(client, screen.getActiveDevice()) || !screen.dropChromecastClient(client) {
+		return nil
+	}
+	return client
 }
 
 // Stop must retain session ownership while reconnect has closed the old client.
@@ -102,14 +129,10 @@ func (screen *FyneScreen) releaseChromecastServer() {
 // endReplacedChromecastSession stops a station the failed switch was meant to
 // replace, so it does not keep playing behind a stopped UI.
 func (screen *FyneScreen) endReplacedChromecastSession(device devType) {
-	screen.mu.Lock()
-	client := screen.chromecastClient
-	if !chromecastClientOwnsDevice(client, device) {
-		screen.mu.Unlock()
+	client := screen.installedChromecastClient()
+	if !chromecastClientOwnsDevice(client, device) || !screen.dropChromecastClient(client) {
 		return
 	}
-	screen.chromecastClient = nil
-	screen.mu.Unlock()
 	if client.IsConnected() {
 		_ = client.Stop()
 	}

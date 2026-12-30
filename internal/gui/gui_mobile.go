@@ -231,8 +231,16 @@ func (p *FyneScreen) Fini() {
 // updateScreenState updates the screen state based on
 // the emitted messages. The State variable is used across
 // the GUI interface to control certain flows.
-func (p *FyneScreen) updateScreenState(a string) {
+func (p *FyneScreen) updateScreenState(a string) { p.changeScreenState(a, nil) }
+
+// changeScreenState is updateScreenState unless allowed, called with mu held,
+// reports false.
+func (p *FyneScreen) changeScreenState(a string, allowed func() bool) bool {
 	p.mu.Lock()
+	if allowed != nil && !allowed() {
+		p.mu.Unlock()
+		return false
+	}
 	cancel := p.cancelEnablePlay
 	p.cancelEnablePlay = nil
 	p.State = a
@@ -257,6 +265,7 @@ func (p *FyneScreen) updateScreenState(a string) {
 		p.refreshAudioPicker()
 		p.tracks.refresh(p)
 	})
+	return true
 }
 
 func (p *FyneScreen) setActiveDevice(device devType) {
@@ -294,6 +303,9 @@ func refreshPlaybackControls(s string, screen *FyneScreen) {
 				screen.PlayPause.Disable()
 			} else {
 				screen.PlayPause.Enable()
+			}
+			if s == "Pause" && screen.getScreenState() == "Stopped" {
+				s = "Play" // Stop came first
 			}
 			switch s {
 			case "Play":

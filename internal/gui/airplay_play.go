@@ -292,11 +292,13 @@ func airplayRunItem(ctx context.Context, screen *FyneScreen, actionID uint64, de
 	if in.MediaType != "" {
 		screen.SetMediaType(in.MediaType)
 	}
-	screen.setActiveDevice(dev)
 	if in.Radio {
 		screen.reportRadioPlayback(in.MediaURL)
 	}
-	screen.updateScreenState("Playing")
+	if !screen.castPlaying(actionID, dev) {
+		airplayEndLoad(screen, actionID)
+		return
+	}
 	setPlayPauseView("Pause", screen)
 	airplayItemStarted(screen, in)
 	// Before the watcher: its first poll shows the applied mute state.
@@ -502,6 +504,7 @@ func airplayFailItem(ctx context.Context, screen *FyneScreen, actionID uint64, e
 // airplayTogglePause pauses or resumes the playing AirPlay cast. It returns
 // false, doing nothing, without one. Call it off the UI thread.
 func airplayTogglePause(screen *FyneScreen) bool {
+	actionID := screen.castActionID()
 	client := screen.activeAirPlayClient()
 	if client == nil {
 		return false
@@ -522,15 +525,13 @@ func airplayTogglePause(screen *FyneScreen) bool {
 			screen.showPlaybackError(airplayUserError(err))
 			return true
 		}
-		setPlayPauseView("Play", screen)
-		screen.updateScreenState("Paused")
+		screen.showToggledCast(actionID, "Paused", "Play")
 	case airplaycast.StatePaused:
 		if err := client.Play(ctx); err != nil {
 			screen.showPlaybackError(airplayUserError(err))
 			return true
 		}
-		setPlayPauseView("Pause", screen)
-		screen.updateScreenState("Playing")
+		screen.showToggledCast(actionID, "Playing", "Pause")
 	default:
 		// The item ended while the UI still showed it.
 		airplayReleaseItem(screen)

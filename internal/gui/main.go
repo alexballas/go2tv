@@ -489,10 +489,8 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 			s.pinnedIP = ""
 			s.tvdata = nil
 
-			if s.shouldCloseChromecastClientOnSelectionChange() {
-				client := s.chromecastClient
+			if client := s.takeIdleChromecastClient(); client != nil {
 				server := s.httpserver
-				s.chromecastClient = nil
 				s.httpserver = nil
 				client.Log().Debug("closing idle Chromecast after device selection", "Method", "DeviceSelection")
 				go func() {

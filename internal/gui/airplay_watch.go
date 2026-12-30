@@ -208,11 +208,13 @@ func airplayJobFailure(p *airplaymedia.Prepared) error {
 func airplayShowProgress(screen *FyneScreen, actionID uint64, client *airplaycast.Client, media *airplaymedia.Prepared, s airplaycast.Status, act airplayWatchAction) {
 	switch {
 	case act == airplayWatchPaused && screen.getScreenState() != "Paused":
-		setPlayPauseView("Play", screen)
-		screen.updateScreenState("Paused")
+		if screen.updateCastState(actionID, "Paused") {
+			setPlayPauseView("Play", screen)
+		}
 	case act == airplayWatchProgress && screen.getScreenState() != "Playing":
-		setPlayPauseView("Pause", screen)
-		screen.updateScreenState("Playing")
+		if screen.updateCastState(actionID, "Playing") {
+			setPlayPauseView("Pause", screen)
+		}
 	}
 	current, duration, seekable := airplayTimeline(media, s)
 	fyne.Do(func() {
