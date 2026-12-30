@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/simplifiedchinese"
 	textunicode "golang.org/x/text/encoding/unicode"
 )
 
@@ -77,6 +78,13 @@ func TestASSConversionPreservesLegacyAndUTF16Text(t *testing.T) {
 			},
 		},
 		{
+			name: "GBK",
+			text: "你好，今天怎么样？我不知道该怎么办，这是一个很好的问题。",
+			encode: func(data []byte) ([]byte, error) {
+				return simplifiedchinese.GBK.NewEncoder().Bytes(data)
+			},
+		},
+		{
 			name: "UTF-16 LE BOM",
 			text: "こんにちは世界",
 			encode: func(data []byte) ([]byte, error) {
@@ -119,6 +127,66 @@ func TestASSConversionPreservesLegacyAndUTF16Text(t *testing.T) {
 			// ASS→SRT intermediate: FFmpeg may emit hours and <font> wrappers.
 			if !bytes.Contains(got, []byte(tc.text)) || !bytes.Contains(got, []byte("00:00:01.000 --> 00:00:02.000")) {
 				t.Fatalf("decoded cue or timing missing: %s", got)
+			}
+		})
+	}
+}
+
+func TestSRTToWebVTTDecodesLegacyCharsets(t *testing.T) {
+	tt := []struct {
+		name, text, want string
+		encode           func([]byte) ([]byte, error)
+	}{
+		{
+			name:   "Windows-1252",
+			text:   "Où est-il allé ? Ça va très bien.",
+			encode: charmap.Windows1252.NewEncoder().Bytes,
+		},
+		{
+			name:   "Windows-1250",
+			text:   "Cześć, jak się masz? Nie wiem, co się dzieje w tym mieście.",
+			encode: charmap.Windows1250.NewEncoder().Bytes,
+		},
+		{
+			name:   "Windows-1251",
+			text:   "Привет, как дела? Сегодня прекрасный день в городе",
+			encode: charmap.Windows1251.NewEncoder().Bytes,
+		},
+		{
+			name:   "GBK",
+			text:   "你好，今天怎么样？我不知道该怎么办，这是一个很好的问题。",
+			encode: simplifiedchinese.GBK.NewEncoder().Bytes,
+		},
+		{
+			name:   "UTF-16 LE BOM",
+			text:   "こんにちは世界",
+			encode: textunicode.UTF16(textunicode.LittleEndian, textunicode.UseBOM).NewEncoder().Bytes,
+		},
+		{
+			name: "UTF-8 with a damaged character",
+			text: "Сегодня прекрасный день в городе",
+			want: "\uFFFDегодня прекрасный день в городе",
+			encode: func(data []byte) ([]byte, error) {
+				return bytes.Replace(data, []byte("С"), []byte{0xd0}, 1), nil
+			},
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded, err := tc.encode([]byte("1\n00:00:01,000 --> 00:00:02,000\n" + tc.text + "\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := SubtitlesReaderForPlayback(bytes.NewReader(encoded), ".srt", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := tc.want
+			if text == "" {
+				text = tc.text
+			}
+			if want := "WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.000\n" + text + "\n"; string(got) != want {
+				t.Fatalf("got %q, want %q", got, want)
 			}
 		})
 	}

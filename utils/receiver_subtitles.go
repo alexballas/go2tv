@@ -399,7 +399,7 @@ func escapeWebVTTCueText(s string) string {
 // overrides are returned unchanged.
 func stripReceiverSRTOverrides(data []byte) []byte {
 	if isUTF16(data) {
-		decoded, err := decodeASSCharset(data)
+		decoded, err := decodeSubtitleCharset(data)
 		if err != nil {
 			return data
 		}
