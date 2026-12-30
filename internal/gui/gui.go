@@ -570,7 +570,9 @@ func (p *FyneScreen) Fini() {
 			switch {
 			case isChromecast && p.reusableChromecastClientForDevice(target.device) != nil,
 				isAirPlay && p.reusableAirPlayClientForDevice(target.device) != nil:
-				skipToMediaPathOnTargetAction(p, nextMediaPath, target)
+				if err := skipToMediaPathOnTargetAction(p, nextMediaPath, target); err != nil {
+					endSession()
+				}
 				return
 			}
 

@@ -2610,15 +2610,17 @@ func skipToMediaPathAction(screen *FyneScreen, mediaPath string) {
 	skipToMediaPathOnTargetAction(screen, mediaPath, traversalPlaybackTarget(screen))
 }
 
-// skipToMediaPathOnTargetAction runs on the UI thread, as it changes the selection.
-func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target playbackTarget) {
+// skipToMediaPathOnTargetAction runs on the UI thread, as it changes the
+// selection. It returns the error it showed for media it could not read, which
+// leaves a Chromecast's item alone: when that has ended, so has the session.
+func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target playbackTarget) error {
 	actionID := screen.cancelDLNAFollowup()
 	screen.dlnaQueueMu.Lock()
 	expectedSession := screen.dlnaMonitor
 	screen.dlnaQueueMu.Unlock()
 	releasePermit, permitted := screen.rendererPermit(true)
 	if !permitted {
-		return
+		return nil
 	}
 	permitHandedOff := false
 	defer func() {
@@ -2626,6 +2628,22 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 			releasePermit()
 		}
 	}()
+
+	// For Chromecast: reuse existing connection for faster skip on the same device.
+	client := screen.reusableChromecastClientForDevice(target.device)
+	var chromecastMediaType string
+	if client != nil {
+		// Checked before the skip takes anything from the item that plays, such
+		// as its resume position.
+		var err error
+		if chromecastMediaType, err = utils.GetMimeDetailsFromPath(mediaPath); err != nil {
+			check(screen, err)
+			// Selected all the same: the next press goes on from there, not to
+			// the same file again.
+			check(screen, setCurrentMediaPath(screen, mediaPath))
+			return err
+		}
+	}
 
 	screen.endSeeks()
 	origin := captureSkipOrigin(screen)
@@ -2648,11 +2666,11 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 
 	if err := setCurrentMediaPath(screen, mediaPath); err != nil {
 		check(screen, err)
-		return
+		return err
 	}
 	screen.checkCastCompatibility(target)
 	if screen.deferTorrentPlayback(target) {
-		return
+		return nil
 	}
 	targetMediaPath := screen.mediafile
 
@@ -2663,7 +2681,7 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 		actionID := screen.nextChromecastActionID()
 		workCtx, finishWork, ok := screen.beginWork()
 		if !ok {
-			return
+			return nil
 		}
 		permitHandedOff = true
 		go func() {
@@ -2680,6 +2698,9 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 				check(screen, err)
 				setPlayPauseView("", screen)
 				// The old item plays on: watch it again.
+				if state := screen.getScreenState(); state == "Playing" || state == "Paused" {
+					screen.keepResumeSession(resume)
+				}
 				airplayResumeWatching(screen, target.device)
 				return
 			}
@@ -2688,24 +2709,16 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 				playActionOnTarget(screen, target)
 			}
 		}()
-		return
+		return nil
 	}
 
-	// For Chromecast: reuse existing connection for faster skip on the same device.
-	client := screen.reusableChromecastClientForDevice(target.device)
-	if target.device.deviceType == devices.DeviceTypeChromecast && client != nil {
-		// Get media type
-		mediaType, err := utils.GetMimeDetailsFromPath(screen.mediafile)
-		if err != nil {
-			check(screen, err)
-			return
-		}
-
+	if client != nil {
+		mediaType := chromecastMediaType
 		actionID := screen.nextChromecastActionID()
 		// Shutdown joins the skip so it cannot publish a server afterwards.
 		workCtx, finishWork, ok := screen.beginWork()
 		if !ok {
-			return
+			return nil
 		}
 
 		permitHandedOff = true
@@ -2759,7 +2772,6 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 			whereToListen := server.GetAddr()
 
 			var mediaURL string
-			var subtitleURL string
 			var hlsURL string
 			var seekSource *chromecastSource
 			stopHLS := func() {}
@@ -2847,7 +2859,7 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 			if restarted {
 				subtitleOffset = ffmpegSeek
 			}
-			subtitleURL, err = registerDesktopChromecastSubtitles(screen, server, whereToListen, subtitleOffset, transcode)
+			subtitleURL, err := registerDesktopChromecastSubtitles(screen, server, whereToListen, subtitleOffset, transcode)
 			if err != nil {
 				check(screen, err)
 				return
@@ -2890,7 +2902,7 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 			armChromecastImageAutoSkipAfterReady(screen, client, actionID, mediaType, targetMediaPath)
 			go chromecastStatusWatcher(serverStoppedCTX, screen, actionID)
 		}()
-		return
+		return nil
 	}
 
 	// Natural completion and manual skips share one ordered teardown path.
@@ -2909,6 +2921,7 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 		}
 		screen.beginDLNAFollowup(target, targetMediaPath, expectedSession, false)
 	})
+	return nil
 }
 
 // abandonChromecastSkip goes back to the item that plays, as if there had been

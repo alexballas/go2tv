@@ -400,3 +400,60 @@ func newAirPlayQueueTest(t *testing.T, session airplaycast.Session) (s *FyneScre
 	fyne.DoAndWait(s.SlideBar.Enable)
 	return s, commands
 }
+
+// The next file can be gone. The playing item then plays on with its position
+// still saved, and the next press goes on after the missing file.
+func TestNextToMissingFileLeavesPlayingItem(t *testing.T) {
+	tt := []struct {
+		name  string
+		start func(*testing.T) (*FyneScreen, chan string)
+		load  string
+	}{
+		{name: "Chromecast", load: "LOAD last.mp4", start: func(t *testing.T) (*FyneScreen, chan string) {
+			s, conn := newChromecastQueueTest(t)
+			return s, conn.commands
+		}},
+		{name: "AirPlay", load: "LOAD last.mp4 at 0s", start: func(t *testing.T) (*FyneScreen, chan string) {
+			return newAirPlayQueueTest(t, newFakeAirPlaySession())
+		}},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			s, commands := tc.start(t)
+			dir := filepath.Dir(s.mediafile)
+			missing, last := filepath.Join(dir, "missing.mp4"), filepath.Join(dir, "last.mp4")
+			if err := os.WriteFile(last, []byte("\x00\x00\x00\x18ftypisom\x00\x00\x00\x00isommp42"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s.SessionQueue = newSessionQueue(testQueueItems(s.mediafile, missing, last), 0)
+			playing := resumePlaybackSession{Identity: resumeIdentity{MediaPath: s.mediafile}, Eligible: true}
+			s.keepResumeSession(playing)
+			fyne.DoAndWait(func() { skipNextAction(s) })
+			waitUI(t, 5*time.Second, func() bool {
+				return s.mediafile == missing && s.currentResumeSession() == playing && !s.PlayPause.Disabled()
+			})
+			if s.getScreenState() != "Playing" || len(commands) > 0 {
+				t.Fatalf("%s with %d commands sent, want the old item left alone", s.getScreenState(), len(commands))
+			}
+			fyne.DoAndWait(func() { skipNextAction(s) })
+			awaitAction(t, commands, tc.load)
+		})
+	}
+}
+
+// Autoplay that finds the next file gone has nothing left to play.
+func TestAutoplayToMissingFileEndsSession(t *testing.T) {
+	s, conn := newChromecastQueueTest(t)
+	missing := filepath.Join(filepath.Dir(s.mediafile), "missing.mp4")
+	s.SessionQueue = newSessionQueue(testQueueItems(s.mediafile, missing), 0)
+	fyne.DoAndWait(func() {
+		s.NextMediaCheck.SetChecked(true)
+		finishChromecastMedia(s)
+	})
+	waitUI(t, 5*time.Second, func() bool {
+		return s.getActiveDevice().addr == "" && s.httpserver == nil && s.getScreenState() == "Stopped" && !s.PlayPause.Disabled()
+	})
+	if len(conn.commands) > 0 {
+		t.Fatalf("receiver got %q", <-conn.commands)
+	}
+}
