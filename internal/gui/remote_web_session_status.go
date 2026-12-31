@@ -3,6 +3,7 @@
 package gui
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"net/url"
@@ -52,6 +53,18 @@ func (w *remoteSessionQRCodeWriter) Write(matrix qrcode.Matrix) error {
 
 func (*remoteSessionQRCodeWriter) Close() error {
 	return nil
+}
+
+func remoteSessionQRCodeImage(target string) (image.Image, error) {
+	code, err := qrcode.NewWith(target, qrcode.WithErrorCorrectionLevel(qrcode.ErrorCorrectionMedium))
+	if err != nil {
+		return nil, fmt.Errorf("remoteSessionQRCodeImage: %w", err)
+	}
+	writer := &remoteSessionQRCodeWriter{}
+	if err := code.Save(writer); err != nil {
+		return nil, fmt.Errorf("remoteSessionQRCodeImage: %w", err)
+	}
+	return writer.image, nil
 }
 
 type remoteSessionStatusView struct {
@@ -195,17 +208,12 @@ func (v *remoteSessionStatusView) updateURL(target string) {
 	v.copyButton.SetText(target)
 	v.copyButton.Show()
 
-	code, err := qrcode.NewWith(target, qrcode.WithErrorCorrectionLevel(qrcode.ErrorCorrectionMedium))
+	qrImage, err := remoteSessionQRCodeImage(target)
 	if err != nil {
 		v.qrCode.Hide()
 		return
 	}
-	writer := &remoteSessionQRCodeWriter{}
-	if err := code.Save(writer); err != nil {
-		v.qrCode.Hide()
-		return
-	}
-	v.qrCode.Image = writer.image
+	v.qrCode.Image = qrImage
 	v.qrCode.Refresh()
 	v.qrCode.Show()
 }

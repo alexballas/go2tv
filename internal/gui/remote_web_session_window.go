@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -166,6 +167,20 @@ func currentLANAddresses() []string {
 	}
 	slices.Sort(result)
 	return result
+}
+
+// remoteLANURL is the address a phone on the same network would open, or ""
+// when address and port cannot form one yet.
+func remoteLANURL(address, port string) string {
+	port = strings.TrimSpace(port)
+	if port == "" {
+		port = remoteDefaultPort
+	}
+	number, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || number == 0 || net.ParseIP(address) == nil {
+		return ""
+	}
+	return "http://" + net.JoinHostPort(address, strconv.FormatUint(number, 10)) + "/"
 }
 
 // remoteConfigFromPrefs materializes the stored manager configuration. It
@@ -398,10 +413,12 @@ func (s *FyneScreen) buildRemoteWebSessionDialog() {
 	}
 	updateRemoveButton()
 
+	refreshQRCode := func() {}
 	addressSelect := widget.NewSelect(nil, func(chosen string) {
 		if !strings.HasSuffix(chosen, lang.L("(unavailable)")) {
 			prefs.SetString(remoteAddressPref, chosen)
 		}
+		refreshQRCode()
 	})
 	refreshAddressOptions := func() {
 		options := currentLANAddresses()
@@ -433,10 +450,12 @@ func (s *FyneScreen) buildRemoteWebSessionDialog() {
 			prefs.SetString(remoteExposurePref, remoteExposureLAN)
 			addressSelect.Enable()
 			refreshAddressOptions()
+			refreshQRCode()
 			return
 		}
 		prefs.SetString(remoteExposurePref, remoteExposureLocal)
 		addressSelect.Disable()
+		refreshQRCode()
 	})
 	if prefs.StringWithFallback(remoteExposurePref, remoteExposureLocal) == remoteExposureLAN {
 		exposureSelect.SetSelected(lang.L("Local network"))
@@ -448,6 +467,7 @@ func (s *FyneScreen) buildRemoteWebSessionDialog() {
 	portEntry.Text = prefs.StringWithFallback(remotePortPref, remoteDefaultPort)
 	portEntry.OnChanged = func(value string) {
 		prefs.SetString(remotePortPref, value)
+		refreshQRCode()
 	}
 
 	statusDot := canvas.NewCircle(theme.Color(theme.ColorNameDisabled))
@@ -493,9 +513,49 @@ func (s *FyneScreen) buildRemoteWebSessionDialog() {
 	exportButton.Importance = widget.LowImportance
 	exportHint := widget.NewLabel(lang.L("Includes recent in-memory logs"))
 	exportHint.Alignment = fyne.TextAlignCenter
-	lockedNotice := widget.NewLabel(lang.L("Stop the session to edit network settings"))
-	lockedNotice.Importance = widget.LowImportance
-	lockedNotice.Hide()
+	networkNotice := widget.NewLabel("")
+
+	qrCode := canvas.NewImageFromImage(nil)
+	qrCode.FillMode = canvas.ImageFillContain
+	qrCode.ScaleMode = canvas.ImageScalePixels
+	qrCode.Hide()
+	networkRow := container.NewBorder(nil, nil, nil, qrCode)
+	qrCodeURL := ""
+	refreshQRCode = func() {
+		target := ""
+		if prefs.StringWithFallback(remoteExposurePref, remoteExposureLocal) == remoteExposureLAN {
+			if slices.Contains(addressSelect.Options, addressSelect.Selected) {
+				target = remoteLANURL(addressSelect.Selected, portEntry.Text)
+			}
+			// A live session knows its real URL.
+			if snapshot := s.remoteSession.Snapshot(); configurationLocked && snapshot.URL != "" {
+				target = snapshot.URL
+			}
+		}
+		if target != qrCodeURL {
+			qrCodeURL = target
+			qrCode.Hide()
+			if target != "" {
+				if qrImage, err := remoteSessionQRCodeImage(target); err == nil {
+					qrCode.Image = qrImage
+					qrCode.Refresh()
+					qrCode.Show()
+				}
+			}
+			networkRow.Refresh()
+		}
+		// Empty text keeps the row allocated so changes do not move the dialog.
+		networkNotice.Importance = widget.LowImportance
+		switch {
+		case configurationLocked:
+			networkNotice.SetText(lang.L("Stop the session to edit network settings"))
+		case qrCode.Visible():
+			networkNotice.Importance = widget.MediumImportance
+			networkNotice.SetText(lang.L("Start the session, then scan the code to open it"))
+		default:
+			networkNotice.SetText("")
+		}
+	}
 
 	configControls := []fyne.Disableable{addRootButton, exposureSelect, addressSelect, portEntry}
 	applySnapshot := func(snapshot remoteSessionSnapshot) {
@@ -539,8 +599,6 @@ func (s *FyneScreen) buildRemoteWebSessionDialog() {
 		}
 		if active {
 			rootsList.UnselectAll()
-			lockedNotice.SetText(lang.L("Stop the session to edit network settings"))
-			lockedNotice.Show()
 			sessionButton.SetText(lang.L("Stop Session"))
 			sessionButton.SetIcon(theme.MediaStopIcon())
 			sessionButton.Importance = widget.DangerImportance
@@ -550,9 +608,6 @@ func (s *FyneScreen) buildRemoteWebSessionDialog() {
 				sessionButton.Enable()
 			}
 		} else {
-			// Keep this row allocated so state changes do not move the dialog.
-			lockedNotice.SetText("")
-			lockedNotice.Show()
 			sessionButton.SetText(lang.L("Start Session"))
 			sessionButton.SetIcon(theme.MediaPlayIcon())
 			sessionButton.Importance = widget.HighImportance
@@ -560,6 +615,7 @@ func (s *FyneScreen) buildRemoteWebSessionDialog() {
 		}
 		sessionButton.Refresh()
 		updateRemoveButton()
+		refreshQRCode()
 		if snapshot.State == remoteSessionRunning && snapshot.URL != "" {
 			openButton.Enable()
 			copyButton.Enable()
@@ -579,14 +635,17 @@ func (s *FyneScreen) buildRemoteWebSessionDialog() {
 		container.New(&remoteColumnsLayout{ratio: 0.31}, widget.NewLabel(lang.L("Exposure")), exposureSelect),
 		container.New(&remoteColumnsLayout{ratio: 0.31}, widget.NewLabel(lang.L("LAN address")), addressSelect),
 		container.New(&remoteColumnsLayout{ratio: 0.31}, widget.NewLabel(lang.L("Port")), portEntry),
-		lockedNotice,
+		networkNotice,
 	)
+	// As tall as the fields beside it, so toggling it never resizes the dialog.
+	qrCode.SetMinSize(fyne.NewSquareSize(networkSettings.MinSize().Height))
+	networkRow.Add(networkSettings)
 	accessContent := container.NewVBox(
 		rootsPanel,
 		mediaButtons,
 		widget.NewSeparator(),
 		networkTitle,
-		networkSettings,
+		networkRow,
 	)
 
 	sessionActions := container.NewVBox(

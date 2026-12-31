@@ -3,9 +3,12 @@
 package gui
 
 import (
+	"reflect"
+	"slices"
 	"testing"
 
 	fyne "github.com/alexballas/refyne/v2"
+	"github.com/alexballas/refyne/v2/canvas"
 	"github.com/alexballas/refyne/v2/test"
 	"github.com/alexballas/refyne/v2/widget"
 )
@@ -120,6 +123,106 @@ func TestRemoteWebSessionDialogStateLayoutDoesNotShift(t *testing.T) {
 	if failedButton.Y != runningButton.Y {
 		t.Fatalf("failed action Y = %v, running = %v", failedButton.Y, runningButton.Y)
 	}
+}
+
+func TestRemoteLANURL(t *testing.T) {
+	t.Parallel()
+	tt := []struct {
+		name, address, port, want string
+	}{
+		{"address and port", "192.168.1.20", "9666", "http://192.168.1.20:9666/"},
+		{"empty port uses default", "192.168.1.20", " ", "http://192.168.1.20:9666/"},
+		{"no address", "", "9666", ""},
+		{"unavailable address", "192.168.1.20 (unavailable)", "9666", ""},
+		{"port zero", "192.168.1.20", "0", ""},
+		{"port out of range", "192.168.1.20", "65536", ""},
+		{"pasted text", "192.168.1.20", "96a", ""},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := remoteLANURL(tc.address, tc.port); got != tc.want {
+				t.Fatalf("URL = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRemoteWebSessionDialogQRCodeFollowsNetworkSettings(t *testing.T) {
+	addresses := currentLANAddresses()
+	if len(addresses) == 0 {
+		t.Skip("no LAN address")
+	}
+	app := test.NewApp()
+	defer app.Quit()
+	app.Preferences().SetString(remoteAddressPref, addresses[0])
+
+	mainWindow := app.NewWindow("main")
+	manager := newRemoteSessionManager()
+	screen := &FyneScreen{Current: mainWindow, remoteSession: manager}
+	fyne.DoAndWait(screen.openRemoteWebSessionDialog)
+
+	overlay := mainWindow.Canvas().Overlays().Top()
+	exposure := findRemoteDialogObject(overlay, func(s *widget.Select) bool { return slices.Contains(s.Options, "Local network") })
+	port := findRemoteDialogObject(overlay, func(*numericalEntry) bool { return true })
+	code := findRemoteDialogObject(overlay, func(*canvas.Image) bool { return true })
+	if exposure == nil || port == nil || code == nil {
+		t.Fatal("network controls not found")
+	}
+	size := screen.remoteDialog.MinSize()
+
+	steps := []struct {
+		name    string
+		do      func()
+		wantURL string
+	}{
+		{"this computer", func() {}, ""},
+		{"local network", func() { exposure.SetSelected("Local network") }, remoteLANURL(addresses[0], remoteDefaultPort)},
+		{"port changed", func() { port.SetText("8080") }, remoteLANURL(addresses[0], "8080")},
+		{"invalid port", func() { port.SetText("99999") }, ""},
+		{"port fixed", func() { port.SetText("8081") }, remoteLANURL(addresses[0], "8081")},
+		{"back to this computer", func() { exposure.SetSelected("This computer") }, ""},
+	}
+	for _, step := range steps {
+		fyne.DoAndWait(step.do)
+		if got := code.Visible(); got != (step.wantURL != "") {
+			t.Fatalf("%s: QR code visible = %v", step.name, got)
+		}
+		if got := screen.remoteDialog.MinSize().Height; got != size.Height {
+			t.Fatalf("%s: dialog height = %v, want %v", step.name, got, size.Height)
+		}
+		if step.wantURL == "" {
+			continue
+		}
+		want, err := remoteSessionQRCodeImage(step.wantURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(code.Image, want) {
+			t.Fatalf("%s: QR code does not hold %s", step.name, step.wantURL)
+		}
+	}
+}
+
+func findRemoteDialogObject[T fyne.CanvasObject](object fyne.CanvasObject, match func(T) bool) T {
+	var none T
+	if typed, ok := object.(T); ok && match(typed) {
+		return typed
+	}
+	var children []fyne.CanvasObject
+	switch typed := object.(type) {
+	case *widget.PopUp:
+		children = []fyne.CanvasObject{typed.Content}
+	case *sectionCard:
+		children = []fyne.CanvasObject{typed.content}
+	case *fyne.Container:
+		children = typed.Objects
+	}
+	for _, child := range children {
+		if found := findRemoteDialogObject(child, match); any(found) != any(none) {
+			return found
+		}
+	}
+	return none
 }
 
 func remoteDialogButtonTexts(object fyne.CanvasObject) []string {
