@@ -40,7 +40,6 @@
     "Remember Playback Position": "记住播放位置",
     "Debug logs are empty": "调试日志为空",
     "Debug": "调试",
-    "Path": "路径",
     "Export Debug Logs": "导出调试日志",
     "Some DLNA devices don't support gapless playback. If 'Auto-Play Next File' isn't working properly, try turning it off.": "一些 DLNA 设备不支持无缝播放。如果“自动播放下一个文件”无法正常工作，请尝试关闭它。",
     "About": "关于",
