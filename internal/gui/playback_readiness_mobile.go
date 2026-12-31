@@ -56,6 +56,17 @@ func (s *FyneScreen) radioPlayerLines() (title, detail string, ok bool) {
 	return title, strings.Join(parts, " · "), true
 }
 
+// showTimeline brings the timeline back with its own theme, which the toolkit
+// drops with whatever stays hidden for a minute: the times then sat lower,
+// over the buttons.
+func (s *FyneScreen) showTimeline() {
+	if s.timeline.Visible() {
+		return
+	}
+	s.timeline.Show()
+	s.timeline.Refresh()
+}
+
 // Called on the UI thread. The player bar's top row shows the timeline, the
 // radio song for live stations, or what Play still needs while idle, so the
 // buttons below never move.
@@ -114,7 +125,7 @@ func (s *FyneScreen) refreshPlaybackStatus() {
 			return
 		}
 		s.radioRow.Hide()
-		s.timeline.Show()
+		s.showTimeline()
 		return
 	}
 	status := s.playbackRequirement()

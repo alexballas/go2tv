@@ -3,9 +3,13 @@
 package gui
 
 import (
+	"os"
+	"os/exec"
 	"testing"
+	"time"
 
 	"github.com/alexballas/refyne/v2"
+	"github.com/alexballas/refyne/v2/canvas"
 	"github.com/alexballas/refyne/v2/container"
 	"github.com/alexballas/refyne/v2/data/binding"
 	"github.com/alexballas/refyne/v2/test"
@@ -138,5 +142,71 @@ func TestMobilePlayerButtonsStayOnScreen(t *testing.T) {
 				t.Fatalf("play %v wide, label needs %v", got, need)
 			}
 		})
+	}
+}
+
+// textBottom returns where the lower edge of text is drawn inside o.
+func textBottom(o fyne.CanvasObject, text string) (y float32, found bool) {
+	var children []fyne.CanvasObject
+	switch o := o.(type) {
+	case *canvas.Text:
+		return o.MinSize().Height, o.Text == text
+	case *fyne.Container:
+		children = o.Objects
+	case fyne.Widget:
+		children = test.WidgetRenderer(o).Objects()
+	}
+	for _, child := range children {
+		if y, found := textBottom(child, text); found {
+			return child.Position().Y + y, true
+		}
+	}
+	return 0, false
+}
+
+// The toolkit drops the theme of text that stays hidden for a minute. In the
+// first cast after that the times were drawn lower, over the buttons.
+func TestMobileTimesStayInTimelineAfterBeingHidden(t *testing.T) {
+	const expiry = 50 * time.Millisecond
+	if os.Getenv("FYNE_CACHE") != expiry.String() {
+		// Only read when the process starts.
+		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), "FYNE_CACHE="+expiry.String())
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("with a short expiry: %v\n%s", err, out)
+		}
+		return
+	}
+
+	s := newMobileTorrentTestScreen(t)
+	fyne.CurrentApp().Settings().SetTheme(go2tvTheme{Theme: "Dark"})
+	s.playbackStatus, s.radioDetail = widget.NewLabel(""), widget.NewLabel("")
+	s.radioRow = newRadioRow(newRadioSongLabel(s), s.radioDetail)
+	s.timeline = newSeekTimeline(widget.NewSlider(0, 100), s.CurrentPos, s.EndPos,
+		widget.NewButtonWithIcon("", skipBackIcon(), nil), widget.NewButtonWithIcon("", skipForwardIcon(), nil))
+	bar := newPlayerBar(newPlayerRows(s.timeline, s.playbackStatus, s.radioRow))
+	w := test.NewWindow(bar)
+	t.Cleanup(w.Close)
+	w.Resize(fyne.NewSize(360, 200))
+	s.refreshPlaybackStatus()
+	// The bar stays in use, and measuring it keeps all of the timeline but its text.
+	for end := time.Now().Add(3 * expiry); time.Now().Before(end); time.Sleep(expiry / 10) {
+		bar.MinSize()
+	}
+	w.Canvas().Capture() // Drops what expired.
+
+	s.State = "Playing"
+	s.refreshPlaybackStatus()
+	_ = s.CurrentPos.Set("00:00:04")
+	_ = s.EndPos.Set("00:01:00")
+
+	for _, text := range []string{"00:00:04", "00:01:00"} {
+		bottom, found := textBottom(s.timeline, text)
+		if !found {
+			t.Fatalf("%s is not shown", text)
+		}
+		if height := s.timeline.Size().Height; bottom > height {
+			t.Fatalf("%s ends at %v, below the %v tall timeline", text, bottom, height)
+		}
 	}
 }
