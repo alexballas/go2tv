@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alexballas/refyne/v2"
@@ -20,6 +21,8 @@ import (
 	"github.com/alexballas/refyne/v2/layout"
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
+	"golang.org/x/text/language"
+	"golang.org/x/text/message"
 
 	"go2tv.app/go2tv/v3/airplaymedia"
 	"go2tv.app/go2tv/v3/devices"
@@ -296,7 +299,7 @@ func (v *streamDetailsView) show(content streamDetailsContent) {
 		v.net.Hide()
 	} else {
 		v.chart.show(content.rates)
-		v.rate.SetText(fmt.Sprintf(lang.L("Now %s · peak %s in 60 s"), rateName(content.rate), rateName(v.chart.peak)))
+		v.rate.SetText(fmt.Sprintf(lang.L("Now %s · peak %s in the last 60 s"), rateName(content.rate), rateName(v.chart.peak)))
 		v.net.Show()
 	}
 	v.card.Show()
@@ -546,7 +549,7 @@ func (d streamDetails) subtitlesName() string {
 	case d.torrent && !slices.ContainsFunc(d.source.Subtitles, func(s utils.SubtitleStream) bool { return !s.Bitmap }):
 		return lang.L("none")
 	case d.subtitles == nativeSubtitles && len(d.source.Subtitles) > 0:
-		return fmt.Sprintf(lang.L("%d in the file, the device chooses"), len(d.source.Subtitles))
+		return fmt.Sprintf(lang.L("%d in the file; the TV decides whether to show subtitles"), len(d.source.Subtitles))
 	case d.subtitles == "", d.subtitles == nativeSubtitles:
 		return lang.L("none")
 	default:
@@ -567,7 +570,7 @@ func (d streamDetails) moreLines() []string {
 	}
 	if d.converted {
 		if d.sent.Speed > 0 {
-			add(lang.L("Conversion speed: %s"), fmt.Sprintf("%.1f×", d.sent.Speed))
+			add(lang.L("Conversion speed: %s"), localNumbers().Sprintf("%.1f×", d.sent.Speed))
 		}
 		if d.sent.Duplicated > 0 || d.sent.Dropped > 0 {
 			add(lang.L("Frames repeated or dropped converting: %s"), fmt.Sprintf("%d / %d", d.sent.Duplicated, d.sent.Dropped))
@@ -576,13 +579,18 @@ func (d streamDetails) moreLines() []string {
 	return append(lines, lang.L("Frames dropped by the device: not reported"))
 }
 
-func rateName(mbps float64) string { return fmt.Sprintf("%.1f Mb/s", mbps) }
+// localNumbers writes decimals as the system region does: "10,6" in Chile.
+var localNumbers = sync.OnceValue(func() *message.Printer {
+	return message.NewPrinter(language.Make(lang.SystemLocale().String()))
+})
+
+func rateName(mbps float64) string { return localNumbers().Sprintf("%.1f Mb/s", mbps) }
 
 func sizeName(size int64) string {
 	if size >= 1e9 {
-		return fmt.Sprintf("%.2f GB", float64(size)/1e9)
+		return localNumbers().Sprintf("%.2f GB", float64(size)/1e9)
 	}
-	return fmt.Sprintf("%.1f MB", float64(size)/1e6)
+	return localNumbers().Sprintf("%.1f MB", float64(size)/1e6)
 }
 
 // encoderName adds where FFmpeg's encoder runs, when its name tells.
@@ -607,7 +615,7 @@ func videoName(v *utils.VideoStream) string {
 		parts = append(parts, fmt.Sprintf("%d×%d", v.Width, v.Height))
 	}
 	if v.FPS > 0 {
-		parts = append(parts, fmt.Sprintf("%g fps", math.Round(v.FPS*100)/100))
+		parts = append(parts, localNumbers().Sprintf("%g fps", math.Round(v.FPS*100)/100))
 	}
 	switch {
 	case v.DVProfile > 0:
@@ -631,7 +639,7 @@ func audioName(tracks []utils.AudioStream) string {
 		parts = append(parts, name)
 	}
 	if audio.SampleRate > 0 {
-		parts = append(parts, fmt.Sprintf("%g kHz", float64(audio.SampleRate)/1000))
+		parts = append(parts, localNumbers().Sprintf("%g kHz", float64(audio.SampleRate)/1000))
 	}
 	return strings.Join(parts, " · ")
 }

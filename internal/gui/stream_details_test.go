@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/alexballas/refyne/v2/test"
+	"golang.org/x/text/language"
+	"golang.org/x/text/message"
 
 	"go2tv.app/go2tv/v3/devices"
 	"go2tv.app/go2tv/v3/httphandlers"
@@ -84,7 +86,22 @@ func rowsText(rows []streamDetailsRow) string {
 	return strings.Join(lines, "\n")
 }
 
+func useNumbers(t *testing.T, tag language.Tag) {
+	system := localNumbers
+	localNumbers = func() *message.Printer { return message.NewPrinter(tag) }
+	t.Cleanup(func() { localNumbers = system })
+}
+
+func TestStreamDetailsLocalDecimals(t *testing.T) {
+	useNumbers(t, language.Make("es-CL"))
+	got := []string{rateName(10.6), sizeName(3_250_000_000), videoName(&utils.VideoStream{Codec: "h264", FPS: 24000.0 / 1001})}
+	if want := []string{"10,6 Mb/s", "3,25 GB", "H.264 · 23,98 fps"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestStreamDetailsContent(t *testing.T) {
+	useNumbers(t, language.English)
 	source := &utils.MediaStreams{
 		FormatNames: []string{"matroska", "webm"},
 		Duration:    5025, Size: 3_250_000_000, BitRate: 5_174_000,
@@ -106,7 +123,7 @@ func TestStreamDetailsContent(t *testing.T) {
 		{
 			"direct", streamDetails{source: source, subtitles: nativeSubtitles},
 			"[success] Direct playback\nVideo: [success] Original\n" + video + "Audio: [success] Original\nDolby Digital (AC-3) · 5.1 · 48 kHz\n" +
-				"Subtitles: 2 in the file, the device chooses\nContainer: MKV/WebM\nContent bitrate: 5.2 Mb/s\nFFmpeg: not in use",
+				"Subtitles: 2 in the file; the TV decides whether to show subtitles\nContainer: MKV/WebM\nContent bitrate: 5.2 Mb/s\nFFmpeg: not in use",
 		},
 		{
 			"direct without ffprobe", streamDetails{mediaType: "video/mp4", subtitles: nativeSubtitles},
@@ -145,6 +162,7 @@ func TestStreamDetailsContent(t *testing.T) {
 }
 
 func TestStreamDetailsMoreLines(t *testing.T) {
+	useNumbers(t, language.English)
 	d := streamDetails{
 		source: &utils.MediaStreams{Duration: 5025, Size: 3_250_000_000}, converted: true,
 		sent: utils.TranscodeInfo{Speed: 2.31, Duplicated: 4},
