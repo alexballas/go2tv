@@ -366,7 +366,7 @@ func settingsWindow(s *FyneScreen) fyne.CanvasObject {
 	s.refreshDiscoverySetting = refreshRelaxedDiscovery
 
 	advancedSettings := container.NewVBox(
-		newSettingsField("ffmpeg "+lang.L("Path"), ffmpegPathControls),
+		newSettingsField(lang.L("FFmpeg Path"), ffmpegPathControls),
 		relaxedDiscovery,
 		newSettingsField(lang.L("Diagnostics"), container.NewHBox(debugExport)),
 	)
