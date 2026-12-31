@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -17,8 +18,9 @@ const srtTimePattern = `(-?)(?:(\d{1,9}):\s*)?(\d{1,2}):\s*(\d{1,2})(?:[,.]\s*(\
 // time, and times before the start.
 var srtCueTiming = regexp.MustCompile(`^\s*` + srtTimePattern + `\s*-->\s*` + srtTimePattern + `(\D.*)?$`)
 
-// srtCueNumber matches a line with a cue number.
-var srtCueNumber = regexp.MustCompile(`^\s*\d+\s*$`)
+// srtCueNumber matches what FFmpeg takes for a cue number: any line that begins
+// with one, such as "1.", also after a second byte order mark.
+var srtCueNumber = regexp.MustCompile(`^[\s\x{feff}]*\d+`)
 
 // ConvertSRTtoWebVTT converts an SRT subtitle file to WebVTT format.
 // Returns the WebVTT content as bytes.
@@ -93,15 +95,18 @@ func strictSRT(data []byte) []byte {
 	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("WEBVTT")) {
 		return data
 	}
+	if !bytes.Contains(data, []byte("\n")) { // old Mac line ends
+		data = bytes.ReplaceAll(data, []byte("\r"), []byte("\n"))
+	}
 	var out bytes.Buffer
-	var before string // the last line with text before the first cue
+	var before string // the last line with text
 	cues, numbered := 0, false
 	for line := range strings.Lines(string(data)) {
 		text, newline := strings.CutSuffix(line, "\n")
 		m := srtCueTiming.FindStringSubmatch(text)
 		// FFmpeg may read a first time that srtCueTiming does not know.
 		if m == nil && (cues > 0 || !strings.Contains(text, "-->")) {
-			if cues == 0 && strings.TrimSpace(text) != "" {
+			if strings.TrimSpace(text) != "" {
 				before = line
 			}
 			out.WriteString(line)
@@ -113,7 +118,8 @@ func strictSRT(data []byte) []byte {
 				out.WriteString(before)
 			}
 		}
-		if !numbered {
+		// Only the first number may be missing.
+		if !numbered && strings.TrimSpace(before) != strconv.Itoa(cues) {
 			fmt.Fprintf(&out, "\n%d\n", cues)
 		}
 		if m != nil {

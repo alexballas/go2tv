@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -484,6 +485,7 @@ func TestLooselyWrittenSRTIsBurnedWithFFmpeg(t *testing.T) {
 		t.Skip("libass unavailable")
 	}
 	const wellWritten = "1\n00:00:01,600 --> 00:00:02,600\ntext\n"
+	const twoCues = "1\n00:00:00,400 --> 00:00:01,100\ntext\n\n2\n00:00:01,400 --> 00:00:02,100\nlast\n"
 	tt := []struct{ name, srt, want string }{
 		{name: "no space around arrow", srt: "1\n00:00:01,600-->00:00:02,600\ntext\n"},
 		{name: "tabs around arrow", srt: "1\n00:00:01,600\t-->\t00:00:02,600\ntext\n"},
@@ -501,6 +503,10 @@ func TestLooselyWrittenSRTIsBurnedWithFFmpeg(t *testing.T) {
 		{name: "line of spaces after the cue number", srt: "1\n \n00:00:01,600 --> 00:00:02,600\ntext\n"},
 		{name: "numbers as captions without cue numbers", srt: "00:00:00,400 --> 00:00:01,100\n1984\n\n00:00:01,400 --> 00:00:02,100\ntext\n3 men\n\n00:00:02,400 --> 00:00:02,600\nlast\n",
 			want: "1\n00:00:00,400 --> 00:00:01,100\n1984\n\n2\n00:00:01,400 --> 00:00:02,100\ntext\n3 men\n\n3\n00:00:02,400 --> 00:00:02,600\nlast\n"},
+		{name: "dot after the cue numbers", srt: "1.\n00:00:00,400 --> 00:00:01,100\ntext\n\n2.\n00:00:01,400 --> 00:00:02,100\nlast\n", want: twoCues},
+		{name: "two byte order marks", srt: "\ufeff\ufeff1\n00:00:00,400 --> 00:00:01,100\ntext\n\n2\n00:00:01,400 --> 00:00:02,100\nlast\n", want: twoCues},
+		{name: "old Mac line ends", srt: strings.ReplaceAll(twoCues, "\n", "\r"), want: twoCues},
+		{name: "only the first cue number missing", srt: strings.TrimPrefix(twoCues, "1\n"), want: twoCues},
 		{name: "WebVTT named srt", srt: "WEBVTT\n\n00:00:01.600 --> 00:00:02.600\ntext\n"},
 	}
 	for _, tc := range tt {
