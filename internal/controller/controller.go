@@ -306,7 +306,7 @@ func (c *Controller) run() {
 			} else if s.active != nil {
 				s.active.cancel(playback.TerminalShutdown)
 				ctx, cancel := context.WithTimeout(context.Background(), c.cfg.OperationTimeout)
-				_ = teardownSession(ctx, s.active, c.cfg.MediaServer, c.cfg.OperationTimeout)
+				_ = teardownSession(ctx, s.active, c.cfg.MediaServer, c.cfg.OperationTimeout, c.cfg.Logger)
 				cancel()
 			}
 			return
@@ -2336,7 +2336,7 @@ func rendererCleanup(transport Transport, timeout time.Duration, call func(conte
 func cleanupTransport(transport Transport, server playback.MediaServer, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	return teardownSession(ctx, &activeSession{transport: transport}, server, timeout)
+	return teardownSession(ctx, &activeSession{transport: transport}, server, timeout, nil)
 }
 
 func cleanupMediaServer(server playback.MediaServer, timeout time.Duration) error {
@@ -2348,7 +2348,7 @@ func cleanupMediaServer(server playback.MediaServer, timeout time.Duration) erro
 	return server.Stop(ctx)
 }
 
-func teardownSession(ctx context.Context, session *activeSession, server playback.MediaServer, closeTimeout time.Duration) error {
+func teardownSession(ctx context.Context, session *activeSession, server playback.MediaServer, closeTimeout time.Duration, logger EventLogger) error {
 	if session == nil {
 		return nil
 	}
@@ -2364,9 +2364,16 @@ func teardownSession(ctx context.Context, session *activeSession, server playbac
 		}))
 	}
 	if !session.rendererStopped && (!hasReceiverSession(session.target) || session.reusable) {
-		result = errors.Join(result, rendererCleanup(session.transport, closeTimeout, func(ctx context.Context, transport Transport) error {
+		stopErr := rendererCleanup(session.transport, closeTimeout, func(ctx context.Context, transport Transport) error {
 			return transport.Stop(ctx)
-		}))
+		})
+		if stopErr == nil && result != nil {
+			if logger != nil {
+				logger.Debug("DLNA clear next failed during stop: " + result.Error())
+			}
+			result = nil
+		}
+		result = errors.Join(result, stopErr)
 	}
 	if server != nil {
 		result = errors.Join(result, server.Stop(ctx))
@@ -2617,7 +2624,7 @@ func (c *Controller) Stop(ctx context.Context, mutation Mutation) Result {
 				<-pending.done
 			} else {
 				ioCtx, cancel := context.WithTimeout(context.Background(), c.cfg.OperationTimeout)
-				err = teardownSession(ioCtx, active, c.cfg.MediaServer, c.cfg.OperationTimeout)
+				err = teardownSession(ioCtx, active, c.cfg.MediaServer, c.cfg.OperationTimeout, c.cfg.Logger)
 				cancel()
 			}
 			if enqueueErr := c.enqueueInternal(message{fn: func(s *actorState) {
@@ -3257,7 +3264,7 @@ func (c *Controller) cleanupTerminal(generation uint64, active *activeSession, r
 		if reason == playback.TerminalFinished {
 			err = transitionSession(ioCtx, active, c.cfg.MediaServer, c.cfg.OperationTimeout)
 		} else {
-			err = teardownSession(ioCtx, active, c.cfg.MediaServer, c.cfg.OperationTimeout)
+			err = teardownSession(ioCtx, active, c.cfg.MediaServer, c.cfg.OperationTimeout, c.cfg.Logger)
 		}
 		cancel()
 		_ = c.enqueueInternal(message{fn: func(s *actorState) {
