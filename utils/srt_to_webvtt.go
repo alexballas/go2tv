@@ -40,7 +40,9 @@ func ConvertSRTReaderToWebVTT(r io.Reader) ([]byte, error) {
 
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	// SRT uses comma for milliseconds, WebVTT uses dot
-	timeRegex := regexp.MustCompile(`(\d{2}:\d{2}:\d{2}),(\d{3})`)
+	timeRegex := regexp.MustCompile(`(\d:\d{2}:\d{2}),(\d{3})`)
+	// Some SRT writers use one hour digit, WebVTT needs two
+	shortHourRegex := regexp.MustCompile(`\b\d:\d{2}:\d{2}\.\d{3}`)
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -53,6 +55,7 @@ func ConvertSRTReaderToWebVTT(r io.Reader) ([]byte, error) {
 		// To WebVTT format: 00:00:01.234 --> 00:00:04.567
 		if strings.Contains(line, " --> ") {
 			line = timeRegex.ReplaceAllString(line, "$1.$2")
+			line = shortHourRegex.ReplaceAllString(line, "0$0")
 		}
 
 		buf.WriteString(line)

@@ -241,6 +241,36 @@ func TestSRTToWebVTTDecodesLegacyCharsets(t *testing.T) {
 	}
 }
 
+func TestSRTToWebVTTSingleDigitHour(t *testing.T) {
+	const srt = "1\n0:00:01,234 --> 0:00:04,567\nA\n\n2\n9:59:59,000 --> 10:00:01,000\nB\n"
+	tt := []struct {
+		name string
+		seek int
+		want string
+	}{
+		{
+			name: "from start",
+			want: "WEBVTT\n\n1\n00:00:01.234 --> 00:00:04.567\nA\n\n2\n09:59:59.000 --> 10:00:01.000\nB\n",
+		},
+		{
+			name: "after seek",
+			seek: 5,
+			want: "WEBVTT\n\n2\n09:59:54.000 --> 09:59:56.000\nB\n",
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := SubtitlesReaderForPlayback(strings.NewReader(srt), ".srt", tc.seek)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // Captions are converted again after a seek, so ties must not change them.
 func TestShortLegacySRTAlwaysDecodesTheSame(t *testing.T) {
 	encoded, err := simplifiedchinese.GBK.NewEncoder().String("1\n00:00:01,000 --> 00:00:02,000\n你好，谢谢你。\n")
