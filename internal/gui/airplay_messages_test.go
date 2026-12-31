@@ -162,7 +162,7 @@ func TestAirPlayStringsTranslated(t *testing.T) {
 		t.Fatalf("found only %d lang.L keys; parser broken?", len(keys))
 	}
 	var enKeys []string
-	for _, code := range []string{"en", "zh", "zh_Hans", "zh_Hant"} {
+	for _, code := range []string{"en", "es", "zh", "zh_Hans", "zh_Hant"} {
 		t.Run(code, func(t *testing.T) {
 			raw, err := os.ReadFile("translations/" + code + ".json")
 			if err != nil {

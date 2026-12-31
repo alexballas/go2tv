@@ -186,10 +186,12 @@ func radioDisplayLanguage() language.Tag {
 	switch fyne.CurrentApp().Preferences().String("Language") {
 	case "English":
 		requested = language.English
+	case "Español":
+		requested = language.Spanish
 	case "中文(简体)":
 		requested = language.SimplifiedChinese
 	}
-	supported := []language.Tag{language.English, language.SimplifiedChinese, language.TraditionalChinese}
+	supported := []language.Tag{language.English, language.Spanish, language.SimplifiedChinese, language.TraditionalChinese}
 	_, index, _ := language.NewMatcher(supported).Match(requested)
 	return supported[index]
 }
