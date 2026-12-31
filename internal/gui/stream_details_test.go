@@ -3,7 +3,10 @@
 package gui
 
 import (
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/alexballas/refyne/v2/test"
 
@@ -24,17 +27,24 @@ func TestStreamDetailsFollowTheCast(t *testing.T) {
 	var probe streamDetailsProbe
 	check := func(want string) {
 		t.Helper()
-		if got := s.streamDetailsMarkup(t.Context(), &probe); got != want {
+		if got := rowsText(s.streamDetailsContent(t.Context(), &probe).rows); got != want {
 			t.Fatalf("got %q, want %q", got, want)
 		}
 	}
-	check("# Original\nvideo/mp4\n# Sent, converted by FFmpeg")
+	check("[warning] Converted by FFmpeg\nSubtitles: none\nContainer: video/mp4\nFFmpeg: converts\nWhy: Transcode is on")
 
 	// The next item needs no conversion; the same cast session goes on.
 	server.RemoveHandler("/movie.mkv")
 	server.AddHandler("/next.mp4", nil, nil, "next.mp4")
 	s.playingMediaPath = "next.mp4"
-	check("# Sent without conversion\nvideo/mp4")
+	check("[success] Direct playback\nSubtitles: none\nContainer: video/mp4\nFFmpeg: not in use")
+
+	// Torrent captions show once the probe finds a text track.
+	server.AddHandler("/torrent-subtitles.json", nil, nil, nil)
+	probe.source = &utils.MediaStreams{Subtitles: []utils.SubtitleStream{{Bitmap: true}}}
+	check("[success] Direct playback\nSubtitles: none\nContainer: video/mp4\nFFmpeg: not in use")
+	probe.source.Subtitles[0].Bitmap = false
+	check("[success] Direct playback\nSubtitles: separate track\nContainer: video/mp4\nFFmpeg: not in use")
 
 	s.SetMediaType("image/png")
 	check("")
@@ -46,7 +56,7 @@ func TestStreamDetailsHideWhenTheCastStops(t *testing.T) {
 	s := &FyneScreen{State: "Stopped", streamDetails: newStreamDetailsView()}
 	stopped := false
 	s.streamDetails.stop = func() { stopped = true }
-	s.streamDetails.show("# Sent without conversion\nMP4")
+	s.streamDetails.show(streamDetailsContent{rows: []streamDetailsRow{{value: "Direct playback"}}, rate: 1, rates: []float64{0, 1}})
 	if !s.streamDetails.card.Visible() {
 		t.Fatal("card hidden while casting")
 	}
@@ -56,41 +66,123 @@ func TestStreamDetailsHideWhenTheCastStops(t *testing.T) {
 	}
 }
 
-func TestStreamDetailsMarkup(t *testing.T) {
+func rowsText(rows []streamDetailsRow) string {
+	var lines []string
+	for _, row := range rows {
+		line := row.value
+		if row.mark != "" {
+			line = "[" + string(row.mark) + "] " + line
+		}
+		if row.label != "" {
+			line = row.label + ": " + line
+		}
+		if row.lines != "" {
+			line += "\n" + row.lines
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func TestStreamDetailsContent(t *testing.T) {
 	source := &utils.MediaStreams{
 		FormatNames: []string{"matroska", "webm"},
-		Video:       &utils.VideoStream{Codec: "hevc", Profile: "Main 10", Width: 3840, Height: 2160, FPS: 24000.0 / 1001, ColorTransfer: "smpte2084"},
-		Audio:       []utils.AudioStream{{Codec: "aac", Channels: 2, SampleRate: 44100}, {Codec: "ac3", Channels: 6, SampleRate: 48000, Default: true}},
+		Duration:    5025, Size: 3_250_000_000, BitRate: 5_174_000,
+		Subtitles: make([]utils.SubtitleStream, 2),
+		Video:     &utils.VideoStream{Codec: "hevc", Profile: "Main 10", Width: 3840, Height: 2160, FPS: 24000.0 / 1001, ColorTransfer: "smpte2084"},
+		Audio:     []utils.AudioStream{{Codec: "aac", Channels: 2, SampleRate: 44100}, {Codec: "ac3", Channels: 6, SampleRate: 48000, Default: true}},
 	}
-	const video = "MKV/WebM\nHEVC (H.265) Main 10 · 3840×2160 · 23.98 fps · HDR (PQ)\n"
+	output := utils.MediaStreams{
+		FormatNames: []string{"mpegts"},
+		Video:       &utils.VideoStream{Codec: "h264", Width: 1920, Height: 1080},
+		Audio:       []utils.AudioStream{{Codec: "aac", Channels: 2, SampleRate: 48000}},
+	}
+	const video = "HEVC (H.265) Main 10 · 3840×2160 · 23.98 fps · HDR (PQ)\n"
 	tt := []struct {
 		name    string
 		details streamDetails
 		want    string
 	}{
-		{"direct", streamDetails{source: source}, "# Sent without conversion\n" + video + "Dolby Digital (AC-3) · 5.1 · 48 kHz"},
-		{"direct without ffprobe", streamDetails{mediaType: "video/mp4"}, "# Sent without conversion\nvideo/mp4"},
-		{"conversion still starting", streamDetails{mediaType: "video/mp4", converted: true}, "# Original\nvideo/mp4\n# Sent, converted by FFmpeg"},
+		{
+			"direct", streamDetails{source: source, subtitles: nativeSubtitles},
+			"[success] Direct playback\nVideo: [success] Original\n" + video + "Audio: [success] Original\nDolby Digital (AC-3) · 5.1 · 48 kHz\n" +
+				"Subtitles: 2 in the file, the device chooses\nContainer: MKV/WebM\nContent bitrate: 5.2 Mb/s\nFFmpeg: not in use",
+		},
+		{
+			"direct without ffprobe", streamDetails{mediaType: "video/mp4", subtitles: nativeSubtitles},
+			"[success] Direct playback\nContainer: video/mp4\nFFmpeg: not in use",
+		},
+		{
+			"conversion still starting", streamDetails{source: &utils.MediaStreams{Audio: source.Audio[:1]}, converted: true},
+			"[warning] Converted by FFmpeg\nAudio: \nAAC · stereo · 44.1 kHz\nSubtitles: none\nFFmpeg: converts",
+		},
 		{
 			"converted with another audio track",
-			streamDetails{source: source, converted: true, sent: utils.TranscodeInfo{
-				Input: utils.MediaStreams{Audio: source.Audio[:1]},
-				Output: utils.MediaStreams{
-					FormatNames: []string{"mpegts"},
-					Video:       &utils.VideoStream{Codec: "h264", Width: 1920, Height: 1080},
-					Audio:       []utils.AudioStream{{Codec: "aac", Channels: 2, SampleRate: 48000}},
-				},
-				Encoder: "libx264", Bitrate: 8123, Speed: 2.31,
+			streamDetails{source: source, converted: true, reason: "audio track 1 was chosen", subtitles: "burned into the video (a.srt)", sent: utils.TranscodeInfo{
+				Input: utils.MediaStreams{Audio: source.Audio[:1]}, Output: output, Encoder: "h264_nvenc", Bitrate: 8123,
 			}},
-			"# Original\n" + video + "AAC · stereo · 44.1 kHz\n" +
-				"# Sent, converted by FFmpeg\nMPEG-TS\nH.264 · 1920×1080\nAAC · stereo · 48 kHz\nlibx264 · 8.1 Mb/s · speed 2.3×",
+			"[warning] Converted by FFmpeg\nVideo: [warning] Converted\n" + video + "→ H.264 · 1920×1080\n" +
+				"Audio: [warning] Converted\nAAC · stereo · 44.1 kHz\n→ AAC · stereo · 48 kHz\n" +
+				"Subtitles: burned into the video (a.srt)\nContainer: MKV/WebM → MPEG-TS\nContent bitrate: 5.2 Mb/s → 8.1 Mb/s\n" +
+				"FFmpeg: h264_nvenc (GPU)\nWhy: audio track 1 was chosen",
+		},
+		{
+			"video kept, audio converted",
+			streamDetails{converted: true, sent: utils.TranscodeInfo{
+				Input: utils.MediaStreams{Video: source.Video, Audio: source.Audio[1:]}, Output: utils.MediaStreams{Video: source.Video, Audio: output.Audio},
+			}},
+			"[warning] Converted by FFmpeg\nVideo: [success] Original\n" + video + "Audio: [warning] Converted\nDolby Digital (AC-3) · 5.1 · 48 kHz\n→ AAC · stereo · 48 kHz\n" +
+				"Subtitles: none\nFFmpeg: converts",
 		},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.details.markup(); got != tc.want {
+			if got := rowsText(tc.details.content().rows); got != tc.want {
 				t.Fatalf("got:\n%s\nwant:\n%s", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestStreamDetailsMoreLines(t *testing.T) {
+	d := streamDetails{
+		source: &utils.MediaStreams{Duration: 5025, Size: 3_250_000_000}, converted: true,
+		sent: utils.TranscodeInfo{Speed: 2.31, Duplicated: 4},
+	}
+	want := "Duration: 01:23:45\nFile size: 3.25 GB\nConversion speed: 2.3×\nFrames repeated or dropped converting: 4 / 0\nFrames dropped by the device: not reported"
+	if got := d.content().more; got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestNetworkRate(t *testing.T) {
+	server, next := httphandlers.NewServer("127.0.0.1:0"), httphandlers.NewServer("127.0.0.1:0")
+	start := time.Now()
+	var rate networkRate
+	at := func(server *httphandlers.HTTPserver, second int, sent int64) (float64, []float64) {
+		return rate.update(server, sent, start.Add(time.Duration(second)*time.Second))
+	}
+	if got, _ := at(server, 0, 1_000_000); got >= 0 {
+		t.Fatalf("one sample: %v, want unknown", got)
+	}
+	if got, _ := at(server, 1, 2_000_000); got != 8 {
+		t.Fatalf("1 MB in 1 s: %v Mb/s, want 8", got)
+	}
+	// A device with a full buffer stops reading.
+	for second := 2; second <= 5; second++ {
+		at(server, second, 2_000_000)
+	}
+	if got, rates := at(server, 6, 2_000_000); got != 0 || !slices.Equal(rates, []float64{8, 0, 0, 0, 0, 0}) {
+		t.Fatalf("idle for the whole window: %v, rates %v", got, rates)
+	}
+	for second := 7; second <= 90; second++ {
+		at(server, second, 2_000_000)
+	}
+	if _, rates := at(server, 91, 2_000_000); len(rates) != networkChartPoints || slices.Max(rates) != 0 {
+		t.Fatalf("after 90 s: %v, want the last %d", rates, networkChartPoints)
+	}
+	// A seek may start another server, counting from zero.
+	if got, _ := at(next, 92, 500_000); got >= 0 {
+		t.Fatalf("new server: %v, want unknown", got)
 	}
 }

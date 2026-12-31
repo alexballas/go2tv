@@ -36,9 +36,10 @@ func TestTranscodeStatsParsesFFmpegOutput(t *testing.T) {
 		name, stderr         string
 		inAudio, outVideo    string
 		encoder              string
-		copied               bool
+		copied, audioCopied  bool
 		outWidth, inChannels int
 		bitrate, speed       float64
+		duplicated, dropped  int
 	}{
 		{
 			name: "transcode of the second audio track",
@@ -49,7 +50,8 @@ Output #0, mpegts, to 'pipe:1':
   Stream #0:0: Video: h264, yuv420p(tv, progressive), 1920x1080 [SAR 1:1 DAR 16:9], q=2-31, 23.98 fps, 90k tbn
   Stream #0:1(spa): Audio: aac (LC), 44100 Hz, stereo, fltp, 128 kb/s
 frame=    0 fps=0.0 q=0.0 size=       0kB time=00:00:00.00 bitrate=N/A speed=   0x    ` + "\r" +
-				`frame=   32 fps=0.0 q=28.0 size=      97kB time=00:00:03.39 bitrate= 233.8kbits/s speed=5.55x    ` + "\r",
+				`frame=   32 fps=0.0 q=28.0 size=      97kB time=00:00:03.39 bitrate= 233.8kbits/s dup=3 drop=1 speed=5.55x    ` + "\r",
+			duplicated: 3, dropped: 1,
 			inAudio: "aac", inChannels: 1, outVideo: "h264", outWidth: 1920, encoder: "h264_nvenc", bitrate: 233.8, speed: 5.55,
 		},
 		{
@@ -62,7 +64,7 @@ Output #0, hls, to 'stream.m3u8':
   Stream #0:0: Video: h264, yuv420p(tv, progressive), 1280x720, q=2-31, 23.98 fps, 24k tbn
   Stream #0:1(eng): Audio: ac3, 48000 Hz, 5.1(side), fltp, 448 kb/s (default)
 `,
-			inAudio: "ac3", inChannels: 6, outVideo: "h264", outWidth: 1280, encoder: "libx264",
+			inAudio: "ac3", inChannels: 6, outVideo: "h264", outWidth: 1280, encoder: "libx264", audioCopied: true,
 		},
 		{
 			name: "remux prints its mapping last",
@@ -73,7 +75,7 @@ Stream mapping:
   Stream #0:0 -> #0:0 (copy)
   Stream #0:1 -> #0:1 (copy)
 `,
-			inAudio: "ac3", inChannels: 6, outVideo: "hevc", outWidth: 3840, copied: true,
+			inAudio: "ac3", inChannels: 6, outVideo: "hevc", outWidth: 3840, copied: true, audioCopied: true,
 		},
 	}
 	for _, tc := range tt {
@@ -89,7 +91,7 @@ Stream mapping:
 			if out.Video == nil || out.Video.Codec != tc.outVideo || out.Video.Width != tc.outWidth || len(out.Audio) != 1 {
 				t.Fatalf("output = %+v %+v", out.Video, out.Audio)
 			}
-			if info.Encoder != tc.encoder || info.Copied != tc.copied || info.Bitrate != tc.bitrate || info.Speed != tc.speed {
+			if info.Encoder != tc.encoder || info.Copied != tc.copied || info.AudioCopied != tc.audioCopied || info.Bitrate != tc.bitrate || info.Speed != tc.speed || info.Duplicated != tc.duplicated || info.Dropped != tc.dropped {
 				t.Fatalf("info = %+v", info)
 			}
 		})

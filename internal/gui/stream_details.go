@@ -3,21 +3,27 @@
 package gui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/alexballas/refyne/v2"
+	"github.com/alexballas/refyne/v2/canvas"
+	"github.com/alexballas/refyne/v2/container"
 	"github.com/alexballas/refyne/v2/lang"
+	"github.com/alexballas/refyne/v2/layout"
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
 
 	"go2tv.app/go2tv/v3/airplaymedia"
 	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/httphandlers"
 	"go2tv.app/go2tv/v3/internal/mediasource"
 	"go2tv.app/go2tv/v3/utils"
 )
@@ -27,26 +33,68 @@ const streamDetailsInterval = time.Second
 // streamDetailsView is the card showing the format of the running cast. Its
 // fields belong to the UI thread.
 type streamDetailsView struct {
-	card *widget.Card
-	text *widget.RichText
-	stop context.CancelFunc
+	card  *widget.Card
+	text  *widget.RichText
+	rows  []streamDetailsRow // in text
+	more  *widget.Label      // collapsed until asked for
+	net   *fyne.Container    // hidden when nothing is served
+	rate  *widget.Label
+	chart *networkChart
+	stop  context.CancelFunc
 }
 
 // streamDetails is what one cast sends. Go2TV cannot see what the device
 // decodes, only what it is given.
 type streamDetails struct {
 	source    *utils.MediaStreams // nil until known
-	mediaType string              // stands in for an unknown source sent as-is
+	mediaType string              // stands in for an unknown source
 	converted bool
 	sent      utils.TranscodeInfo
+	reason    string // why it is converted, "" when unknown
+	subtitles string
+	// torrent: subtitles only holds if the source has a text track.
+	torrent bool
+}
+
+// streamDetailsRow is a bold label and value, with lines below.
+type streamDetailsRow struct {
+	label string
+	mark  fyne.ThemeColorName // dot before value: untouched or changed; "" for none
+	value string
+	lines string
+}
+
+const (
+	markOriginal = theme.ColorNameSuccess
+	markChanged  = theme.ColorNameWarning
+)
+
+// streamDetailsContent fills the card; without rows it hides.
+type streamDetailsContent struct {
+	rows []streamDetailsRow
+	more string
+	// rate is the current transfer in Mb/s, negative when nothing is served;
+	// rates has one per second.
+	rate  float64
+	rates []float64
 }
 
 func newStreamDetailsView() *streamDetailsView {
-	text := widget.NewRichText()
-	text.Wrapping = fyne.TextWrapWord
-	card := widget.NewCard(lang.L("Stream Details"), "", text)
-	card.Hide()
-	return &streamDetailsView{card: card, text: text}
+	label := func(text string) *widget.Label {
+		l := widget.NewLabel(text)
+		l.Wrapping, l.SizeName = fyne.TextWrapWord, theme.SizeNameCaptionText
+		return l
+	}
+	v := &streamDetailsView{text: widget.NewRichText(), more: label(""), rate: label(""), chart: newNetworkChart()}
+	v.text.Wrapping = fyne.TextWrapWord
+	title := label(lang.L("Transfer to the device"))
+	title.TextStyle.Bold = true
+	v.net = container.New(layout.NewCustomPaddedVBoxLayout(0), title, container.New(layout.NewCustomPaddedLayout(0, 0, theme.InnerPadding(), theme.InnerPadding()), v.chart.box), v.rate,
+		label(lang.L("The device may fetch in bursts to fill its buffer: peaks and pauses are normal.")))
+	v.card = widget.NewCard(lang.L("Stream Details"), "", container.New(layout.NewCustomPaddedVBoxLayout(0), v.text, v.net,
+		widget.NewAccordion(widget.NewAccordionItem(lang.L("More details"), v.more))))
+	v.card.Hide()
+	return v
 }
 
 // refreshStreamDetails follows the cast while one plays. UI thread only.
@@ -83,16 +131,13 @@ func (s *FyneScreen) watchStreamDetails(ctx context.Context, view *streamDetails
 	tick := time.NewTicker(streamDetailsInterval)
 	defer tick.Stop()
 	var probe streamDetailsProbe
-	shown := ""
 	for {
-		if text := s.streamDetailsMarkup(ctx, &probe); text != shown {
-			shown = text
-			fyne.Do(func() {
-				if ctx.Err() == nil {
-					view.show(text)
-				}
-			})
-		}
+		content := s.streamDetailsContent(ctx, &probe)
+		fyne.Do(func() {
+			if ctx.Err() == nil {
+				view.show(content)
+			}
+		})
 		select {
 		case <-ctx.Done():
 			return
@@ -101,18 +146,25 @@ func (s *FyneScreen) watchStreamDetails(ctx context.Context, view *streamDetails
 	}
 }
 
-// streamDetailsProbe keeps the format of the last media probed.
+// streamDetailsProbe keeps what is read once per media.
 type streamDetailsProbe struct {
 	path   string
 	source *utils.MediaStreams
+	// compat: go2tv turned Transcode on for a Chromecast. Kept from the start,
+	// as selecting other media resets it.
+	compat bool
+	rate   networkRate
 }
 
-// streamDetailsMarkup is the text for what plays now, "" for none. It probes
-// media once, when the cast moves on to it.
-func (s *FyneScreen) streamDetailsMarkup(ctx context.Context, probe *streamDetailsProbe) string {
+// streamDetailsContent describes what plays now. It probes media once,
+// when the cast moves on to it.
+func (s *FyneScreen) streamDetailsContent(ctx context.Context, probe *streamDetailsProbe) streamDetailsContent {
 	details, path, ok := s.currentStreamDetails()
 	if ok && path != probe.path {
-		*probe = streamDetailsProbe{path: path}
+		s.audio.mu.Lock()
+		compat := s.audio.compatTranscode
+		s.audio.mu.Unlock()
+		*probe = streamDetailsProbe{path: path, compat: compat, rate: probe.rate}
 		// FFmpeg already describes a URL it converts: do not open it twice.
 		if !details.converted || !isRemoteMedia(path) {
 			probe.source = s.probeStreamDetails(ctx, path)
@@ -121,29 +173,155 @@ func (s *FyneScreen) streamDetailsMarkup(ctx context.Context, probe *streamDetai
 		}
 	}
 	if !ok {
-		return ""
+		return streamDetailsContent{}
 	}
 	if path == probe.path {
 		details.source = probe.source
+		if probe.compat && details.reason == lang.L("Transcode is on") {
+			details.reason = lang.L("the Chromecast cannot play the original")
+		}
 	}
-	return details.markup()
+	server := s.currentHTTPServer()
+	content := details.content()
+	content.rate, content.rates = probe.rate.update(server, server.SentBytes(), time.Now())
+	return content
 }
 
-// show renders lines of markup; "# " starts a heading. Empty hides the card.
-func (v *streamDetailsView) show(markup string) {
-	if markup == "" {
+const (
+	// networkRateWindow evens out devices that fetch in bursts.
+	networkRateWindow  = 5 * time.Second
+	networkChartPoints = 60 // one per streamDetailsInterval
+)
+
+// networkRate follows what a server sent.
+type networkRate struct {
+	server  *httphandlers.HTTPserver
+	samples []networkSample
+}
+
+type networkSample struct {
+	at   time.Time
+	sent int64
+}
+
+// update returns the Mb/s of the last networkRateWindow, negative without a
+// server that sent anything, and those between samples.
+func (r *networkRate) update(server *httphandlers.HTTPserver, sent int64, now time.Time) (float64, []float64) {
+	if server != r.server {
+		*r = networkRate{server: server}
+	}
+	r.samples = append(r.samples, networkSample{now, sent})
+	if len(r.samples) > networkChartPoints+1 {
+		r.samples = r.samples[1:]
+	}
+	if server == nil || sent == 0 || len(r.samples) < 2 {
+		return -1, nil
+	}
+	var rates []float64
+	for i, sample := range r.samples[1:] {
+		rates = append(rates, sample.rateSince(r.samples[i]))
+	}
+	// From the last sample before the window.
+	first := slices.IndexFunc(r.samples, func(s networkSample) bool { return now.Sub(s.at) < networkRateWindow })
+	return networkSample{now, sent}.rateSince(r.samples[max(first-1, 0)]), rates
+}
+
+func (s networkSample) rateSince(before networkSample) float64 {
+	elapsed := s.at.Sub(before.at).Seconds()
+	if elapsed <= 0 {
+		return 0
+	}
+	return float64(s.sent-before.sent) * 8 / 1e6 / elapsed
+}
+
+// networkChart draws a bar per second, the latest at the right.
+type networkChart struct {
+	box  *fyne.Container
+	bars []*canvas.Rectangle
+	base *canvas.Rectangle
+	rate []float64
+	peak float64
+}
+
+func newNetworkChart() *networkChart {
+	c := &networkChart{base: canvas.NewRectangle(nil)}
+	c.box = container.New(c, c.base)
+	for range networkChartPoints {
+		bar := canvas.NewRectangle(nil)
+		c.bars = append(c.bars, bar)
+		c.box.Add(bar)
+	}
+	return c
+}
+
+func (c *networkChart) MinSize([]fyne.CanvasObject) fyne.Size { return fyne.NewSize(120, 40) }
+
+func (c *networkChart) Layout(_ []fyne.CanvasObject, size fyne.Size) {
+	step := size.Width / networkChartPoints
+	c.base.Move(fyne.NewPos(0, size.Height-1))
+	c.base.Resize(fyne.NewSize(size.Width, 1))
+	for i, bar := range c.bars {
+		height := float32(0)
+		if at := i - networkChartPoints + len(c.rate); at >= 0 && c.peak > 0 {
+			height = (size.Height - 1) * float32(c.rate[at]/c.peak)
+		}
+		bar.Move(fyne.NewPos(step*float32(i), size.Height-1-height))
+		bar.Resize(fyne.NewSize(max(step-1, 1), height))
+	}
+}
+
+func (c *networkChart) show(rates []float64) {
+	c.rate, c.peak = rates, slices.Max(rates)
+	c.base.FillColor = theme.Color(theme.ColorNameSeparator)
+	for _, bar := range c.bars {
+		bar.FillColor = theme.Color(theme.ColorNamePrimary)
+	}
+	c.box.Refresh()
+}
+
+func (v *streamDetailsView) show(content streamDetailsContent) {
+	if len(content.rows) == 0 {
 		v.card.Hide()
 		return
 	}
-	v.text.Segments = nil
-	for block := range strings.SplitSeq(markup, "\n# ") {
-		heading, body, _ := strings.Cut(strings.TrimPrefix(block, "# "), "\n")
-		v.text.Segments = append(v.text.Segments,
-			&widget.TextSegment{Text: heading, Style: widget.RichTextStyle{TextStyle: fyne.TextStyle{Bold: true}, SizeName: theme.SizeNameCaptionText}},
-			&widget.TextSegment{Text: body, Style: widget.RichTextStyle{SizeName: theme.SizeNameCaptionText}})
+	if !slices.Equal(v.rows, content.rows) {
+		v.rows = content.rows
+		v.text.Segments = streamDetailsSegments(content.rows)
+		v.text.Refresh()
 	}
-	v.text.Refresh()
+	if v.more.Text != content.more {
+		v.more.SetText(content.more)
+	}
+	if content.rate < 0 {
+		v.net.Hide()
+	} else {
+		v.chart.show(content.rates)
+		v.rate.SetText(fmt.Sprintf(lang.L("Now %s · peak %s in 60 s"), rateName(content.rate), rateName(v.chart.peak)))
+		v.net.Show()
+	}
 	v.card.Show()
+}
+
+func streamDetailsSegments(rows []streamDetailsRow) []widget.RichTextSegment {
+	var segments []widget.RichTextSegment
+	add := func(text string, style widget.RichTextStyle) {
+		style.SizeName = theme.SizeNameCaptionText
+		segments = append(segments, &widget.TextSegment{Text: text, Style: style})
+	}
+	for _, row := range rows {
+		if row.label != "" {
+			add(row.label+"  ", widget.RichTextStyle{Inline: true, TextStyle: fyne.TextStyle{Bold: true}})
+		}
+		if row.mark != "" {
+			add("● ", widget.RichTextStyle{Inline: true, ColorName: row.mark})
+		}
+		text := row.value
+		if row.lines != "" {
+			text += "\n" + row.lines
+		}
+		add(text, widget.RichTextStyle{})
+	}
+	return segments
 }
 
 func isRemoteMedia(path string) bool {
@@ -184,6 +362,12 @@ func (s *FyneScreen) currentStreamDetails() (d streamDetails, path string, ok bo
 			return d, path, false
 		}
 		d.sent, d.converted = airplaySentDetails(media)
+		switch {
+		case media.Decision.Burn:
+			d.subtitles = lang.L("burned into the video")
+		case media.SubtitleTrack >= 0:
+			d.subtitles = lang.L("separate track")
+		}
 	case devices.DeviceTypeDLNA:
 		s.dlnaQueueMu.Lock()
 		server, payload := s.httpserver, s.tvdata
@@ -193,10 +377,70 @@ func (s *FyneScreen) currentStreamDetails() (d streamDetails, path string, ok bo
 		}
 		path = payload.MediaPath
 		d.sent, d.converted = server.TranscodeInfo(payload.MediaURL)
+		opts := payload.TranscodeOptionsSnapshot()
+		d.reason = conversionReason(opts, s.Screencast)
+		switch {
+		case d.converted:
+			d.subtitles, d.torrent = burnedSubtitles(opts)
+		case opts.SubsPath != "":
+			d.subtitles = lang.L("separate file") + subtitleFileName(opts.SubsPath)
+		case !payload.HideEmbeddedSubtitles:
+			// Named in text once the probe finds any.
+			d.subtitles = nativeSubtitles
+		}
 	default:
-		d.sent, d.converted = s.currentHTTPServer().TranscodeInfo("")
+		server := s.currentHTTPServer()
+		d.sent, d.converted = server.TranscodeInfo("")
+		opts, track := server.ChromecastSubtitles()
+		if d.converted && opts != nil {
+			d.reason = conversionReason(opts, s.Screencast)
+			d.subtitles, d.torrent = burnedSubtitles(opts)
+		}
+		if track != "" {
+			d.subtitles, d.torrent = lang.L("separate track"), track != "/subtitles.vtt"
+		}
 	}
 	return d, path, true
+}
+
+// nativeSubtitles leaves the choice of the file's own subtitles to the device.
+const nativeSubtitles = "native"
+
+// conversionReason tells what asked for a conversion. A capture has no
+// original to send.
+func conversionReason(opts *utils.TranscodeOptions, screencast bool) string {
+	switch {
+	case screencast:
+		return ""
+	case opts.AudioTrack > 0:
+		return fmt.Sprintf(lang.L("audio track %d was chosen"), opts.AudioTrack)
+	default:
+		return lang.L("Transcode is on")
+	}
+}
+
+func burnedSubtitles(opts *utils.TranscodeOptions) (subtitles string, torrent bool) {
+	switch {
+	case opts.AudioOnly:
+		return "", false
+	case opts.SubsPath != "":
+		return lang.L("burned into the video") + subtitleFileName(opts.SubsPath), false
+	case opts.EmbeddedSubtitle != nil:
+		return lang.L("burned into the video"), false
+	case opts.TorrentSource != nil:
+		return lang.L("burned into the video"), true
+	default:
+		return "", false
+	}
+}
+
+// subtitleFileName is " (movie.srt)", or "" for a track extracted to a
+// temporary file, whose name says nothing.
+func subtitleFileName(path string) string {
+	if strings.HasPrefix(path, os.TempDir()) {
+		return ""
+	}
+	return " (" + filepath.Base(path) + ")"
 }
 
 func airplaySentDetails(media *airplaymedia.Prepared) (info utils.TranscodeInfo, converted bool) {
@@ -212,87 +456,176 @@ func airplaySentDetails(media *airplaymedia.Prepared) (info utils.TranscodeInfo,
 	return info, media.Form != airplaymedia.FormDirectFile && media.Form != airplaymedia.FormDirectURL
 }
 
-// markup is the text of the card, see streamDetailsView.show.
-func (d streamDetails) markup() string {
-	source := d.source
-	switch input := d.sent.Input; {
-	case source == nil && (input.Video != nil || len(input.Audio) > 0):
+// content describes the cast, but for the transfer.
+func (d streamDetails) content() streamDetailsContent {
+	source := &utils.MediaStreams{}
+	if d.source != nil {
+		*source = *d.source
+	} else if input := d.sent.Input; input.Video != nil || len(input.Audio) > 0 {
 		source = &input
-	case source != nil && len(input.Audio) > 0:
+	}
+	if len(d.sent.Input.Audio) > 0 {
 		// The track FFmpeg reads, not the default one.
-		used := *source
-		used.Audio = input.Audio
-		source = &used
+		source.Audio = d.sent.Input.Audio
 	}
-	var original []string
+	sent := d.sent.Output
+	var rows []streamDetailsRow
 	switch {
-	case source != nil:
-		original = streamLines(source)
-	case d.mediaType != "":
-		original = []string{d.mediaType}
+	case !d.converted:
+		sent = *source
+		rows = append(rows, streamDetailsRow{mark: markOriginal, value: lang.L("Direct playback")})
+	case d.sent.Copied:
+		rows = append(rows, streamDetailsRow{mark: markOriginal, value: lang.L("Repackaged without re-encoding")})
+	default:
+		rows = append(rows, streamDetailsRow{mark: markChanged, value: lang.L("Converted by FFmpeg")})
 	}
-	if !d.converted {
-		return strings.Join(append([]string{"# " + lang.L("Sent without conversion")}, original...), "\n")
+	known := !d.converted || d.sent.Known()
+	stream := func(label, from, to string, kept bool) {
+		row := streamDetailsRow{label: label, lines: from}
+		switch {
+		case from == "" && to == "":
+			return
+		case !known:
+		case kept:
+			row.mark, row.value, row.lines = markOriginal, lang.L("Original"), cmp.Or(from, to)
+		case to == "":
+			row.value = lang.L("not sent")
+		default:
+			row.mark, row.value = markChanged, lang.L("Converted")
+			row.lines = strings.TrimPrefix(from+"\n→ "+to, "\n")
+		}
+		rows = append(rows, row)
 	}
-	var lines []string
-	if len(original) > 0 {
-		lines = append(append(lines, "# "+lang.L("Original")), original...)
+	video, audio := videoName(sent.Video), audioName(sent.Audio)
+	stream(lang.L("Video"), videoName(source.Video), video, !d.converted || video != "" && d.sent.Encoder == "")
+	stream(lang.L("Audio"), audioName(source.Audio), audio, !d.converted || d.sent.Copied || d.sent.AudioCopied)
+
+	add := func(label, value string) {
+		if value != "" {
+			rows = append(rows, streamDetailsRow{label: label, value: value})
+		}
 	}
-	heading := lang.L("Sent, converted by FFmpeg")
-	if d.sent.Copied {
-		heading = lang.L("Sent, repackaged without re-encoding")
+	add(lang.L("Subtitles"), d.subtitlesName())
+	add(lang.L("Container"), changeName(cmp.Or(containerName(source.FormatNames), d.mediaType), containerName(sent.FormatNames)))
+	var from, to string
+	if source.BitRate > 0 {
+		from = rateName(float64(source.BitRate) / 1e6)
 	}
-	lines = append(lines, "# "+heading)
-	if d.sent.Known() {
-		lines = append(lines, streamLines(&d.sent.Output)...)
+	if d.converted && d.sent.Bitrate > 0 {
+		to = rateName(d.sent.Bitrate / 1000)
 	}
-	var work []string
-	if d.sent.Encoder != "" {
-		work = append(work, d.sent.Encoder)
+	add(lang.L("Content bitrate"), changeName(from, to))
+	ffmpeg := streamDetailsRow{label: "FFmpeg", value: lang.L("not in use")}
+	switch {
+	case d.sent.Copied:
+		ffmpeg.value = lang.L("only repackages")
+	case d.converted && d.sent.Encoder != "":
+		ffmpeg.value = encoderName(d.sent.Encoder)
+	case d.converted:
+		ffmpeg.value = lang.L("converts")
 	}
-	if d.sent.Bitrate > 0 {
-		work = append(work, fmt.Sprintf("%.1f Mb/s", d.sent.Bitrate/1000))
+	if d.converted && d.reason != "" {
+		ffmpeg.lines = fmt.Sprintf(lang.L("Why: %s"), d.reason)
 	}
-	if d.sent.Speed > 0 {
-		work = append(work, fmt.Sprintf(lang.L("speed %.1f×"), d.sent.Speed))
-	}
-	if len(work) > 0 {
-		lines = append(lines, strings.Join(work, " · "))
-	}
-	return strings.Join(lines, "\n")
+	return streamDetailsContent{rows: append(rows, ffmpeg), more: strings.Join(d.moreLines(), "\n"), rate: -1}
 }
 
-// streamLines names container, video and audio, a line each.
-func streamLines(m *utils.MediaStreams) []string {
+// changeName is "from → to", or the only one there is.
+func changeName(from, to string) string {
+	if from == "" || to == "" || from == to {
+		return cmp.Or(from, to)
+	}
+	return from + " → " + to
+}
+
+// subtitlesName is "" while unknown.
+func (d streamDetails) subtitlesName() string {
+	switch {
+	case d.source == nil && (d.torrent || d.subtitles == nativeSubtitles):
+		return ""
+	case d.torrent && !slices.ContainsFunc(d.source.Subtitles, func(s utils.SubtitleStream) bool { return !s.Bitmap }):
+		return lang.L("none")
+	case d.subtitles == nativeSubtitles && len(d.source.Subtitles) > 0:
+		return fmt.Sprintf(lang.L("%d in the file, the device chooses"), len(d.source.Subtitles))
+	case d.subtitles == "", d.subtitles == nativeSubtitles:
+		return lang.L("none")
+	default:
+		return d.subtitles
+	}
+}
+
+func (d streamDetails) moreLines() []string {
 	var lines []string
-	if name := containerName(m.FormatNames); name != "" {
-		lines = append(lines, name)
-	}
-	if v := m.Video; v != nil {
-		parts := []string{strings.TrimSpace(codecName(v.Codec) + " " + v.Profile)}
-		if v.Width > 0 && v.Height > 0 {
-			parts = append(parts, fmt.Sprintf("%d×%d", v.Width, v.Height))
+	add := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+	if m := d.source; m != nil {
+		if m.Duration > 0 {
+			add(lang.L("Duration: %s"), utils.SecondsToClockTime(int(math.Round(m.Duration))))
 		}
-		if v.FPS > 0 {
-			parts = append(parts, fmt.Sprintf("%g fps", math.Round(v.FPS*100)/100))
+		if m.Size > 0 {
+			add(lang.L("File size: %s"), sizeName(m.Size))
 		}
-		switch {
-		case v.DVProfile > 0:
-			parts = append(parts, "Dolby Vision")
-		case v.ColorTransfer == "arib-std-b67":
-			parts = append(parts, "HDR (HLG)")
-		case v.HDR():
-			parts = append(parts, "HDR (PQ)")
+	}
+	if d.converted {
+		if d.sent.Speed > 0 {
+			add(lang.L("Conversion speed: %s"), fmt.Sprintf("%.1f×", d.sent.Speed))
 		}
-		lines = append(lines, strings.Join(parts, " · "))
+		if d.sent.Duplicated > 0 || d.sent.Dropped > 0 {
+			add(lang.L("Frames repeated or dropped converting: %s"), fmt.Sprintf("%d / %d", d.sent.Duplicated, d.sent.Dropped))
+		}
 	}
-	if len(m.Audio) == 0 {
-		return lines
+	return append(lines, lang.L("Frames dropped by the device: not reported"))
+}
+
+func rateName(mbps float64) string { return fmt.Sprintf("%.1f Mb/s", mbps) }
+
+func sizeName(size int64) string {
+	if size >= 1e9 {
+		return fmt.Sprintf("%.2f GB", float64(size)/1e9)
 	}
-	audio := m.Audio[0]
-	if i := slices.IndexFunc(m.Audio, func(a utils.AudioStream) bool { return a.Default }); i >= 0 {
-		audio = m.Audio[i]
+	return fmt.Sprintf("%.1f MB", float64(size)/1e6)
+}
+
+// encoderName adds where FFmpeg's encoder runs, when its name tells.
+func encoderName(encoder string) string {
+	_, api, _ := strings.Cut(encoder, "_")
+	switch api {
+	case "nvenc", "qsv", "vaapi", "amf", "videotoolbox", "vulkan":
+		return encoder + " (GPU)"
 	}
+	if strings.HasPrefix(encoder, "lib") {
+		return encoder + " (CPU)"
+	}
+	return encoder
+}
+
+func videoName(v *utils.VideoStream) string {
+	if v == nil {
+		return ""
+	}
+	parts := []string{strings.TrimSpace(codecName(v.Codec) + " " + v.Profile)}
+	if v.Width > 0 && v.Height > 0 {
+		parts = append(parts, fmt.Sprintf("%d×%d", v.Width, v.Height))
+	}
+	if v.FPS > 0 {
+		parts = append(parts, fmt.Sprintf("%g fps", math.Round(v.FPS*100)/100))
+	}
+	switch {
+	case v.DVProfile > 0:
+		parts = append(parts, "Dolby Vision")
+	case v.ColorTransfer == "arib-std-b67":
+		parts = append(parts, "HDR (HLG)")
+	case v.HDR():
+		parts = append(parts, "HDR (PQ)")
+	}
+	return strings.Join(parts, " · ")
+}
+
+// audioName names the default track, or the first.
+func audioName(tracks []utils.AudioStream) string {
+	if len(tracks) == 0 {
+		return ""
+	}
+	audio := tracks[max(0, slices.IndexFunc(tracks, func(a utils.AudioStream) bool { return a.Default }))]
 	parts := []string{codecName(audio.Codec)}
 	if name := channelsName(audio.Channels); name != "" {
 		parts = append(parts, name)
@@ -300,7 +633,7 @@ func streamLines(m *utils.MediaStreams) []string {
 	if audio.SampleRate > 0 {
 		parts = append(parts, fmt.Sprintf("%g kHz", float64(audio.SampleRate)/1000))
 	}
-	return append(lines, strings.Join(parts, " · "))
+	return strings.Join(parts, " · ")
 }
 
 // containerName is the usual name of ffprobe's format list, whose first entry

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go2tv.app/go2tv/v3/internal/mediasource"
@@ -41,6 +42,7 @@ type HTTPserver struct {
 	chromecastHLSSeq int
 	transcodes       map[string]*transcodeState
 	mu               sync.Mutex
+	sent             atomic.Int64
 }
 
 // handler holds the configuration for a registered media path.
@@ -283,6 +285,7 @@ func (s *HTTPserver) ServeMediaHandler() http.HandlerFunc {
 		// half-open socket; cancellation must still fail its pending writes,
 		// or the encoder copying into it can never be reaped.
 		defer FailWritesOnCancel(ctx, w)()
+		w = &sentWriter{ResponseWriter: w, sent: &s.sent}
 		requestPathLower := strings.ToLower(r.URL.Path)
 
 		// Add CORS headers for subtitle files (needed for Chromecast)

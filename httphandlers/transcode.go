@@ -86,6 +86,26 @@ func (s *HTTPserver) TranscodeInfo(mediaURL string) (info utils.TranscodeInfo, t
 	return info, transcoded
 }
 
+// ChromecastSubtitles returns the options of the transcode being served, which
+// name the subtitles it burns in, and which captions route is served, if any.
+func (s *HTTPserver) ChromecastSubtitles() (opts *utils.TranscodeOptions, track string) {
+	if s == nil {
+		return nil, ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for route, out := range s.handlers {
+		if out.transcode != nil {
+			opts = out.transcode
+		}
+		// internal/castsubtitles adds these.
+		if route == "/subtitles.vtt" || route == "/torrent-subtitles.json" {
+			track = route
+		}
+	}
+	return opts, track
+}
+
 // transcodeContext is the context of r for an encoder reporting to its route.
 func transcodeContext(r *http.Request) context.Context {
 	if state, _ := r.Context().Value(transcodeStateKey{}).(*transcodeState); state != nil {

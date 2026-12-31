@@ -21,9 +21,14 @@ type TranscodeInfo struct {
 	Encoder string
 	// Copied reports streams repackaged without re-encoding any of them.
 	Copied bool
+	// AudioCopied reports the same of audio alone.
+	AudioCopied bool
 	// Bitrate (kb/s, average so far) and Speed (1 = real time) are 0 when
 	// FFmpeg does not report them, as for HLS.
 	Bitrate, Speed float64
+	// Duplicated and Dropped count video frames FFmpeg repeated or left out
+	// to keep the output frame rate; it only reports them once there are any.
+	Duplicated, Dropped int
 }
 
 // Known reports whether FFmpeg described its output yet.
@@ -91,6 +96,8 @@ var (
 	ffmpegFPS           = regexp.MustCompile(`, ([\d.]+) fps\b`)
 	ffmpegAudioFormat   = regexp.MustCompile(`, (\d+) Hz, ([^,]+)`)
 	ffmpegBitrate       = regexp.MustCompile(`bitrate=\s*([\d.]+)kbits/s`)
+	ffmpegDuplicated    = regexp.MustCompile(`dup=\s*(\d+)`)
+	ffmpegDropped       = regexp.MustCompile(`drop=\s*(\d+)`)
 	ffmpegSpeed         = regexp.MustCompile(`speed=\s*([\d.]+)x`)
 )
 
@@ -114,6 +121,7 @@ type transcodeStatsParser struct {
 	used                 map[string]bool   // mapped input streams
 	encoders             map[string]string // by output stream; "copy" for copies
 	bitrate, speed       float64
+	duplicated, dropped  int
 	inputOrder, outOrder []string
 }
 
@@ -144,6 +152,7 @@ func (p *transcodeStatsParser) parse(line string) {
 		p.parseStream(line)
 	case strings.Contains(line, "speed="):
 		p.bitrate, p.speed = matchFloat(ffmpegBitrate, line), matchFloat(ffmpegSpeed, line)
+		p.duplicated, p.dropped = int(matchFloat(ffmpegDuplicated, line)), int(matchFloat(ffmpegDropped, line))
 	default:
 		return
 	}
@@ -187,7 +196,7 @@ func (p *transcodeStatsParser) parseStream(line string) {
 }
 
 func (p *transcodeStatsParser) info() TranscodeInfo {
-	info := TranscodeInfo{Bitrate: p.bitrate, Speed: p.speed}
+	info := TranscodeInfo{Bitrate: p.bitrate, Speed: p.speed, Duplicated: p.duplicated, Dropped: p.dropped}
 	info.Input.FormatNames = strings.Split(p.inFormat, ",")
 	info.Output.FormatNames = strings.Split(p.outFormat, ",")
 	for _, id := range p.inputOrder {
@@ -200,6 +209,9 @@ func (p *transcodeStatsParser) info() TranscodeInfo {
 		info.Output.add(stream)
 		if encoder := p.encoders[id]; stream.video != nil && encoder != "copy" {
 			info.Encoder = encoder
+		}
+		if stream.audio != nil {
+			info.AudioCopied = p.encoders[id] == "copy"
 		}
 	}
 	encoders := slices.Collect(maps.Values(p.encoders))
