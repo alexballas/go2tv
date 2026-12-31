@@ -262,6 +262,8 @@ func TestSRTToWebVTTLooseTimes(t *testing.T) {
 		{name: "one-digit minutes and seconds", timing: "0:0:1,234 --> 0:1:4,567", want: "00:00:01.234 --> 00:01:04.567"},
 		{name: "no hours", timing: "01:10,500 --> 01:12,000", want: "00:01:10.500 --> 00:01:12.000"},
 		{name: "60 seconds", timing: "00:00:59,000 --> 00:00:60,000", want: "00:00:59.000 --> 00:01:00.000"},
+		{name: "space after the comma", timing: "00:00:10, 500 --> 00:00:12, 500", want: "00:00:10.500 --> 00:00:12.500"},
+		{name: "starts before the video", timing: "-00:00:01,000 --> 00:00:02,000", want: "00:00:00.000 --> 00:00:02.000"},
 		{name: "position after times", timing: "0:00:10,50-->0:00:12,50 X1:100 X2:200", want: "00:00:10.500 --> 00:00:12.500 X1:100 X2:200"},
 	}
 	for _, tc := range tt {

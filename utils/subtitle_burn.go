@@ -9,9 +9,11 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"go2tv.app/go2tv/v3/internal/mediasource"
 )
@@ -153,7 +155,8 @@ func styledSubtitlePath(path string) bool {
 
 // utf8SubtitleFile returns path if FFmpeg can read the file as it is, or else a
 // temporary UTF-8 copy, which the caller removes. FFmpeg's own conversion needs
-// iconv, which some builds lack and which names charsets differently.
+// iconv, which some builds lack and which names charsets differently. SRT files
+// are also written strictly (strictSRT).
 func utf8SubtitleFile(path string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -164,8 +167,10 @@ func utf8SubtitleFile(path string) (string, error) {
 		return path, err
 	}
 	if len(bytes.TrimSpace(decoded)) == 0 {
-		// FFmpeg would fail to open it, and the cast with it.
 		return path, errors.New("empty subtitle file")
+	}
+	if strings.EqualFold(filepath.Ext(path), ".srt") {
+		decoded = strictSRT(decoded)
 	}
 	if bytes.Equal(decoded, data) {
 		return path, nil
@@ -180,6 +185,18 @@ func utf8SubtitleFile(path string) (string, error) {
 		return path, err
 	}
 	return file.Name(), nil
+}
+
+// ffmpegRefusesSubtitles reports captions FFmpeg cannot open: burning them would
+// end the cast. Any other trouble with the check is no refusal.
+func ffmpegRefusesSubtitles(ctx context.Context, ffmpegPath, path string) bool {
+	ctx, cancel := context.WithTimeout(ctx, mediaProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffmpegPath, "-v", "error", "-i", absLocalPath(path), "-map", "0:s:0", "-c", "copy", "-f", "null", "-")
+	setSysProcAttr(cmd)
+	cmd.WaitDelay = time.Second
+	var exit *exec.ExitError
+	return errors.As(cmd.Run(), &exit) && ctx.Err() == nil
 }
 
 // libass reads every file in fontsdir. Stage only adjacent fonts so a sidecar

@@ -476,17 +476,89 @@ func TestBurnedCaptionCharsetsWithFFmpeg(t *testing.T) {
 	}
 }
 
-// FFmpeg cannot open a subtitle file without text, which would end the cast.
-func TestBlankSubtitleFileIsNotBurned(t *testing.T) {
+// FFmpeg cannot open many loosely written SRT files, which would end the cast,
+// and misreads short fractions. Burned captions show when the track would.
+func TestLooselyWrittenSRTIsBurnedWithFFmpeg(t *testing.T) {
 	ffmpeg := requireFFmpeg(t)
-	subs := filepath.Join(t.TempDir(), "blank.srt")
-	if err := os.WriteFile(subs, []byte("\ufeff\r\n"), 0600); err != nil {
-		t.Fatal(err)
+	if !ffmpegFilterAvailable(ffmpeg, "subtitles") {
+		t.Skip("libass unavailable")
 	}
-	burn, err := prepareSubtitleBurn(t.Context(), &TranscodeOptions{FFmpegPath: ffmpeg, SubsPath: subs})
-	defer burn.cleanup()
-	if burn.enabled() != "" {
-		t.Fatalf("blank file burned with %q, error %v", burn.enabled(), err)
+	const wellWritten = "1\n00:00:01,600 --> 00:00:02,600\ntext\n"
+	tt := []struct{ name, srt, want string }{
+		{name: "no space around arrow", srt: "1\n00:00:01,600-->00:00:02,600\ntext\n"},
+		{name: "tabs around arrow", srt: "1\n00:00:01,600\t-->\t00:00:02,600\ntext\n"},
+		{name: "indented", srt: "1\n  00:00:01,600 --> 00:00:02,600\ntext\n"},
+		{name: "no hours", srt: "1\n00:01,600 --> 00:02,600\ntext\n"},
+		{name: "no fraction", srt: "1\n00:00:01 --> 00:00:02\ntext\n", want: "1\n00:00:01,000 --> 00:00:02,000\ntext\n"},
+		{name: "short fraction", srt: "1\n0:0:1,6 --> 0:0:2,6\ntext\n"},
+		{name: "Windows line ends", srt: "1\r\n00:00:01,600-->00:00:02,600\r\ntext\r\n"},
+		{name: "no cue numbers", srt: "00:00:01,600 --> 00:00:02,600\ntext\n"},
+		{name: "text before the first cue", srt: "Captions by somebody\n\n1\n00:00:01,600 --> 00:00:02,600\ntext\n"},
+		{name: "loose later cue", srt: "1\n00:00:00,000 --> 00:00:00,100\nfirst\n\n2\n00:00:01,600-->00:00:02,600\ntext\n", want: "1\n00:00:00,000 --> 00:00:00,100\nfirst\n\n2\n00:00:01,600 --> 00:00:02,600\ntext\n"},
+		{name: "space after the comma", srt: "1\n00:00:01, 600 --> 00:00:02, 600\ntext\n\n2\n00:00:02,700 --> 00:00:02,800\nlast\n", want: "1\n00:00:01,600 --> 00:00:02,600\ntext\n\n2\n00:00:02,700 --> 00:00:02,800\nlast\n"},
+		{name: "first cue starts before the video", srt: "1\n-00:00:01,000 --> 00:00:01,100\ntext\n\n2\n00:00:02,000 --> 00:00:02,600\nlast\n", want: "1\n00:00:00,000 --> 00:00:01,100\ntext\n\n2\n00:00:02,000 --> 00:00:02,600\nlast\n"},
+		{name: "line of spaces before the first cue", srt: " \n1\n00:00:01,600 --> 00:00:02,600\ntext\n"},
+		{name: "line of spaces after the cue number", srt: "1\n \n00:00:01,600 --> 00:00:02,600\ntext\n"},
+		{name: "numbers as captions without cue numbers", srt: "00:00:00,400 --> 00:00:01,100\n1984\n\n00:00:01,400 --> 00:00:02,100\ntext\n3 men\n\n00:00:02,400 --> 00:00:02,600\nlast\n",
+			want: "1\n00:00:00,400 --> 00:00:01,100\n1984\n\n2\n00:00:01,400 --> 00:00:02,100\ntext\n3 men\n\n3\n00:00:02,400 --> 00:00:02,600\nlast\n"},
+		{name: "WebVTT named srt", srt: "WEBVTT\n\n00:00:01.600 --> 00:00:02.600\ntext\n"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			render := func(srt string) []byte {
+				t.Helper()
+				path := filepath.Join(t.TempDir(), "captions.srt")
+				if err := os.WriteFile(path, []byte(srt), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				burn, err := prepareSubtitleBurn(t.Context(), &TranscodeOptions{FFmpegPath: ffmpeg, SubsPath: path, SubtitleSize: SubtitleSizeMedium})
+				defer burn.cleanup()
+				if err != nil {
+					t.Fatal(err)
+				}
+				// A frame every half second.
+				frames, err := exec.CommandContext(t.Context(), ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=c=black:size=320x180:rate=2:duration=3",
+					"-vf", burn.filter, "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1").Output()
+				if err != nil {
+					t.Fatalf("burn captions: %v", err)
+				}
+				return frames
+			}
+			want := render(cmp.Or(tc.want, wellWritten))
+			if slices.Max(want) < 150 {
+				t.Fatal("reference lacks captions")
+			}
+			if !bytes.Equal(render(tc.srt), want) {
+				t.Fatal("captions differ from a well written file")
+			}
+		})
+	}
+}
+
+// FFmpeg cannot open some subtitle files, which would end the cast.
+func TestUnreadableSubtitleFileIsNotBurned(t *testing.T) {
+	ffmpeg := requireFFmpeg(t)
+	if !ffmpegFilterAvailable(ffmpeg, "subtitles") {
+		t.Skip("libass unavailable")
+	}
+	tt := []struct{ name, file, content string }{
+		{name: "blank", file: "captions.srt", content: "\ufeff\r\n"},
+		{name: "web page", file: "captions.srt", content: "<!-- error --><html><body>404 Not Found</body></html>\n"},
+		{name: "unknown times", file: "captions.srt", content: "1\n00:00:01:000 --> 00:00:02:600\ntext\n"},
+		{name: "not ASS", file: "captions.ass", content: "404 Not Found\n"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			subs := filepath.Join(t.TempDir(), tc.file)
+			if err := os.WriteFile(subs, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			burn, err := prepareSubtitleBurn(t.Context(), &TranscodeOptions{FFmpegPath: ffmpeg, SubsPath: subs})
+			defer burn.cleanup()
+			if burn.enabled() != "" || err == nil {
+				t.Fatalf("burned with %q, error %v", burn.enabled(), err)
+			}
+		})
 	}
 }
 
