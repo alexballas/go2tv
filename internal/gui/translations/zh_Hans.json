@@ -196,7 +196,7 @@
     "Export diagnostics": "导出诊断信息",
     "Includes recent in-memory logs": "包含最近的内存日志",
     "Stop the session to edit network settings": "停止会话后可编辑网络设置",
-    "Start the session, then scan the code to open it": "启动会话后，扫描二维码即可打开",
+    "Start session first": "请先启动会话",
     "(unavailable)": "（不可用）",
     "Starts a separate Web UI session with its own playlist, device selection, and playback. While it runs, the main Go2TV tab is replaced by a session status view.": "启动一个独立的 Web UI 会话，拥有自己的播放列表、设备选择和播放状态。会话运行期间，Go2TV 主标签页将替换为会话状态视图。",
     "Only selected folders are visible. Local-network mode uses trusted-LAN HTTP without TLS. Do not expose it to untrusted networks.": "仅所选文件夹可见。局域网模式使用不加密的 HTTP，请勿暴露到不受信任的网络。",

@@ -165,7 +165,8 @@ func TestRemoteWebSessionDialogQRCodeFollowsNetworkSettings(t *testing.T) {
 	exposure := findRemoteDialogObject(overlay, func(s *widget.Select) bool { return slices.Contains(s.Options, "Local network") })
 	port := findRemoteDialogObject(overlay, func(*numericalEntry) bool { return true })
 	code := findRemoteDialogObject(overlay, func(*canvas.Image) bool { return true })
-	if exposure == nil || port == nil || code == nil {
+	codeArea := findRemoteDialogObject(overlay, func(c *fyne.Container) bool { return slices.Contains(c.Objects, fyne.CanvasObject(code)) })
+	if exposure == nil || port == nil || code == nil || codeArea == nil {
 		t.Fatal("network controls not found")
 	}
 	size := screen.remoteDialog.MinSize()
@@ -184,7 +185,7 @@ func TestRemoteWebSessionDialogQRCodeFollowsNetworkSettings(t *testing.T) {
 	}
 	for _, step := range steps {
 		fyne.DoAndWait(step.do)
-		if got := code.Visible(); got != (step.wantURL != "") {
+		if got := codeArea.Visible(); got != (step.wantURL != "") {
 			t.Fatalf("%s: QR code visible = %v", step.name, got)
 		}
 		if got := screen.remoteDialog.MinSize().Height; got != size.Height {
@@ -193,13 +194,60 @@ func TestRemoteWebSessionDialogQRCodeFollowsNetworkSettings(t *testing.T) {
 		if step.wantURL == "" {
 			continue
 		}
-		want, err := remoteSessionQRCodeImage(step.wantURL)
+		want, err := newRemoteSessionQRCode(step.wantURL)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(code.Image, want) {
-			t.Fatalf("%s: QR code does not hold %s", step.name, step.wantURL)
+		if !reflect.DeepEqual(code.Image, blurRemoteSessionQRCode(want.image)) {
+			t.Fatalf("%s: QR code is not a blurred %s", step.name, step.wantURL)
 		}
+	}
+}
+
+func TestRemoteWebSessionDialogQRCodeScansOnlyWhileRunning(t *testing.T) {
+	const url = "http://192.168.1.20:9666/"
+	want, err := newRemoteSessionQRCode(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tt := []struct {
+		state           remoteSessionState
+		url             string
+		wantSharp, hint bool
+	}{
+		{remoteSessionStopped, "", false, true},
+		{remoteSessionStarting, "", false, false},
+		{remoteSessionRunning, url, true, false},
+		{remoteSessionStopping, url, false, false},
+	}
+	for _, tc := range tt {
+		t.Run(string(tc.state), func(t *testing.T) {
+			app := test.NewApp()
+			defer app.Quit()
+			app.Preferences().SetString(remoteExposurePref, remoteExposureLAN)
+
+			mainWindow := app.NewWindow("main")
+			manager := newRemoteSessionManager()
+			manager.mu.Lock()
+			manager.state = tc.state
+			manager.url = tc.url
+			manager.mu.Unlock()
+			screen := &FyneScreen{Current: mainWindow, remoteSession: manager}
+			fyne.DoAndWait(screen.openRemoteWebSessionDialog)
+
+			overlay := mainWindow.Canvas().Overlays().Top()
+			code := findRemoteDialogObject(overlay, func(*canvas.Image) bool { return true })
+			hint := findRemoteDialogObject(overlay, func(text *canvas.Text) bool { return text.Text == "Start session first" })
+			if code == nil || hint == nil {
+				t.Fatal("QR code or hint not found")
+			}
+			if got := reflect.DeepEqual(code.Image, want.image); got != tc.wantSharp {
+				t.Fatalf("scannable = %v, want %v", got, tc.wantSharp)
+			}
+			if got := hint.Visible(); got != tc.hint {
+				t.Fatalf("hint visible = %v, want %v", got, tc.hint)
+			}
+		})
 	}
 }
 

@@ -196,7 +196,7 @@
     "Export diagnostics": "匯出診斷資訊",
     "Includes recent in-memory logs": "包含最近的記憶體記錄",
     "Stop the session to edit network settings": "停止會話後可編輯網路設定",
-    "Start the session, then scan the code to open it": "啟動會話後，掃描 QR Code 即可開啟",
+    "Start session first": "請先啟動會話",
     "(unavailable)": "（無法使用）",
     "Starts a separate Web UI session with its own playlist, device selection, and playback. While it runs, the main Go2TV tab is replaced by a session status view.": "啟動一個獨立的 Web UI 會話，擁有自己的播放清單、裝置選擇和播放狀態。會話執行期間，Go2TV 主分頁將替換為會話狀態檢視。",
     "Only selected folders are visible. Local-network mode uses trusted-LAN HTTP without TLS. Do not expose it to untrusted networks.": "僅所選資料夾可見。區域網路模式使用未加密的 HTTP，請勿暴露到不受信任的網路。",

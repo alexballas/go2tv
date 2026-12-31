@@ -16,6 +16,7 @@ import (
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
 	qrcode "github.com/yeqown/go-qrcode/v2"
+	"golang.org/x/image/draw"
 )
 
 const (
@@ -25,6 +26,8 @@ const (
 
 type remoteSessionQRCodeWriter struct {
 	image image.Image
+	// margin is the quiet zone on each side, as a fraction of the image.
+	margin float32
 }
 
 func (w *remoteSessionQRCodeWriter) Write(matrix qrcode.Matrix) error {
@@ -48,6 +51,7 @@ func (w *remoteSessionQRCodeWriter) Write(matrix qrcode.Matrix) error {
 		}
 	}
 	w.image = qrImage
+	w.margin = float32(remoteSessionQRCodeQuietZone) / float32(width)
 	return nil
 }
 
@@ -55,16 +59,28 @@ func (*remoteSessionQRCodeWriter) Close() error {
 	return nil
 }
 
-func remoteSessionQRCodeImage(target string) (image.Image, error) {
+func newRemoteSessionQRCode(target string) (*remoteSessionQRCodeWriter, error) {
 	code, err := qrcode.NewWith(target, qrcode.WithErrorCorrectionLevel(qrcode.ErrorCorrectionMedium))
 	if err != nil {
-		return nil, fmt.Errorf("remoteSessionQRCodeImage: %w", err)
+		return nil, fmt.Errorf("newRemoteSessionQRCode: %w", err)
 	}
 	writer := &remoteSessionQRCodeWriter{}
 	if err := code.Save(writer); err != nil {
-		return nil, fmt.Errorf("remoteSessionQRCodeImage: %w", err)
+		return nil, fmt.Errorf("newRemoteSessionQRCode: %w", err)
 	}
-	return writer.image, nil
+	return writer, nil
+}
+
+// blurRemoteSessionQRCode drops too much detail for a scanner to read the code.
+func blurRemoteSessionQRCode(source image.Image) image.Image {
+	bounds := source.Bounds()
+	small := image.NewRGBA(image.Rect(0, 0, 18, 18))
+	draw.BiLinear.Scale(small, small.Bounds(), source, bounds, draw.Src, nil)
+	blurred := image.NewRGBA(bounds)
+	draw.BiLinear.Scale(blurred, bounds, small, small.Bounds(), draw.Src, nil)
+	// Lighten it so the text on top stays readable.
+	draw.Draw(blurred, bounds, image.NewUniform(color.NRGBA{R: 255, G: 255, B: 255, A: 120}), image.Point{}, draw.Over)
+	return blurred
 }
 
 type remoteSessionStatusView struct {
@@ -208,12 +224,12 @@ func (v *remoteSessionStatusView) updateURL(target string) {
 	v.copyButton.SetText(target)
 	v.copyButton.Show()
 
-	qrImage, err := remoteSessionQRCodeImage(target)
+	code, err := newRemoteSessionQRCode(target)
 	if err != nil {
 		v.qrCode.Hide()
 		return
 	}
-	v.qrCode.Image = qrImage
+	v.qrCode.Image = code.image
 	v.qrCode.Refresh()
 	v.qrCode.Show()
 }
