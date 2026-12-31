@@ -241,31 +241,43 @@ func TestSRTToWebVTTDecodesLegacyCharsets(t *testing.T) {
 	}
 }
 
-func TestSRTToWebVTTSingleDigitHour(t *testing.T) {
-	const srt = "1\n0:00:01,234 --> 0:00:04,567\nA\n\n2\n9:59:59,000 --> 10:00:01,000\nB\n"
+func TestSRTToWebVTTLooseTimes(t *testing.T) {
 	tt := []struct {
-		name string
-		seek int
-		want string
+		name   string
+		timing string
+		seek   int
+		want   string // Empty when the cue ended before the seek.
 	}{
-		{
-			name: "from start",
-			want: "WEBVTT\n\n1\n00:00:01.234 --> 00:00:04.567\nA\n\n2\n09:59:59.000 --> 10:00:01.000\nB\n",
-		},
-		{
-			name: "after seek",
-			seek: 5,
-			want: "WEBVTT\n\n2\n09:59:54.000 --> 09:59:56.000\nB\n",
-		},
+		{name: "one-digit hour", timing: "0:00:01,234 --> 0:00:04,567", want: "00:00:01.234 --> 00:00:04.567"},
+		{name: "one-digit hour before seek", timing: "0:00:01,234 --> 0:00:04,567", seek: 5},
+		{name: "one and two-digit hours after seek", timing: "9:59:59,000 --> 10:00:01,000", seek: 5, want: "09:59:54.000 --> 09:59:56.000"},
+		{name: "three-digit hours", timing: "100:00:01,000 --> 100:00:02,000", want: "100:00:01.000 --> 100:00:02.000"},
+		{name: "no space around arrow", timing: "00:00:10,000-->00:00:12,000", want: "00:00:10.000 --> 00:00:12.000"},
+		{name: "no space around arrow after seek", timing: "00:00:10,000-->00:00:12,000", seek: 5, want: "00:00:05.000 --> 00:00:07.000"},
+		{name: "tabs around arrow", timing: "00:00:10,000\t-->\t00:00:12,000", want: "00:00:10.000 --> 00:00:12.000"},
+		{name: "indented after seek", timing: "  00:00:10,000 --> 00:00:12,000", seek: 5, want: "00:00:05.000 --> 00:00:07.000"},
+		{name: "short fraction", timing: "0:00:10,50 --> 0:00:12,5", want: "00:00:10.500 --> 00:00:12.500"},
+		{name: "microseconds", timing: "0:00:10.123456 --> 0:00:12.654321", want: "00:00:10.123 --> 00:00:12.654"},
+		{name: "no fraction", timing: "0:00:10 --> 0:00:12", want: "00:00:10.000 --> 00:00:12.000"},
+		{name: "one-digit minutes and seconds", timing: "0:0:1,234 --> 0:1:4,567", want: "00:00:01.234 --> 00:01:04.567"},
+		{name: "no hours", timing: "01:10,500 --> 01:12,000", want: "00:01:10.500 --> 00:01:12.000"},
+		{name: "60 seconds", timing: "00:00:59,000 --> 00:00:60,000", want: "00:00:59.000 --> 00:01:00.000"},
+		{name: "position after times", timing: "0:00:10,50-->0:00:12,50 X1:100 X2:200", want: "00:00:10.500 --> 00:00:12.500 X1:100 X2:200"},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := SubtitlesReaderForPlayback(strings.NewReader(srt), ".srt", tc.seek)
+			got, err := SubtitlesReaderForPlayback(strings.NewReader("1\n"+tc.timing+"\ntext\n"), ".srt", tc.seek)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if string(got) != tc.want {
-				t.Fatalf("got %q, want %q", got, tc.want)
+			var timing string
+			for line := range strings.Lines(string(got)) {
+				if strings.Contains(line, "-->") {
+					timing = strings.TrimSuffix(line, "\n")
+				}
+			}
+			if timing != tc.want {
+				t.Fatalf("got timing %q, want %q", timing, tc.want)
 			}
 		})
 	}

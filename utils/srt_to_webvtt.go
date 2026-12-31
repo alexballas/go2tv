@@ -10,6 +10,12 @@ import (
 	"strings"
 )
 
+const srtTimePattern = `(?:(\d{1,9}):)?(\d{1,2}):(\d{1,2})(?:[,.](\d+))?`
+
+// srtCueTiming also matches loosely written times: short fields, a missing hour
+// or fraction, a dot for the comma, and any or no space around the arrow.
+var srtCueTiming = regexp.MustCompile(`^\s*` + srtTimePattern + `\s*-->\s*` + srtTimePattern + `(\D.*)?$`)
+
 // ConvertSRTtoWebVTT converts an SRT subtitle file to WebVTT format.
 // Returns the WebVTT content as bytes.
 func ConvertSRTtoWebVTT(srtPath string) ([]byte, error) {
@@ -39,11 +45,6 @@ func ConvertSRTReaderToWebVTT(r io.Reader) ([]byte, error) {
 	buf.WriteString("WEBVTT\n\n")
 
 	scanner := bufio.NewScanner(bytes.NewReader(data))
-	// SRT uses comma for milliseconds, WebVTT uses dot
-	timeRegex := regexp.MustCompile(`(\d:\d{2}:\d{2}),(\d{3})`)
-	// Some SRT writers use one hour digit, WebVTT needs two
-	shortHourRegex := regexp.MustCompile(`\b\d:\d{2}:\d{2}\.\d{3}`)
-
 	for scanner.Scan() {
 		line := scanner.Text()
 		// SRT treats whitespace-only lines as cue separators; WebVTT doesn't.
@@ -53,9 +54,8 @@ func ConvertSRTReaderToWebVTT(r io.Reader) ([]byte, error) {
 
 		// Convert time format: 00:00:01,234 --> 00:00:04,567
 		// To WebVTT format: 00:00:01.234 --> 00:00:04.567
-		if strings.Contains(line, " --> ") {
-			line = timeRegex.ReplaceAllString(line, "$1.$2")
-			line = shortHourRegex.ReplaceAllString(line, "0$0")
+		if m := srtCueTiming.FindStringSubmatch(line); m != nil {
+			line = srtToWebVTTTime(m[1:5]) + " --> " + srtToWebVTTTime(m[5:9]) + m[9]
 		}
 
 		buf.WriteString(line)
@@ -67,4 +67,11 @@ func ConvertSRTReaderToWebVTT(r io.Reader) ([]byte, error) {
 	}
 
 	return buf.Bytes(), nil
+}
+
+// srtToWebVTTTime formats the hour, minute, second and fraction of an SRT time.
+// The fraction is decimal, so "5" is half a second.
+func srtToWebVTTTime(fields []string) string {
+	milliseconds := (fields[3] + "000")[:3]
+	return webVTTTimestamp(webVTTMilliseconds(strings.Join(fields[:3], ":") + "." + milliseconds))
 }
