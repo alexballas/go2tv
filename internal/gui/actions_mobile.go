@@ -1532,8 +1532,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 					check(w, err)
 					return
 				}
-				screen.updateScreenState("Paused")
-				setPlayPauseView("Play", screen)
+				screen.showToggledCast(actionID, "Paused", "Play")
 				return
 			case "PAUSED":
 				if err := client.Play(); err != nil {
@@ -1541,8 +1540,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 					startAfreshPlayButton(screen)
 					return
 				}
-				screen.updateScreenState("Playing")
-				setPlayPauseView("Pause", screen)
+				screen.showToggledCast(actionID, "Playing", "Pause")
 				return
 			}
 		}
@@ -1865,11 +1863,12 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, startupCtx contex
 		return
 	}
 	screen.castSource = seekSource
-	screen.setActiveDevice(sessionDevice)
 	if external {
 		screen.reportRadioPlayback(mediaName)
 	}
-	screen.updateScreenState("Playing")
+	if !screen.castPlaying(actionID, sessionDevice, mediaName) {
+		return
+	}
 	setPlayPauseView("Pause", screen)
 	go chromecastStatusWatcher(serverStoppedCTX, screen, actionID)
 }
