@@ -181,6 +181,7 @@ func StartAirPlayLiveAudioHLS(ctx context.Context, ffmpegPath string, src Remote
 	}
 	var ff exec.Cmd
 	run := func(ctx context.Context) error {
+		reportAACOutput(ctx, "hls")
 		return runFFmpegToDir(ctx, &ff, in, in, dir, args)
 	}
 	ready := func(*HLSJob) (bool, error) { return liveAudioHLSReady(dir) }

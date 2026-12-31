@@ -1,10 +1,12 @@
 package httphandlers
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/url"
 	"os/exec"
+	"strings"
 
 	"go2tv.app/go2tv/v3/utils"
 )
@@ -19,6 +21,7 @@ type transcodeState struct {
 	requests   int
 	generation uint64
 	err        error
+	stats      utils.TranscodeStats
 }
 
 type transcodeServerKey struct{}
@@ -48,6 +51,47 @@ func (s *HTTPserver) TranscodeStatus(mediaURL string) TranscodeStatus {
 	}
 	s.chromecastHLSStatus(path, &status)
 	return status
+}
+
+// TranscodeInfo reports whether a media URL, or any route when empty, is
+// transcoded, and what FFmpeg says about it once it runs (TranscodeInfo.Known).
+func (s *HTTPserver) TranscodeInfo(mediaURL string) (info utils.TranscodeInfo, transcoded bool) {
+	if s == nil {
+		return info, false
+	}
+	path := mediaURL
+	if parsed, err := url.Parse(mediaURL); err == nil {
+		path = parsed.Path
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for route, out := range s.handlers {
+		if (path != "" && route != path) || (out.transcode == nil && (out.payload == nil || !out.payload.Transcode)) {
+			continue
+		}
+		transcoded = true
+		if out.state != nil && !info.Known() {
+			info = out.state.stats.Info()
+		}
+	}
+	for prefix, route := range s.prefixRoutes {
+		if route.hls == nil || (path != "" && !strings.HasPrefix(path, prefix)) {
+			continue
+		}
+		transcoded = true
+		if !info.Known() {
+			info = route.hls.TranscodeInfo()
+		}
+	}
+	return info, transcoded
+}
+
+// transcodeContext is the context of r for an encoder reporting to its route.
+func transcodeContext(r *http.Request) context.Context {
+	if state, _ := r.Context().Value(transcodeStateKey{}).(*transcodeState); state != nil {
+		return utils.WithTranscodeStats(r.Context(), &state.stats)
+	}
+	return r.Context()
 }
 
 func (s *HTTPserver) beginTranscode(r *http.Request, supersedes bool) func(error) {
@@ -110,7 +154,7 @@ func serveVideoTranscode(w http.ResponseWriter, r *http.Request, input any, opts
 		serve = utils.ServeChromecastTranscodedStream
 	}
 	var command exec.Cmd
-	err := serve(r.Context(), writer, input, &command, opts)
+	err := serve(transcodeContext(r), writer, input, &command, opts)
 	if r.Context().Err() != nil || writer.err != nil {
 		// A renderer can close a probe or reconnect while FFmpeg is running.
 		finish(nil)

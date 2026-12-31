@@ -453,7 +453,9 @@ func mainWindow(s *FyneScreen) fyne.CanvasObject {
 		container.NewBorder(nil, nil, s.ActiveDeviceIcon, nil, s.ActiveDeviceLabel))
 	s.ActiveDeviceCard.Hide()
 
-	deviceBottom := container.NewVBox(s.ActiveDeviceCard, s.rtmpURLCard)
+	s.streamDetails = newStreamDetailsView()
+
+	deviceBottom := container.NewVBox(s.ActiveDeviceCard, s.streamDetails.card, s.rtmpURLCard)
 	deviceCard := newSectionCard(lang.L("Devices"), container.NewBorder(deviceHeader, deviceBottom, nil, nil, list))
 
 	leftColumn := container.NewBorder(mediaCard, nil, nil, nil, playCard)

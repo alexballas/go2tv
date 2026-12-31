@@ -147,6 +147,7 @@ type ChromecastHLS struct {
 	playlist []byte
 	produce  chromecastHLSProducer
 	log      *slog.Logger
+	stats    *TranscodeStats
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -297,7 +298,8 @@ func StartChromecastHLS(cfg ChromecastHLSConfig) (*ChromecastHLS, error) {
 }
 
 func newChromecastHLS(dir string, duration float64, produce chromecastHLSProducer, log *slog.Logger) *ChromecastHLS {
-	ctx, cancel := context.WithCancel(context.Background())
+	stats := &TranscodeStats{}
+	ctx, cancel := context.WithCancel(WithTranscodeStats(context.Background(), stats))
 	segments := chromecastHLSSegmentCount(duration)
 	return &ChromecastHLS{
 		dir:      dir,
@@ -307,6 +309,7 @@ func newChromecastHLS(dir string, duration float64, produce chromecastHLSProduce
 		playlist: chromecastHLSPlaylist(duration),
 		produce:  produce,
 		log:      log,
+		stats:    stats,
 		ctx:      ctx,
 		cancel:   cancel,
 		changed:  make(chan struct{}),
@@ -316,6 +319,9 @@ func newChromecastHLS(dir string, duration float64, produce chromecastHLSProduce
 // ChromecastHLSPlaylist is the playlist to LOAD, below the job's URL prefix:
 // a master carrying CODECS.
 const ChromecastHLSPlaylist = "master.m3u8"
+
+// TranscodeInfo is what FFmpeg reports about the job.
+func (h *ChromecastHLS) TranscodeInfo() TranscodeInfo { return h.stats.Info() }
 
 // Status reports the job like a progressive transcode request: active
 // while a request waits on FFmpeg or a run has yet to produce a segment

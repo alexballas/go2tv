@@ -929,7 +929,7 @@ func serveAudioTranscode(w http.ResponseWriter, r *http.Request, input any, opts
 	}
 	// Receiver probes/reconnects must not replace an active request's process.
 	var command exec.Cmd
-	err := utils.ServeAudioTranscodedStream(r.Context(), writer, input, &command, opts)
+	err := utils.ServeAudioTranscodedStream(transcodeContext(r), writer, input, &command, opts)
 	writer.logEnd(r, err)
 	if err != nil {
 		if opts != nil {

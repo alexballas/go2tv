@@ -223,6 +223,7 @@ type FyneScreen struct {
 	ActiveDeviceLabel        *widget.Label
 	ActiveDeviceIcon         *widget.Icon
 	ActiveDeviceCard         *widget.Card
+	streamDetails            *streamDetailsView
 	rtmpServer               *rtmp.Server
 	rtmpServerCheck          *widget.Check
 	burnSubtitlesCheck       *wrappingCheck
@@ -886,6 +887,7 @@ func (p *FyneScreen) getActiveDevice() devType {
 }
 
 func (p *FyneScreen) updateActiveDeviceView() {
+	p.refreshStreamDetails()
 	if p.ActiveDeviceCard == nil || p.ActiveDeviceLabel == nil {
 		return
 	}
