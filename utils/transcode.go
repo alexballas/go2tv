@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"strconv"
 
 	"go2tv.app/go2tv/v3/internal/mediasource"
 )
@@ -92,13 +91,14 @@ func serveDLNATranscodedStream(ctx context.Context, w io.Writer, input any, ff *
 		}
 	}
 	correction := probeVideoSync(ctx, ffmpegPath, input, in, logger)
+	from := findInputSeek(ctx, ffmpegPath, input, in, seekSeconds, logger)
 	buildArgs := func(plan videoEncoderPlan, hw string) []string {
 		copyTS := (in != "pipe:0" && seekSeconds > 0) || burn.overlay != ""
 		var seek float64
 		if in != "pipe:0" {
 			seek = float64(seekSeconds)
 		}
-		sync := correction.filter(seek, copyTS)
+		sync := joinVideoFilters(correction.filter(seek, copyTS), from.video)
 		var vf string
 		args := []string{ffmpegPath}
 		switch hw {
@@ -116,9 +116,7 @@ func serveDLNATranscodedStream(ctx context.Context, w io.Writer, input any, ff *
 		}
 		args = append(args, transcodeInputArgs(plan, hw)...)
 
-		if in != "pipe:0" && seekSeconds > 0 {
-			args = append(args, "-ss", strconv.Itoa(seekSeconds))
-		}
+		args = append(args, from.args()...)
 		if copyTS {
 			args = append(args, "-copyts")
 		}
@@ -133,6 +131,7 @@ func serveDLNATranscodedStream(ctx context.Context, w io.Writer, input any, ff *
 			// which the TV would show even when subtitles are off.
 			args = append(args, "-sn")
 		}
+		args = append(args, from.outputArgs()...)
 		args = append(args, plan.codecArgs...)
 		args = append(
 			args,

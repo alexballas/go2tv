@@ -1075,6 +1075,8 @@ type copySeek struct {
 	// plain seek lands on origin, audio included.
 	exact bool
 	at    float64
+	// start is the container start time, which media times count from.
+	start float64
 }
 
 // videoPacket holds a packet's times in seconds.
@@ -1088,8 +1090,8 @@ type videoKeyframe struct {
 
 // cut starts a copy at k, picture and sound. FFmpeg must not land past the
 // keyframe: it seeks MPEG-TS by decode time.
-func (k videoKeyframe) cut() copySeek {
-	c := copySeek{origin: k.pts, at: k.pts, exact: true}
+func (k videoKeyframe) cut(start float64) copySeek {
+	c := copySeek{origin: k.pts, at: k.pts, exact: true, start: start}
 	if delay := k.pts - k.dts; delay > 0 && (!k.bFrames || delay >= ffmpegBFrameSlack) {
 		c.at = max(k.dts, 0)
 	}
@@ -1121,16 +1123,16 @@ func findCopySeek(ctx context.Context, ffmpegPath string, input any, in string, 
 	case err == nil && next.pts <= target:
 		return copySeek{origin: next.pts}, nil
 	case err == nil && (next.pts <= target+snap || time.Since(began) > copySeekSlow):
-		return next.cut(), nil
+		return next.cut(start), nil
 	}
 	before, beforeErr := keyframeBefore(ctx, ffmpegPath, input, in, start, target)
 	switch {
 	case ctx.Err() != nil:
 		return copySeek{}, ctx.Err()
 	case beforeErr == nil:
-		return before.cut(), nil
+		return before.cut(start), nil
 	case err == nil:
-		return next.cut(), nil
+		return next.cut(start), nil
 	default:
 		return copySeek{}, fmt.Errorf("findCopySeek: %w", beforeErr)
 	}

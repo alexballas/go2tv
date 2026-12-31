@@ -127,13 +127,14 @@ func ServeChromecastTranscodedStream(
 	if !isRawInput {
 		correction = probeVideoSync(ctx, opts.FFmpegPath, input, in, opts.Log())
 	}
+	from := findInputSeek(ctx, opts.FFmpegPath, input, in, opts.SeekSeconds, opts.Log())
 	buildArgs := func(plan videoEncoderPlan, hw string) []string {
 		copyTS := (in != "pipe:0" && opts.SeekSeconds > 0) || burn.overlay != ""
 		var seek float64
 		if in != "pipe:0" {
 			seek = float64(opts.SeekSeconds)
 		}
-		sync := correction.filter(seek, copyTS)
+		sync := joinVideoFilters(correction.filter(seek, copyTS), from.video)
 		var vf string
 		switch hw {
 		case "cuda":
@@ -149,9 +150,7 @@ func ServeChromecastTranscodedStream(
 		// startup buffer instead of waiting on exactly real-time FFmpeg output.
 		args := []string{opts.FFmpegPath}
 
-		if in != "pipe:0" && opts.SeekSeconds > 0 {
-			args = append(args, "-ss", strconv.Itoa(opts.SeekSeconds))
-		}
+		args = append(args, from.args()...)
 		if copyTS {
 			args = append(args, "-copyts")
 		}
@@ -182,6 +181,7 @@ func ServeChromecastTranscodedStream(
 			args = append(args, "-vf", vf)
 			args = append(args, selectedStreamMaps(opts.AudioTrack)...)
 		}
+		args = append(args, from.outputArgs()...)
 		args = append(args, plan.codecArgs...)
 
 		if isRawInput {
