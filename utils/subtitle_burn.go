@@ -151,9 +151,9 @@ func styledSubtitlePath(path string) bool {
 	return false
 }
 
-// utf8SubtitleFile returns path if FFmpeg can read the file as it is, or else a
-// temporary UTF-8 copy, which the caller removes. FFmpeg's own conversion needs
-// iconv, which some builds lack and which names charsets differently.
+// utf8SubtitleFile prepares subtitle text for FFmpeg. It returns the original
+// path when neither charset conversion nor SRT timestamp normalization is needed.
+// The caller removes any temporary copy.
 func utf8SubtitleFile(path string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -166,6 +166,9 @@ func utf8SubtitleFile(path string) (string, error) {
 	if len(bytes.TrimSpace(decoded)) == 0 {
 		// FFmpeg would fail to open it, and the cast with it.
 		return path, errors.New("empty subtitle file")
+	}
+	if strings.EqualFold(filepath.Ext(path), ".srt") {
+		decoded = normalizeSRTBurnTimes(decoded)
 	}
 	if bytes.Equal(decoded, data) {
 		return path, nil
@@ -180,6 +183,27 @@ func utf8SubtitleFile(path string) (string, error) {
 		return path, err
 	}
 	return file.Name(), nil
+}
+
+// normalizeSRTBurnTimes formats cue timestamps without rewriting subtitle text.
+func normalizeSRTBurnTimes(data []byte) []byte {
+	lines := strings.Split(string(data), "\n")
+	beforeTiming := true
+	for i, line := range lines {
+		switch {
+		case strings.TrimSpace(line) == "":
+			beforeTiming = true
+		case beforeTiming && !looksLikeSRTIndex(line):
+			beforeTiming = false
+			timing, _ := strings.CutSuffix(line, "\r")
+			if m := srtCueTiming.FindStringSubmatch(timing); m != nil {
+				start := strings.Replace(srtToWebVTTTime(m[1:5]), ".", ",", 1)
+				end := strings.Replace(srtToWebVTTTime(m[5:9]), ".", ",", 1)
+				lines[i] = start + " --> " + end + m[9] + line[len(timing):]
+			}
+		}
+	}
+	return []byte(strings.Join(lines, "\n"))
 }
 
 // libass reads every file in fontsdir. Stage only adjacent fonts so a sidecar

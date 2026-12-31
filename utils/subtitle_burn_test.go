@@ -21,6 +21,48 @@ import (
 	textunicode "golang.org/x/text/encoding/unicode"
 )
 
+func TestUTF8SubtitleFileNormalizesSRTCueTimes(t *testing.T) {
+	const cueText = "00:04 --> 00:05"
+	const canonical = "00:00:01,000 --> 00:00:02,000"
+
+	for _, tt := range []struct {
+		name, timing, eol string
+		rewritten         bool
+	}{
+		{"missing spaces", "00:00:01,000-->00:00:02,000", "\r\n", true},
+		{"missing hours", "00:01,000 --> 00:02,000", "\n", true},
+		{"missing fractions", "00:00:01 --> 00:00:02", "\n", true},
+		{"already canonical", canonical, "\n", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "captions.srt")
+			cue := func(timing string) []byte {
+				return []byte("1" + tt.eol + timing + tt.eol + cueText + tt.eol)
+			}
+			if err := os.WriteFile(path, cue(tt.timing), 0600); err != nil {
+				t.Fatal(err)
+			}
+			prepared, err := utf8SubtitleFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if prepared != path {
+				t.Cleanup(func() { _ = os.Remove(prepared) })
+			}
+			if (prepared != path) != tt.rewritten {
+				t.Fatalf("got path %q for %q; want rewritten = %t", prepared, path, tt.rewritten)
+			}
+			got, err := os.ReadFile(prepared)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := cue(canonical); !bytes.Equal(got, want) {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 const styledBurnASS = `[Script Info]
 ScriptType: v4.00+
 PlayResX: 320
