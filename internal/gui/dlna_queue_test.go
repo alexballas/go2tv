@@ -19,8 +19,8 @@ import (
 	"github.com/alexballas/refyne/v2/data/binding"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 func TestDLNASkipStopsRendererAfterGaplessPlayback(t *testing.T) {
@@ -69,6 +69,7 @@ func TestDLNASkipStopsRendererAfterGaplessPlayback(t *testing.T) {
 				device:     devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA},
 				controlURL: renderer.URL,
 				eventURL:   renderer.URL,
+				pinnedIP:   "127.0.0.1",
 			}
 			skipToMediaPathOnTargetAction(screen, next, target)
 			for _, want := range []string{"Stop", "SetAVTransportURI", "Play"} {

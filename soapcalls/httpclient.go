@@ -3,6 +3,7 @@ package soapcalls
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"time"
 
@@ -19,10 +20,13 @@ const (
 	soapHTTPIdleConnTimeout       = 90 * time.Second
 )
 
-// playResponseTimeout bounds the Play reply. Some renderers (e.g. LG webOS)
+// PlayResponseTimeout bounds the Play reply. Some renderers (e.g. LG webOS)
 // probe the media before answering Play, which can exceed the default
 // header timeout for large 4K files.
-var playResponseTimeout = 45 * time.Second
+const PlayResponseTimeout = 45 * time.Second
+
+// playResponseTimeout is PlayResponseTimeout, shortened by tests.
+var playResponseTimeout = PlayResponseTimeout
 
 var soapHTTPTransport = &http.Transport{
 	Proxy: http.ProxyFromEnvironment,
@@ -45,7 +49,7 @@ func newHTTPClient() *http.Client {
 
 func (p *TVPayload) httpClient(endpoint *url.URL) *http.Client {
 	if p != nil && endpoint != nil {
-		if pinned := net.ParseIP(p.PinnedIP); pinned != nil {
+		if pinned, err := netip.ParseAddr(p.PinnedIP); err == nil {
 			return rendererHTTPClient(endpoint, pinned)
 		}
 	}

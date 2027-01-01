@@ -10,7 +10,7 @@ import (
 
 // discoveryRefreshBound caps how long RefreshDiscovery waits for the existing
 // discovery loops to complete their next scans. The DLNA loop completes a scan
-// roughly every 3s and the Chromecast workers poll every 1s/4s, so this bound
+// roughly every 3s and the mDNS workers poll every 1s/4s, so this bound
 // only fires when the loops are not running or the network is wedged.
 const discoveryRefreshBound = 10 * time.Second
 
@@ -36,6 +36,7 @@ type discoveryFeed struct {
 	published   bool
 	dlnaScan    chan struct{}
 	ccScan      chan struct{}
+	apScan      chan struct{}
 	inflight    *refreshOp
 }
 
@@ -45,13 +46,15 @@ func newDiscoveryFeed(snapshot func() []Device) *discoveryFeed {
 		subscribers: make(map[uint64]chan []Device),
 		dlnaScan:    make(chan struct{}),
 		ccScan:      make(chan struct{}),
+		apScan:      make(chan struct{}),
 	}
 }
 
-// SnapshotAllDevices returns the current cached DLNA and Chromecast devices.
-// An empty result is valid; no network scan is performed.
+// SnapshotAllDevices returns the current cached DLNA, Chromecast and AirPlay
+// devices. An empty result is valid; no network scan is performed.
 func SnapshotAllDevices() []Device {
 	combined := append(getDLNADevices(), getChromecastDevicesSnapshot()...)
+	combined = append(combined, getAirPlayDevicesSnapshot()...)
 	sortDevices(combined)
 	return combined
 }
@@ -64,7 +67,7 @@ func SubscribeDiscovery(buffer int) (<-chan []Device, func()) {
 }
 
 // RefreshDiscovery asks the existing discovery loops for fresh results and
-// waits boundedly for the next completed DLNA and Chromecast scans.
+// waits boundedly for the next completed DLNA, Chromecast and AirPlay scans.
 // Overlapping calls share one wait; no parallel scan plane is created.
 func RefreshDiscovery(ctx context.Context) error {
 	return feed.refresh(ctx)
@@ -95,7 +98,7 @@ func (f *discoveryFeed) subscribe(buffer int) (<-chan []Device, func()) {
 }
 
 // publish recomputes the combined snapshot and notifies subscribers when it
-// changed. Callers must not hold dlnaMu or ccMu.
+// changed. Callers must not hold dlnaMu, ccMu or apMu.
 func (f *discoveryFeed) publish() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -122,17 +125,15 @@ func (f *discoveryFeed) publish() {
 	}
 }
 
-func (f *discoveryFeed) notifyDLNAScan() {
-	f.mu.Lock()
-	close(f.dlnaScan)
-	f.dlnaScan = make(chan struct{})
-	f.mu.Unlock()
-}
+func (f *discoveryFeed) notifyDLNAScan()       { f.notifyScan(&f.dlnaScan) }
+func (f *discoveryFeed) notifyChromecastScan() { f.notifyScan(&f.ccScan) }
+func (f *discoveryFeed) notifyAirPlayScan()    { f.notifyScan(&f.apScan) }
 
-func (f *discoveryFeed) notifyChromecastScan() {
+// notifyScan wakes the waiters on *scan and arms a fresh channel.
+func (f *discoveryFeed) notifyScan(scan *chan struct{}) {
 	f.mu.Lock()
-	close(f.ccScan)
-	f.ccScan = make(chan struct{})
+	close(*scan)
+	*scan = make(chan struct{})
 	f.mu.Unlock()
 }
 
@@ -147,7 +148,8 @@ func (f *discoveryFeed) refresh(ctx context.Context) error {
 		f.inflight = op
 		dlna := f.dlnaScan
 		cc := f.ccScan
-		go f.awaitScans(op, dlna, cc)
+		ap := f.apScan
+		go f.awaitScans(op, dlna, cc, ap)
 	}
 	f.mu.Unlock()
 	select {
@@ -158,19 +160,21 @@ func (f *discoveryFeed) refresh(ctx context.Context) error {
 	}
 }
 
-func (f *discoveryFeed) awaitScans(op *refreshOp, dlna, cc <-chan struct{}) {
+func (f *discoveryFeed) awaitScans(op *refreshOp, dlna, cc, ap <-chan struct{}) {
 	bound := time.NewTimer(discoveryRefreshBound)
 	defer bound.Stop()
 	var err error
-	for dlna != nil || cc != nil {
+	for dlna != nil || cc != nil || ap != nil {
 		select {
 		case <-dlna:
 			dlna = nil
 		case <-cc:
 			cc = nil
+		case <-ap:
+			ap = nil
 		case <-bound.C:
 			err = ErrDiscoveryRefreshTimeout
-			dlna, cc = nil, nil
+			dlna, cc, ap = nil, nil, nil
 		}
 	}
 	f.mu.Lock()

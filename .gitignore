@@ -3,3 +3,4 @@ build
 dev_docs
 node_modules
 .codex
+.claude

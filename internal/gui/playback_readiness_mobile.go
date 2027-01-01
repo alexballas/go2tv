@@ -8,7 +8,7 @@ import (
 
 	"github.com/alexballas/refyne/v2/lang"
 
-	"go2tv.app/go2tv/v2/devices"
+	"go2tv.app/go2tv/v3/devices"
 )
 
 func (s *FyneScreen) mobilePlaybackBusy() bool {
@@ -56,6 +56,17 @@ func (s *FyneScreen) radioPlayerLines() (title, detail string, ok bool) {
 	return title, strings.Join(parts, " · "), true
 }
 
+// showTimeline brings the timeline back with its own theme, which the toolkit
+// drops with whatever stays hidden for a minute: the times then sat lower,
+// over the buttons.
+func (s *FyneScreen) showTimeline() {
+	if s.timeline.Visible() {
+		return
+	}
+	s.timeline.Show()
+	s.timeline.Refresh()
+}
+
 // Called on the UI thread. The player bar's top row shows the timeline, the
 // radio song for live stations, or what Play still needs while idle, so the
 // buttons below never move.
@@ -66,7 +77,7 @@ func (s *FyneScreen) refreshPlaybackStatus() {
 	state := s.getScreenState()
 	playing := state == "Playing" || state == "Paused"
 	busy := s.mobilePlaybackBusy()
-	active := playing || s.dlnaSeekRestart || busy
+	active := playing || s.dlnaSeekRestart.Load() || busy
 	if s.Stop != nil {
 		if active {
 			s.Stop.Enable()
@@ -89,9 +100,14 @@ func (s *FyneScreen) refreshPlaybackStatus() {
 	song := s.radioSong.label
 	// Startup has no timeline or song yet; say so instead of a blank row.
 	if busy && !playing {
-		status := lang.L("Loading media…")
-		if s.selectedDevice.name != "" {
-			status += " · " + s.selectedDevice.name
+		// AirPlay names its step: connecting, pairing or the receiver's
+		// accept prompt, which blocks until answered there.
+		status := s.airplayStatusText()
+		if status == "" {
+			status = lang.L("Loading media…")
+			if s.selectedDevice.name != "" {
+				status += " · " + s.selectedDevice.name
+			}
 		}
 		s.playbackStatus.SetText(status)
 		s.timeline.Hide()
@@ -109,12 +125,16 @@ func (s *FyneScreen) refreshPlaybackStatus() {
 			return
 		}
 		s.radioRow.Hide()
-		s.timeline.Show()
+		s.showTimeline()
 		return
 	}
 	status := s.playbackRequirement()
 	if status == "" {
-		status = lang.L("Ready to cast") + " · " + s.selectedDevice.name
+		ready := airplayCompatibilityNote(s)
+		if ready == "" {
+			ready = lang.L("Ready to cast")
+		}
+		status = ready + " · " + s.selectedDevice.name
 	}
 	s.playbackStatus.SetText(status)
 	s.timeline.Hide()
@@ -127,7 +147,7 @@ func (s *FyneScreen) clearDeviceSelection() {
 	s.selectedDevice = devType{}
 	s.selectedDeviceType = ""
 	s.connectingDevice = ""
-	s.controlURL, s.eventlURL, s.renderingControlURL, s.connectionManagerURL = "", "", "", ""
+	s.controlURL, s.eventlURL, s.renderingControlURL, s.connectionManagerURL, s.pinnedIP = "", "", "", "", ""
 	if s.DeviceList != nil {
 		s.DeviceList.UnselectAll()
 	}
@@ -135,6 +155,11 @@ func (s *FyneScreen) clearDeviceSelection() {
 
 // volumeAvailable reports whether volume commands have a reachable target.
 func (s *FyneScreen) volumeAvailable() bool {
+	if s.airplayVolumeTarget() {
+		// AirPlay volume needs the cast's session (a starting one applies
+		// presses once it plays); some receivers refuse it.
+		return (s.activeAirPlayClient() != nil || s.airplayCastStarting()) && !s.airplayVolumeIsUnsupported()
+	}
 	if s.getActiveDevice().addr != "" {
 		return true
 	}

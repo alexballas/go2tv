@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/internal/mediasource"
-	"go2tv.app/go2tv/v2/internal/playback"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/playback"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 type Options struct {
@@ -58,6 +58,6 @@ func RegisterContext(ctx context.Context, server *httphandlers.HTTPserver, host,
 		return captions, fmt.Errorf("subtitle conversion: %w", err)
 	}
 	server.AddHandler("/subtitles.vtt", nil, nil, data)
-	captions.SubtitleURL = "http://" + host + "/subtitles.vtt"
+	captions.SubtitleURL = utils.ListenBaseURL(host) + "/subtitles.vtt"
 	return captions, nil
 }

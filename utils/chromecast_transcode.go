@@ -10,15 +10,18 @@ import (
 	"strconv"
 	"strings"
 
-	"go2tv.app/go2tv/v2/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/mediasource"
 )
 
 // escapeFFmpegPath escapes special characters in paths for FFmpeg filtergraph syntax.
 // FFmpeg filtergraph requires escaping: \ ' : [ ]
+// Relative paths become absolute: AirPlay HLS runs FFmpeg in its job dir.
 func escapeFFmpegPath(path string) string {
+	path = absLocalPath(path)
 	// Order matters: escape backslashes first
 	path = strings.ReplaceAll(path, "\\", "\\\\")
-	path = strings.ReplaceAll(path, "'", "'\\''")
+	// Out of the quotes and back, escaped for the filter and its option alike.
+	path = strings.ReplaceAll(path, "'", `\'\''`)
 	path = strings.ReplaceAll(path, ":", "\\:")
 	path = strings.ReplaceAll(path, "[", "\\[")
 	path = strings.ReplaceAll(path, "]", "\\]")
@@ -28,9 +31,13 @@ func escapeFFmpegPath(path string) string {
 // chromecastMinFragment (us): 8s validated on device; 4s still stalled.
 const chromecastMinFragment = "8000000"
 
-// chromecastFragInterleave: 8s fragments otherwise hold ~10MB video before
-// their audio (10M VBR); receiver then buffers whole file, plays at ~0.4x.
-var chromecastFragInterleave = []string{"-frag_interleave", "1"}
+// chromecastFragInterleave: without it each fragment holds all its video
+// before its audio (~10MB per 8s at 10M VBR); receiver then buffers whole
+// file, plays at ~0.4x. Fragment length also follows the GOP (libx264 default
+// ~8.3s), so every A/V output interleaves, whatever encoder or input.
+// 30 samples per run (~1s video): 1 made libx264 runs one sample each and the
+// receiver stopped answering media status ~20s in, dropping the session.
+var chromecastFragInterleave = []string{"-frag_interleave", "30"}
 
 // ServeChromecastTranscodedStream transcodes media to Chromecast-compatible format.
 // Output: fragmented MP4 with H.264 video and AAC audio for HTTP streaming.
@@ -78,7 +85,7 @@ func ServeChromecastTranscodedStream(
 		fileInput = true
 	case *os.File:
 		in = ffmpegInputForFile(opts.FFmpegPath, f)
-		// Seekable files still pipe on FFmpeg without the fd: protocol.
+		// Even one FFmpeg can only read as a pipe (filePathInput).
 		_, err := f.Seek(0, io.SeekCurrent)
 		fileInput = err == nil
 	case io.Reader:
@@ -111,16 +118,31 @@ func ServeChromecastTranscodedStream(
 	if err != nil {
 		return err
 	}
+	if in != "pipe:0" && opts.SeekSeconds > 0 {
+		if err := burn.matchCopyTS(ctx, opts.FFmpegPath, input, in); err != nil {
+			opts.Log().WarnContext(ctx, "subtitles may be off after the seek", "error", err)
+		}
+	}
+	var correction videoSync
+	if !isRawInput {
+		correction = probeVideoSync(ctx, opts.FFmpegPath, input, in, opts.Log())
+	}
+	from := findInputSeek(ctx, opts.FFmpegPath, input, in, opts.SeekSeconds, opts.Log())
 	buildArgs := func(plan videoEncoderPlan, hw string) []string {
 		copyTS := (in != "pipe:0" && opts.SeekSeconds > 0) || burn.overlay != ""
+		var seek float64
+		if in != "pipe:0" {
+			seek = float64(opts.SeekSeconds)
+		}
+		sync := joinVideoFilters(correction.filter(seek, copyTS), from.video)
 		var vf string
 		switch hw {
 		case "cuda":
-			vf = cudaTranscodeScaleFilter
+			vf = joinVideoFilters(sync, cudaTranscodeScaleFilter)
 		case "vaapi":
-			vf = vaapiTranscodeScaleFilter
+			vf = joinVideoFilters(sync, vaapiTranscodeScaleFilter)
 		default:
-			vf = joinVideoFilters(burn.videoFilter(copyTS), softwareTranscodeScaleFilter, plan.filterTail)
+			vf = joinVideoFilters(sync, burn.videoFilter(copyTS), softwareTranscodeScaleFilter, plan.filterTail)
 		}
 
 		// For piped input, skip -ss parameter entirely (even -ss 0) as it can cause issues.
@@ -128,9 +150,7 @@ func ServeChromecastTranscodedStream(
 		// startup buffer instead of waiting on exactly real-time FFmpeg output.
 		args := []string{opts.FFmpegPath}
 
-		if in != "pipe:0" && opts.SeekSeconds > 0 {
-			args = append(args, "-ss", strconv.Itoa(opts.SeekSeconds))
-		}
+		args = append(args, from.args()...)
 		if copyTS {
 			args = append(args, "-copyts")
 		}
@@ -156,11 +176,12 @@ func ServeChromecastTranscodedStream(
 
 		args = append(args, "-i", in)
 		if burn.overlay != "" || burn.bitmap != nil {
-			args = append(args, burn.videoArgs(softwareTranscodeScaleFilter, plan.filterTail, opts.AudioTrack)...)
+			args = append(args, burn.videoArgs(sync, softwareTranscodeScaleFilter, plan.filterTail, opts.AudioTrack)...)
 		} else {
 			args = append(args, "-vf", vf)
 			args = append(args, selectedStreamMaps(opts.AudioTrack)...)
 		}
+		args = append(args, from.outputArgs()...)
 		args = append(args, plan.codecArgs...)
 
 		if isRawInput {
@@ -175,16 +196,14 @@ func ServeChromecastTranscodedStream(
 				// otherwise require downloading the entire low-frame-rate file.
 				// Exactly 8s, not 1s: short fragments stall the receiver (below).
 				args = append(args, "-frag_duration", chromecastMinFragment, "-min_frag_duration", chromecastMinFragment)
-				args = append(args, chromecastFragInterleave...)
-			case fileInput && plan.codec != "libx264":
+			case fileInput:
 				// Chromecast intermittently stalls for good at the first fragment
 				// boundary when it falls within ~5s of the start (1s GOP: stuck at
 				// 3.1s, any receiver). Keep 1s keyframes, cut fragments >= 8s.
-				// libx264 here keeps its long default GOP, which never stalled;
-				// a minimum would delay its first fragment to the second keyframe.
+				// libx264's 250-frame GOP is 8.3s at 30fps but 4.2s at 60fps.
 				args = append(args, "-min_frag_duration", chromecastMinFragment)
-				args = append(args, chromecastFragInterleave...)
 			}
+			args = append(args, chromecastFragInterleave...)
 			args = append(
 				args,
 				"-c:a", "aac",
@@ -196,6 +215,9 @@ func ServeChromecastTranscodedStream(
 
 		args = append(
 			args,
+			// MKV chapters become an extra mp4 text track; Chromecast then
+			// loads slowly and plays below 1x.
+			"-map_chapters", "-1",
 			"-movflags", "+frag_keyframe+empty_moov+default_base_moof",
 			"-f", "mp4",
 			"pipe:1",

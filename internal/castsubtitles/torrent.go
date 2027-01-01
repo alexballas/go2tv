@@ -4,9 +4,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/internal/mediasource"
-	"go2tv.app/go2tv/v2/internal/mkvsubs"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/mkvsubs"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // RegisterTorrent exposes progressive embedded text only for registered torrent
@@ -25,7 +26,7 @@ func RegisterTorrent(server *httphandlers.HTTPserver, host, path string, automat
 		return ""
 	}
 	server.AddHandler(endpoint, nil, nil, mkvsubs.Handler(mkvsubs.New(source), float64(offset), transcoded))
-	return "http://" + host + endpoint
+	return utils.ListenBaseURL(host) + endpoint
 }
 
 // TorrentSource selects embedded text captions only for registered Matroska

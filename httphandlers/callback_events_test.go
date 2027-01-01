@@ -198,3 +198,34 @@ func TestCallbackSessionStoppedWaitsForFullQueue(t *testing.T) {
 		t.Fatal("STOPPED remained blocked")
 	}
 }
+
+// A link-local renderer's callbacks come from an address with a zone.
+func TestCallbackSessionLinkLocalSource(t *testing.T) {
+	tt := []struct {
+		name   string
+		remote string
+		want   int
+	}{
+		{"renderer", "[fe80::1%eth0]:1234", http.StatusOK},
+		{"other device", "[fe80::2%eth0]:1234", http.StatusForbidden},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			session, err := NewCallbackSession(CallbackSessionConfig{
+				Generation: 1, SID: "session", SourceIP: net.ParseIP("fe80::1"),
+				Sink: &callbackCollector{ch: make(chan CallbackEvent, 1)},
+			})
+			if err != nil {
+				t.Fatalf("new session: %v", err)
+			}
+			defer session.Close()
+			req := newNotifyRequest("0", "PLAYING")
+			req.RemoteAddr = tc.remote
+			rec := httptest.NewRecorder()
+			session.Handler()(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status %d, want %d", rec.Code, tc.want)
+			}
+		})
+	}
+}

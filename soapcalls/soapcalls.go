@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"go2tv.app/go2tv/v2/internal/mediasource"
-	"go2tv.app/go2tv/v2/metadata"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/internal/mediasource"
+	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 type Options struct {
@@ -53,21 +53,24 @@ func NewTVPayload(o *Options) (*TVPayload, error) {
 		return nil, err
 	}
 
-	listenAddress, err := utils.URLtoListenIPandPort(o.DMR)
+	listenAddress, err := PinnedListenAddress(upnpServicesURLs.PinnedIP)
 	if err != nil {
 		return nil, err
 	}
 
+	baseURL := utils.ListenBaseURL(listenAddress)
+
 	return &TVPayload{
 		ctx:                         ctx,
+		listenAddress:               listenAddress,
 		ControlURL:                  upnpServicesURLs.AvtransportControlURL,
 		EventURL:                    upnpServicesURLs.AvtransportEventSubURL,
 		RenderingControlURL:         upnpServicesURLs.RenderingControlURL,
 		ConnectionManagerURL:        upnpServicesURLs.ConnectionManagerURL,
 		PinnedIP:                    upnpServicesURLs.PinnedIP,
-		CallbackURL:                 "http://" + listenAddress + "/" + callbackPath,
-		MediaURL:                    "http://" + listenAddress + "/" + utils.ConvertFilename(o.Media),
-		SubtitlesURL:                "http://" + listenAddress + "/" + utils.ConvertFilename(o.Subs),
+		CallbackURL:                 baseURL + "/" + callbackPath,
+		MediaURL:                    baseURL + "/" + utils.ConvertFilename(o.Media),
+		SubtitlesURL:                baseURL + "/" + utils.ConvertFilename(o.Subs),
 		MediaType:                   o.Mtype,
 		MediaPath:                   o.Media,
 		CurrentTimers:               make(map[string]*time.Timer),
@@ -86,10 +89,13 @@ func NewTVPayload(o *Options) (*TVPayload, error) {
 	}, nil
 }
 
-// ListenAddress extracts and returns the host component from the MediaURL field of the TVPayload struct.
-// It parses the MediaURL as a URL and retrieves the host part of it.
-// If the MediaURL is not a valid URL, it returns an empty string.
+// ListenAddress returns the address to serve media from. NewTVPayload sets it,
+// with the zone a link-local IPv6 address needs; otherwise it's the host of
+// MediaURL, which has no zone.
 func (p *TVPayload) ListenAddress() string {
+	if p.listenAddress != "" {
+		return p.listenAddress
+	}
 	mediaUrl, _ := url.Parse(p.MediaURL)
 	return mediaUrl.Host
 }

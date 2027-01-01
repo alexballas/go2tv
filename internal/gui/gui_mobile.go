@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	fynetooltip "github.com/alexballas/fyne-tooltip"
 	"github.com/alexballas/refyne/v2"
@@ -18,15 +19,15 @@ import (
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
 	"github.com/pkg/errors"
-	"go2tv.app/go2tv/v2/castprotocol"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/internal/crashlog"
-	"go2tv.app/go2tv/v2/internal/mediamodel"
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
-	"go2tv.app/go2tv/v2/metadata"
-	"go2tv.app/go2tv/v2/soapcalls"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/castprotocol"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/internal/crashlog"
+	"go2tv.app/go2tv/v3/internal/mediamodel"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/soapcalls"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 func (p *FyneScreen) refreshMPRISProgress() {}
@@ -57,7 +58,7 @@ type FyneScreen struct {
 	tvdata                 *soapcalls.TVPayload
 	torrent                torrentUIState
 	chromecastClient       *castprotocol.CastClient
-	chromecastActionID     uint64
+	chromecastActionID     uint64 // cast-action generation, Chromecast and AirPlay
 	playbackStarting       bool
 	playbackStartCtx       context.Context
 	playbackStartCancel    context.CancelFunc
@@ -96,12 +97,13 @@ type FyneScreen struct {
 	eventlURL              string
 	renderingControlURL    string
 	connectionManagerURL   string
+	pinnedIP               string // address the control URLs were checked against
 	version                string
 	mediaFormats           []string
 	tempMediaFile          string // Temp file path for mobile media serving (cleanup on stop)
 	tempSubsFile           string // Temp subtitle path for ffmpeg burn-in (cleanup on stop)
 	ffmpegPath             string
-	ffmpegSeek             int
+	ffmpegSeek             atomic.Int64 // where the running transcode started, not where the next one will
 	mediaDuration          float64
 	currentArtwork         *metadata.ArtworkAsset
 	currentArtworkIdentity string
@@ -113,14 +115,22 @@ type FyneScreen struct {
 	audioPicker            audioPicker
 	tracks                 mobileTracks
 	skips                  skipState
-	dlnaSeekRestart        bool
-	castingMediaType       string // MIME type of currently casting media
+	dlnaSeekRestart        atomic.Bool
+	castSource             *mobileCastSource // the running transcode, to restart it on seeks
+	dlnaCastDevice         devType           // the device tvdata is for
+	seekEpoch              atomic.Uint64     // counts endSeeks: a seek belongs to one cast
+	seekRestarts           atomic.Uint64
+	seekRestartTarget      atomic.Pointer[playbackTarget]     // where the last seek restart casts again
+	seekRestartCancel      atomic.Pointer[context.CancelFunc] // ends that restart
+	castingMediaType       string                             // MIME type of currently casting media
 	resumeSession          resumePlaybackSession
 	hotkeysSuspendCount    int32
 	Crash                  *crashlog.Session
 	PendingCrashPath       string
 
 	refreshDiscoverySetting func()
+
+	airplaySession
 }
 
 // Start .
@@ -213,7 +223,7 @@ func (p *FyneScreen) EmitMsg(a string) {
 // not when we explicitly click the Stop button.
 func (p *FyneScreen) Fini() {
 	// Main media loop logic
-	if p.Medialoop {
+	if p.Medialoop && !p.dlnaSeekRestart.Load() {
 		go playAction(p)
 	}
 }
@@ -221,8 +231,16 @@ func (p *FyneScreen) Fini() {
 // updateScreenState updates the screen state based on
 // the emitted messages. The State variable is used across
 // the GUI interface to control certain flows.
-func (p *FyneScreen) updateScreenState(a string) {
+func (p *FyneScreen) updateScreenState(a string) { p.changeScreenState(a, nil) }
+
+// changeScreenState is updateScreenState unless allowed, called with mu held,
+// reports false.
+func (p *FyneScreen) changeScreenState(a string, allowed func() bool) bool {
 	p.mu.Lock()
+	if allowed != nil && !allowed() {
+		p.mu.Unlock()
+		return false
+	}
 	cancel := p.cancelEnablePlay
 	p.cancelEnablePlay = nil
 	p.State = a
@@ -246,6 +264,19 @@ func (p *FyneScreen) updateScreenState(a string) {
 		p.refreshPlaybackStatus()
 		p.refreshAudioPicker()
 		p.tracks.refresh(p)
+	})
+	return true
+}
+
+// castPlaying shows the cast of actionID as playing on device, like
+// updateCastState. Nothing here names the playing media.
+func (p *FyneScreen) castPlaying(actionID uint64, device devType, _ string) bool {
+	return p.changeScreenState("Playing", func() bool {
+		if p.chromecastActionID != actionID {
+			return false
+		}
+		p.activeDevice = device
+		return true
 	})
 }
 
@@ -280,10 +311,13 @@ func refreshPlaybackControls(s string, screen *FyneScreen) {
 			screen.PlayPause.SetIcon(theme.FileImageIcon())
 			screen.PlayPause.SetText(lang.L("Image Casting"))
 		} else {
-			if screen.mobilePlaybackBusy() || screen.playbackRequirement() != "" {
+			if screen.mobilePlaybackBusy() || screen.dlnaSeekRestart.Load() || screen.playbackRequirement() != "" {
 				screen.PlayPause.Disable()
 			} else {
 				screen.PlayPause.Enable()
+			}
+			if s == "Pause" && screen.getScreenState() == "Stopped" {
+				s = "Play" // Stop came first
 			}
 			switch s {
 			case "Play":
@@ -321,6 +355,7 @@ func NewFyneScreen(version string, crash *crashlog.Session) *FyneScreen {
 
 	w := go2tv.NewWindow("Go2TV")
 	dw := newDebugWriter(runtimeDebugRingSize)
+	mobileDebug = dw
 	discoveryDebug := newDebugWriter(discoveryDebugRingSize)
 	devices.SetDiscoveryLogOutput(discoveryDebug)
 	ffmpegPath, _ := utils.ResolveFFmpegPath("")
@@ -340,11 +375,15 @@ func NewFyneScreen(version string, crash *crashlog.Session) *FyneScreen {
 
 func (s *FyneScreen) showPlaybackError(err error) { check(s.Current, err) }
 
+// mobileDebug is the runtime debug log; check() only gets a window.
+var mobileDebug *debugWriter
+
 func check(win fyne.Window, err error) {
 	if err != nil {
-		cleanErr := strings.ReplaceAll(err.Error(), ": ", "\n")
+		logDialogError(mobileDebug, err)
+		msg := userErrorMessage(err)
 		fyne.Do(func() {
-			dialog.ShowError(errors.New(cleanErr), win)
+			dialog.ShowError(errors.New(msg), win)
 		})
 	}
 }

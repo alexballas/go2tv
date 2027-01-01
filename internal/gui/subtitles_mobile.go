@@ -3,15 +3,17 @@
 package gui
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"path/filepath"
 
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/storage"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/internal/mediamodel"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/internal/mediamodel"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // mobileSubtitleControls greys out subtitles for audio (radio included) and
@@ -66,10 +68,14 @@ func registerMobileChromecastSubtitles(screen *FyneScreen, host string, offset i
 		return "", fmt.Errorf("open subtitles: %w", err)
 	}
 	defer source.Close()
-	data, err := utils.SubtitlesReaderForPlaybackContext(screen.playbackStartupContext(), source, filepath.Ext(screen.SubsText.Text), offset, screen.ffmpegPath)
+	return serveMobileCaptions(screen, screen.playbackStartupContext(), host, source, filepath.Ext(screen.SubsText.Text), offset)
+}
+
+func serveMobileCaptions(screen *FyneScreen, ctx context.Context, host string, source io.Reader, ext string, offset int) (string, error) {
+	data, err := utils.SubtitlesReaderForPlaybackContext(ctx, source, ext, offset, screen.ffmpegPath)
 	if err != nil {
 		return "", fmt.Errorf("subtitle conversion: %w", err)
 	}
 	screen.httpserver.AddHandler("/subtitles.vtt", nil, nil, data)
-	return "http://" + host + "/subtitles.vtt", nil
+	return utils.ListenBaseURL(host) + "/subtitles.vtt", nil
 }

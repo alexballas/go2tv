@@ -23,10 +23,10 @@ import (
 	"github.com/alexballas/refyne/v2/test"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/castprotocol"
-	"go2tv.app/go2tv/v2/castprotocol/v2/cast"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/castprotocol"
+	"go2tv.app/go2tv/v3/castprotocol/v2/cast"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 type startupTestConn struct {
@@ -43,7 +43,7 @@ func (c *startupTestConn) Close() error {
 	return nil
 }
 
-func newStartupTestCastClient(t *testing.T, addr string, conn *startupTestConn) *castprotocol.CastClient {
+func newStartupTestCastClient(t *testing.T, addr string, conn cast.Conn) *castprotocol.CastClient {
 	t.Helper()
 	client := newConnectedCastClientForTest(t, addr)
 	value := reflectValueElem(t, client)
@@ -91,12 +91,18 @@ func TestStopInterruptsChromecastLoad(t *testing.T) {
 		t.Fatal("LOAD did not start")
 	}
 	setPlayPauseView("", s)
+	var done <-chan struct{}
 	fyne.DoAndWait(func() {
 		if !s.PlayPause.Disabled() || s.Stop.Disabled() || s.dlnaPlaybackPending() {
 			t.Fatal("Chromecast LOAD must disable Cast, offer Stop, and use its own startup guard")
 		}
 		test.Tap(s.Stop)
+		// Cleanup clears this before re-enabling Cast; a later lookup can miss it.
+		done = s.torrentCancellationDone()
 	})
+	if done == nil {
+		t.Fatal("Stop did not publish its teardown")
+	}
 	select {
 	case err := <-result:
 		if !errors.Is(err, context.Canceled) {
@@ -105,12 +111,10 @@ func TestStopInterruptsChromecastLoad(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Stop waited for LOAD to time out")
 	}
-	if done := s.torrentCancellationDone(); done != nil {
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
-			t.Fatal("Stop did not finish LOAD cleanup")
-		}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop did not finish LOAD cleanup")
 	}
 	if s.chromecastClient != nil || s.getScreenState() != "Stopped" || s.PlayPause.Disabled() {
 		t.Fatal("cancelled LOAD retained the cast")
@@ -132,7 +136,7 @@ func TestURLPlaybackSurvivesStartupCompletion(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(renderer.Close)
-	s.controlURL, s.eventURL = renderer.URL, renderer.URL
+	s.controlURL, s.eventURL, s.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 	s.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
@@ -229,7 +233,7 @@ func TestDLNAConfirmationCancelsPendingStatusRequest(t *testing.T) {
 			t.Cleanup(renderer.Close)
 			s.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 			s.setActiveDevice(s.selectedDevice)
-			s.tvdata = &soapcalls.TVPayload{ControlURL: renderer.URL}
+			s.tvdata = &soapcalls.TVPayload{ControlURL: renderer.URL, PinnedIP: "127.0.0.1"}
 			t.Cleanup(func() { stopActionSync(s) })
 			s.waitForDLNAPlayback(s.tvdata)
 			setPlayPauseView("", s)
@@ -306,7 +310,7 @@ func TestDLNAStatusFallbackAfterStartup(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			}))
 			t.Cleanup(renderer.Close)
-			s.controlURL, s.eventURL = renderer.URL, renderer.URL
+			s.controlURL, s.eventURL, s.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 			s.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 			media := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "video/mp4")
@@ -440,7 +444,7 @@ func TestStopDuringMediaPreparation(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			}))
 			t.Cleanup(renderer.Close)
-			s.controlURL, s.eventURL = renderer.URL, renderer.URL
+			s.controlURL, s.eventURL, s.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 			s.selectedDevice = devType{addr: renderer.URL, name: "Living Room", deviceType: tc.deviceType}
 			s.selectedDeviceType = tc.deviceType
 			if tc.deviceType == devices.DeviceTypeChromecast {

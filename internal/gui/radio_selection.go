@@ -11,10 +11,10 @@ import (
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/lang"
 
-	"go2tv.app/go2tv/v2/internal/mediamodel"
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
-	"go2tv.app/go2tv/v2/metadata"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/internal/mediamodel"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // subtitleKindForInput classifies typed media input (URL, file name or
@@ -39,6 +39,12 @@ func (s *FyneScreen) radioStationForURL(mediaURL string) (radiobrowser.Station, 
 	defer s.mu.RUnlock()
 	station := s.radioSelected
 	return station, station.UUID != "" && station.StreamURL() == strings.TrimSpace(mediaURL)
+}
+
+// radioCountry is the ISO code of the selected station's country, if known.
+func (s *FyneScreen) radioCountry(mediaURL string) string {
+	station, _ := s.radioStationForURL(mediaURL)
+	return station.CountryCode
 }
 
 func (s *FyneScreen) radioMediaType(mediaURL, inferred string, transcode bool) string {
@@ -88,9 +94,10 @@ func (s *FyneScreen) radioStartError(mediaURL string, err error) error {
 		return nil
 	}
 	if _, ok := s.radioStationForURL(mediaURL); !ok {
-		return err
+		// Not the device: without this, a dead URL reads as "check the TV".
+		return withUserMessage(lang.L("Could not open the media URL. Check the address and your connection."), err)
 	}
-	return fmt.Errorf("%s: %w", lang.L("Station offline or unreachable"), err)
+	return withUserMessage(lang.L("Station offline or unreachable"), err)
 }
 
 // radioStationPlaying marks the station currently cast in the list.
@@ -178,8 +185,9 @@ func (r *radioView) useRadioStation() {
 				})
 				return
 			}
-			// Chromecast swaps stations with one LOAD on the running receiver.
-			replace = resume && sameRadio && r.screen.chromecastRadioReplaceable()
+			// Chromecast swaps stations with one LOAD on the running receiver;
+			// AirPlay loads the new station on its client.
+			replace = resume && sameRadio && (r.screen.chromecastRadioReplaceable() || r.screen.airplayRadioReplaceable())
 			if !replace {
 				stopActionSync(r.screen)
 			}
@@ -214,6 +222,19 @@ func (r *radioView) useRadioStation() {
 			}
 		})
 	}()
+}
+
+// airplayRadioReplaceable reports a playing AirPlay cast on the selected
+// receiver whose client the next station can reuse (no redial, no macOS
+// accept prompt).
+func (s *FyneScreen) airplayRadioReplaceable() bool {
+	if done := s.cancelPlaybackStartup(); done != nil {
+		<-done
+	}
+	if s.getScreenState() != "Playing" {
+		return false
+	}
+	return airplayClientOwnsDevice(s.activeAirPlayClient(), s.selectedDevice)
 }
 
 func (s *FyneScreen) resetRadioSelection(station radiobrowser.Station) {

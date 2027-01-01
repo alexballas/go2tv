@@ -136,7 +136,8 @@ func TestDurationForMediaReaderSecondsPipeFallback(t *testing.T) {
 		if _, err := DurationForMediaReaderSeconds(context.Background(), ffmpeg, file); err != nil {
 			t.Fatal(err)
 		}
-		if got := probeInputURL(t, argsFile); got != "pipe:0" {
+		// Seekable, unlike pipe:0.
+		if got := probeInputURL(t, argsFile); got != stdinPath {
 			t.Fatalf("ffprobe input = %q", got)
 		}
 	})

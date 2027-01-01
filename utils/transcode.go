@@ -7,9 +7,8 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"strconv"
 
-	"go2tv.app/go2tv/v2/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/mediasource"
 )
 
 var ErrInvalidInput = errors.New("invalid ffmpeg input")
@@ -86,17 +85,30 @@ func serveDLNATranscodedStream(ctx context.Context, w io.Writer, input any, ff *
 	if err != nil {
 		return err
 	}
+	if in != "pipe:0" && seekSeconds > 0 {
+		if err := burn.matchCopyTS(ctx, ffmpegPath, input, in); err != nil && logger != nil {
+			logger.WarnContext(ctx, "subtitles may be off after the seek", "error", err)
+		}
+	}
+	correction := probeVideoSync(ctx, ffmpegPath, input, in, logger)
+	from := findInputSeek(ctx, ffmpegPath, input, in, seekSeconds, logger)
 	buildArgs := func(plan videoEncoderPlan, hw string) []string {
 		copyTS := (in != "pipe:0" && seekSeconds > 0) || burn.overlay != ""
+		var seek float64
+		if in != "pipe:0" {
+			seek = float64(seekSeconds)
+		}
+		sync := joinVideoFilters(correction.filter(seek, copyTS), from.video)
 		var vf string
 		args := []string{ffmpegPath}
 		switch hw {
 		case "cuda":
-			vf = cudaTranscodeScaleFilter
+			vf = joinVideoFilters(sync, cudaTranscodeScaleFilter)
 		case "vaapi":
-			vf = vaapiTranscodeScaleFilter
+			vf = joinVideoFilters(sync, vaapiTranscodeScaleFilter)
 		default:
 			vf = joinVideoFilters(
+				sync,
 				softwareTranscodeScaleFilter,
 				burn.videoFilter(copyTS),
 				plan.filterTail,
@@ -104,20 +116,22 @@ func serveDLNATranscodedStream(ctx context.Context, w io.Writer, input any, ff *
 		}
 		args = append(args, transcodeInputArgs(plan, hw)...)
 
-		if in != "pipe:0" && seekSeconds > 0 {
-			args = append(args, "-ss", strconv.Itoa(seekSeconds))
-		}
+		args = append(args, from.args()...)
 		if copyTS {
 			args = append(args, "-copyts")
 		}
 
 		args = append(args, "-i", in)
 		if burn.overlay != "" || burn.bitmap != nil {
-			args = append(args, burn.videoArgs(softwareTranscodeScaleFilter, plan.filterTail, opts.AudioTrack)...)
+			args = append(args, burn.videoArgs(sync, softwareTranscodeScaleFilter, plan.filterTail, opts.AudioTrack)...)
 		} else {
 			args = append(args, "-vf", vf)
 			args = append(args, selectedStreamMaps(opts.AudioTrack)...)
+			// -sn: FFmpeg's default mapping keeps a bitmap subtitle (PGS/DVB),
+			// which the TV would show even when subtitles are off.
+			args = append(args, "-sn")
 		}
+		args = append(args, from.outputArgs()...)
 		args = append(args, plan.codecArgs...)
 		args = append(
 			args,

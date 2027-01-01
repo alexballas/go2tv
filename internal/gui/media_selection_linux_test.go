@@ -37,7 +37,7 @@ func TestMediaCardPortalPaths(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.row == c.media {
-				if err := setCurrentMediaPath(s, path); err != nil {
+				if err := selectTestMedia(s, path); err != nil {
 					t.Fatal(err)
 				}
 				if s.mediafile != path {

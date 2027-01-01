@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"go2tv.app/go2tv/v2/httphandlers"
+	"go2tv.app/go2tv/v3/httphandlers"
 )
 
 func TestResolveGUIArtworkReplacesStaleState(t *testing.T) {

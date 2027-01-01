@@ -19,8 +19,8 @@ import (
 	"github.com/alexballas/refyne/v2/test"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
 )
 
 // Exercise selection, SOAP metadata/URL construction and the actual receiver
@@ -78,7 +78,7 @@ func TestRadioDLNAPlaybackFromSelection(t *testing.T) {
 			screen.ffmpegPath = ffmpeg
 			screen.TranscodeCheckBox = widget.NewCheck("Transcode", func(value bool) { screen.Transcode = value })
 			screen.TranscodeCheckBox.SetChecked(tc.transcode)
-			screen.controlURL, screen.eventURL = renderer.URL, renderer.URL
+			screen.controlURL, screen.eventURL, screen.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 			screen.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 			screen.selectedDeviceType = devices.DeviceTypeDLNA
 			radioWindow(ctx, screen)

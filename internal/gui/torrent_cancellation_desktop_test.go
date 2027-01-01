@@ -16,8 +16,8 @@ import (
 	"github.com/alexballas/refyne/v2/data/binding"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 func TestTorrentCancelDuringDLNAStartup(t *testing.T) {
@@ -54,7 +54,7 @@ func TestTorrentCancelDuringDLNAStartup(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			}))
 			t.Cleanup(renderer.Close)
-			s.controlURL, s.eventURL = renderer.URL, renderer.URL
+			s.controlURL, s.eventURL, s.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 			s.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 			t.Cleanup(func() { stopActionSync(s) })
 			var entered string
@@ -145,7 +145,7 @@ func TestTorrentCancelPreservesUnrelatedPlayback(t *testing.T) {
 	}))
 	t.Cleanup(renderer.Close)
 	// Represent an established local cast while the torrent still downloads.
-	s.tvdata = &soapcalls.TVPayload{ControlURL: renderer.URL, MediaPath: local, MediaType: "video/mp4"}
+	s.tvdata = &soapcalls.TVPayload{ControlURL: renderer.URL, PinnedIP: "127.0.0.1", MediaPath: local, MediaType: "video/mp4"}
 	s.updateScreenState("Playing")
 	cancelTorrent(s)
 	if done := s.torrentCancellationDone(); done != nil {

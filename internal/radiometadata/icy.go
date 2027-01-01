@@ -2,13 +2,16 @@
 package radiometadata
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -16,12 +19,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"golang.org/x/text/encoding/charmap"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 const (
 	MaxInterval   = 256 << 10
 	maxTitleRunes = 256
+	maxTitleBytes = 2 << 10 // undecoded
 	readTimeout   = 45 * time.Second
 )
 
@@ -33,17 +37,24 @@ var client = &http.Client{Transport: &http.Transport{
 	IdleConnTimeout:       30 * time.Second,
 }}
 
+// Station identifies a stream. Its URL and optional ISO 3166 country code hint
+// at the charset of titles that are not UTF-8.
+type Station struct {
+	URL     string
+	Country string
+}
+
 // StreamTitles requests ICY metadata on a separate, cancelable connection.
 // Audio is discarded here; playback connections remain entirely untouched.
 // Stations without a valid icy-metaint header return without reading audio.
-func StreamTitles(ctx context.Context, streamURL string, onTitle func(string)) error {
-	parsed, err := url.Parse(streamURL)
+func StreamTitles(ctx context.Context, station Station, onTitle func(string)) error {
+	parsed, err := url.Parse(station.URL)
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return errors.New("ICY: invalid stream URL")
 	}
 	requestCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(context.Canceled)
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, streamURL, nil)
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, station.URL, nil)
 	if err != nil {
 		return fmt.Errorf("ICY request: %w", err)
 	}
@@ -65,7 +76,7 @@ func StreamTitles(ctx context.Context, streamURL string, onTitle func(string)) e
 	if !ok {
 		return nil
 	}
-	return readTitles(requestCtx, cancel, response.Body, interval, readTimeout, onTitle)
+	return readTitles(requestCtx, cancel, response.Body, interval, readTimeout, station, onTitle)
 }
 
 // Timeout only stalled reads: a large metadata interval can take longer than
@@ -102,13 +113,15 @@ type Reader struct {
 	interval  int
 	remaining int
 	block     []byte
+	decoder   titleDecoder
+	lastRaw   []byte
 	lastTitle string
 	onTitle   func(string)
 }
 
 // NewReader expects an interval accepted by Interval.
-func NewReader(reader io.Reader, interval int, onTitle func(string)) *Reader {
-	return &Reader{reader: reader, interval: interval, remaining: interval, block: make([]byte, 255*16), onTitle: onTitle}
+func NewReader(reader io.Reader, interval int, station Station, onTitle func(string)) *Reader {
+	return &Reader{reader: reader, interval: interval, remaining: interval, block: make([]byte, 255*16), decoder: newTitleDecoder(station), onTitle: onTitle}
 }
 
 func (r *Reader) Read(p []byte) (int, error) {
@@ -138,7 +151,13 @@ func (r *Reader) readMetadata() error {
 		return err
 	}
 	r.remaining = r.interval
-	if title, found := streamTitle(r.block[:n]); found && title != r.lastTitle {
+	raw, found := streamTitle(r.block[:n])
+	raw = raw[:min(len(raw), maxTitleBytes)]
+	if !found || bytes.Equal(raw, r.lastRaw) {
+		return nil
+	}
+	r.lastRaw = append(r.lastRaw[:0], raw...)
+	if title := cleanTitle(r.decoder.decode(raw)); title != r.lastTitle {
 		r.lastTitle = title
 		if r.onTitle != nil {
 			r.onTitle(title)
@@ -248,11 +267,11 @@ func metadataBlock(title string) []byte {
 	return block
 }
 
-func readTitles(ctx context.Context, cancel context.CancelCauseFunc, reader io.Reader, interval int, timeout time.Duration, onTitle func(string)) error {
+func readTitles(ctx context.Context, cancel context.CancelCauseFunc, reader io.Reader, interval int, timeout time.Duration, station Station, onTitle func(string)) error {
 	if _, ok := Interval(strconv.Itoa(interval)); !ok {
 		return errors.New("ICY: invalid metadata interval")
 	}
-	icy := NewReader(idleReader{Reader: reader, cancel: cancel, timeout: timeout}, interval, onTitle)
+	icy := NewReader(idleReader{Reader: reader, cancel: cancel, timeout: timeout}, interval, station, onTitle)
 	buffer := make([]byte, 32<<10)
 	for {
 		if ctx.Err() != nil {
@@ -267,43 +286,57 @@ func readTitles(ctx context.Context, cancel context.CancelCauseFunc, reader io.R
 	}
 }
 
-func streamTitle(raw []byte) (string, bool) {
-	block := string(raw)
-	// Many Shoutcast servers send legacy Windows-1252/Latin-1 titles.
-	if !utf8.Valid(raw) {
-		if decoded, err := charmap.Windows1252.NewDecoder().Bytes(raw); err == nil {
-			block = string(decoded)
-		}
-	}
-	marker := "streamtitle="
+// streamTitle returns the undecoded StreamTitle value of a metadata block.
+func streamTitle(block []byte) ([]byte, bool) {
+	marker := []byte("streamtitle=")
 	start := -1
 	for i := 0; i+len(marker) <= len(block); i++ {
-		if strings.EqualFold(block[i:i+len(marker)], marker) {
+		if bytes.EqualFold(block[i:i+len(marker)], marker) {
 			start = i
 			break
 		}
 	}
 	if start < 0 {
-		return "", false
+		return nil, false
 	}
-	value := strings.TrimLeft(block[start+len(marker):], " ")
+	value := bytes.TrimLeft(block[start+len(marker):], " ")
 	if len(value) < 2 || (value[0] != '\'' && value[0] != '"') {
-		return "", false
+		return nil, false
 	}
-	end := strings.Index(value[1:], string(value[0])+";")
+	end := bytes.Index(value[1:], []byte{value[0], ';'})
 	if end < 0 {
-		return "", false
+		return nil, false
 	}
-	title := strings.ToValidUTF8(value[1:end+1], "�")
+	return value[1 : end+1], true
+}
+
+// Some stations send HTML character references.
+var htmlReference = regexp.MustCompile(`&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);`)
+
+func unescapeReference(reference string) string {
+	text := html.UnescapeString(reference)
+	// HTML also reads "&reggae;" as "®gae;".
+	if len(text) > 1 && strings.HasSuffix(text, ";") {
+		return reference
+	}
+	return text
+}
+
+func cleanTitle(title string) string {
+	title = htmlReference.ReplaceAllStringFunc(title, unescapeReference)
+	title = strings.ReplaceAll(title, "\r\n", "\n")
 	title = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			return ' '
+		case unicode.IsControl(r) || r == '\ufeff':
 			return -1
 		}
 		return r
-	}, title))
+	}, metadata.StripBidiControls(title)))
 	runes := []rune(title)
 	if len(runes) > maxTitleRunes {
 		title = string(runes[:maxTitleRunes])
 	}
-	return title, true
+	return title
 }

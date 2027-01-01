@@ -20,16 +20,17 @@ import (
 	xfilepicker "github.com/alexballas/xfilepicker/dialog"
 	"github.com/pkg/errors"
 	"github.com/skratchdot/open-golang/open"
-	"go2tv.app/go2tv/v2/castprotocol"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/internal/mediamodel"
-	"go2tv.app/go2tv/v2/internal/mediasource"
-	"go2tv.app/go2tv/v2/internal/playback"
-	"go2tv.app/go2tv/v2/metadata"
-	"go2tv.app/go2tv/v2/rtmp"
-	"go2tv.app/go2tv/v2/soapcalls"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/airplaycast"
+	"go2tv.app/go2tv/v3/castprotocol"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/internal/mediamodel"
+	"go2tv.app/go2tv/v3/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/playback"
+	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/rtmp"
+	"go2tv.app/go2tv/v3/soapcalls"
+	"go2tv.app/go2tv/v3/utils"
 	"go2tv.app/screencast/hls"
 )
 
@@ -106,27 +107,15 @@ func chromecastImageStatusReady(status *castprotocol.CastStatus) bool {
 	return status.PlayerState == "PLAYING" || status.PlayerState == "PAUSED"
 }
 
-func chromecastMediaTitle(screen *FyneScreen, fallback string) string {
-	if screen == nil {
-		return fallback
-	}
-	if screen.MediaText != nil {
-		if title := screen.radioTitle(screen.MediaText.Text); title != "" {
-			return title
-		}
+// chromecastMediaTitle names mediaPath, a file or URL, on the receiver.
+func chromecastMediaTitle(screen *FyneScreen, mediaPath string) string {
+	if title := screen.radioTitle(mediaPath); title != "" {
+		return title
 	}
 	if screen.Screencast {
 		return "Screencast"
 	}
-	if title := strings.TrimSpace(screen.mediafile); title != "" {
-		return title
-	}
-	if screen.MediaText != nil {
-		if title := strings.TrimSpace(screen.MediaText.Text); title != "" {
-			return title
-		}
-	}
-	return fallback
+	return strings.TrimSpace(mediaPath)
 }
 
 func selectedChromecastControlClient(screen *FyneScreen) (*castprotocol.CastClient, func(), error) {
@@ -152,6 +141,16 @@ func selectedChromecastControlClient(screen *FyneScreen) (*castprotocol.CastClie
 	return client, func() { _ = client.Close(false) }, nil
 }
 
+// selectedRenderingPayload targets volume and mute at the selected DLNA device.
+// screen.tvdata belongs to the playing session, which may be on another device.
+func selectedRenderingPayload(screen *FyneScreen) *soapcalls.TVPayload {
+	return &soapcalls.TVPayload{
+		RenderingControlURL: screen.renderingControlURL,
+		PinnedIP:            screen.pinnedIP,
+		LogOutput:           screen.Debug,
+	}
+}
+
 func muteAction(screen *FyneScreen) {
 	if screen.isMuted() {
 		unmuteAction(screen)
@@ -160,6 +159,16 @@ func muteAction(screen *FyneScreen) {
 
 	releasePermit, permitted := screen.rendererPermit(true)
 	if !permitted {
+		return
+	}
+
+	// AirPlay mutes the playing session only: a second session would seize
+	// the receiver.
+	if screen.selectedDeviceType == devices.DeviceTypeAirPlay {
+		go func() {
+			defer releasePermit()
+			airplayMuteAction(screen, true)
+		}()
 		return
 	}
 
@@ -190,16 +199,10 @@ func muteAction(screen *FyneScreen) {
 		return
 	}
 
+	payload := selectedRenderingPayload(screen)
 	go func() {
 		defer releasePermit()
-		if screen.tvdata == nil {
-			// If tvdata is nil, we just need to set RenderingControlURL if we want
-			// to control the sound. We should still rely on the play action to properly
-			// populate our tvdata type.
-			screen.tvdata = &soapcalls.TVPayload{RenderingControlURL: screen.renderingControlURL}
-		}
-
-		if err := screen.tvdata.SetMuteSoapCall("1"); err != nil {
+		if err := payload.SetMuteSoapCall("1"); err != nil {
 			check(screen, errors.New(lang.L("could not send mute action")))
 			return
 		}
@@ -211,6 +214,14 @@ func muteAction(screen *FyneScreen) {
 func unmuteAction(screen *FyneScreen) {
 	releasePermit, permitted := screen.rendererPermit(true)
 	if !permitted {
+		return
+	}
+
+	if screen.selectedDeviceType == devices.DeviceTypeAirPlay {
+		go func() {
+			defer releasePermit()
+			airplayMuteAction(screen, false)
+		}()
 		return
 	}
 
@@ -241,17 +252,10 @@ func unmuteAction(screen *FyneScreen) {
 		return
 	}
 
+	payload := selectedRenderingPayload(screen)
 	go func() {
 		defer releasePermit()
-		if screen.tvdata == nil {
-			// If tvdata is nil, we just need to set RenderingControlURL if we want
-			// to control the sound. We should still rely on the play action to properly
-			// populate our tvdata type.
-			screen.tvdata = &soapcalls.TVPayload{RenderingControlURL: screen.renderingControlURL}
-		}
-
-		// isMuted, _ := screen.tvdata.GetMuteSoapCall()
-		if err := screen.tvdata.SetMuteSoapCall("0"); err != nil {
+		if err := payload.SetMuteSoapCall("0"); err != nil {
 			check(screen, errors.New(lang.L("could not send mute action")))
 			return
 		}
@@ -328,20 +332,20 @@ func appendMediaPaths(screen *FyneScreen, paths []string) error {
 	return nil
 }
 
+// setCurrentMediaPath selects the media and looks up its embedded subtitles in
+// the background: a slow share or sleeping disk must not freeze the UI.
+// Playback that picks among them waits in waitSubtitleProbe. UI thread only.
 func setCurrentMediaPath(screen *FyneScreen, mediaPath string) error {
-	return setCurrentMediaPathWithSubtitleProbe(screen, mediaPath, true)
-}
-
-// Called only on the UI thread during a DLNA handoff. Avoid nesting a UI wait
-// when the user switched to URL input while the next local item was pending.
-func setCurrentMediaPathOnUI(screen *FyneScreen, mediaPath string) error {
-	if screen.ExternalMediaURL != nil && screen.ExternalMediaURL.Checked {
-		screen.ExternalMediaURL.SetChecked(false)
+	if err := setCurrentMediaPathNoProbe(screen, mediaPath); err != nil {
+		return err
 	}
-	return setCurrentMediaPathWithSubtitleProbe(screen, mediaPath, false)
+	updateInternalSubsDropdownAsync(screen, screen.mediafile)
+	return nil
 }
 
-func setCurrentMediaPathWithSubtitleProbe(screen *FyneScreen, mediaPath string, probe bool) error {
+// setCurrentMediaPathNoProbe leaves the embedded subtitles to the caller.
+// UI thread only.
+func setCurrentMediaPathNoProbe(screen *FyneScreen, mediaPath string) error {
 	absMediaFile, err := filepath.Abs(mediaPath)
 	if err != nil {
 		return err
@@ -351,9 +355,7 @@ func setCurrentMediaPathWithSubtitleProbe(screen *FyneScreen, mediaPath string, 
 	}
 
 	if screen.ExternalMediaURL != nil && screen.ExternalMediaURL.Checked {
-		fyne.DoAndWait(func() {
-			screen.ExternalMediaURL.SetChecked(false)
-		})
+		screen.ExternalMediaURL.SetChecked(false)
 	}
 
 	if screen.mediafile != "" && screen.mediafile != absMediaFile {
@@ -378,16 +380,12 @@ func setCurrentMediaPathWithSubtitleProbe(screen *FyneScreen, mediaPath string, 
 			screen.SelectInternalSubs.ClearSelected()
 		}
 		if screen.MediaText != nil {
-			screen.MediaText.SetText(filepath.Base(absMediaFile))
+			screen.MediaText.SetText(metadata.StripBidiControls(filepath.Base(absMediaFile)))
 		}
 	})
 
 	if !screen.CustomSubsCheck.Checked {
 		autoSelectNextSubs(absMediaFile, screen)
-	}
-
-	if probe {
-		updateInternalSubsDropdown(screen, absMediaFile)
 	}
 
 	screen.checkChromecastCompatibility()
@@ -532,22 +530,8 @@ func showInternalSubsProbe(screen *FyneScreen, subs []string, err error) {
 	setInternalSubsDropdownWithSubs(screen, subs)
 }
 
-// updateInternalSubsDropdown refreshes the embedded subtitles dropdown
-// for the given media file. Should be called when media file changes
-// (e.g., via Next button or auto-play).
-func updateInternalSubsDropdown(screen *FyneScreen, mediaFile string) {
-	ctx, finish, ok := screen.beginWork()
-	if !ok {
-		return
-	}
-	defer finish()
-	subs, err := utils.GetSubsContext(ctx, screen.ffmpegPath, mediaFile)
-	if ctx.Err() != nil {
-		return
-	}
-	fyne.Do(func() { showInternalSubsProbe(screen, subs, err) })
-}
-
+// updateInternalSubsDropdownAsync refreshes the embedded subtitles dropdown
+// for the given media file.
 func updateInternalSubsDropdownAsync(screen *FyneScreen, mediaFile string) {
 	ctx, cancel, done, ok := screen.workers.begin(screen.torrent.ctx)
 	if !ok {
@@ -558,10 +542,14 @@ func updateInternalSubsDropdownAsync(screen *FyneScreen, mediaFile string) {
 		screen.subtitleProbeCancel()
 	}
 	screen.subtitleProbeCancel = cancel
+	probed := make(chan struct{})
+	screen.subtitleProbeDone = probed
 	ffmpeg := screen.ffmpegPath
 	screen.mu.Unlock()
 	go func() {
 		defer done()
+		// After the dropdown update is queued.
+		defer close(probed)
 		subs, err := utils.GetSubsContext(ctx, ffmpeg, mediaFile)
 		fyne.Do(func() {
 			defer cancel()
@@ -571,6 +559,22 @@ func updateInternalSubsDropdownAsync(screen *FyneScreen, mediaFile string) {
 			showInternalSubsProbe(screen, subs, err)
 		})
 	}()
+}
+
+// waitSubtitleProbe waits for the embedded subtitle lookup of the selected
+// media. The dropdown then shows its result to later UI thread calls. Call it
+// off the UI thread.
+func (s *FyneScreen) waitSubtitleProbe(ctx context.Context) {
+	s.mu.RLock()
+	probed := s.subtitleProbeDone
+	s.mu.RUnlock()
+	if probed == nil {
+		return
+	}
+	select {
+	case <-probed:
+	case <-ctx.Done():
+	}
 }
 
 func selectSubsFile(screen *FyneScreen, f fyne.URI) {
@@ -635,14 +639,6 @@ func subsAction(screen *FyneScreen) {
 	showFilePicker(fd, w)
 }
 
-type playbackTarget struct {
-	device               devType
-	controlURL           string
-	eventURL             string
-	renderingControlURL  string
-	connectionManagerURL string
-}
-
 func selectedPlaybackTarget(screen *FyneScreen) playbackTarget {
 	return playbackTarget{
 		device:               screen.selectedDevice,
@@ -650,27 +646,17 @@ func selectedPlaybackTarget(screen *FyneScreen) playbackTarget {
 		eventURL:             screen.eventURL,
 		renderingControlURL:  screen.renderingControlURL,
 		connectionManagerURL: screen.connectionManagerURL,
+		pinnedIP:             screen.pinnedIP,
 	}
-}
-
-func activeSessionPlaybackTarget(screen *FyneScreen) (playbackTarget, bool) {
-	activeDevice := screen.getActiveDevice()
-	if activeDevice.addr == "" {
-		return playbackTarget{}, false
-	}
-
-	target := playbackTarget{device: activeDevice}
-	if activeDevice.deviceType == devices.DeviceTypeDLNA && screen.tvdata != nil {
-		target.controlURL = screen.tvdata.ControlURL
-		target.eventURL = screen.tvdata.EventURL
-		target.renderingControlURL = screen.tvdata.RenderingControlURL
-		target.connectionManagerURL = screen.tvdata.ConnectionManagerURL
-	}
-
-	return target, true
 }
 
 func traversalPlaybackTarget(screen *FyneScreen) playbackTarget {
+	// A cast a seek starts over is not Playing until the renderer says so, and
+	// has no active device at first.
+	if target := screen.seekRestartTarget.Load(); target != nil &&
+		(screen.dlnaSeekRestart.Load() || screen.playbackStartupPending() || screen.getActiveDevice().addr == target.device.addr) {
+		return *target
+	}
 	switch screen.getScreenState() {
 	case "Playing", "Paused":
 		if target, ok := activeSessionPlaybackTarget(screen); ok {
@@ -681,25 +667,21 @@ func traversalPlaybackTarget(screen *FyneScreen) playbackTarget {
 	return selectedPlaybackTarget(screen)
 }
 
-func autoPlayPlaybackTarget(screen *FyneScreen) playbackTarget {
-	if target, ok := activeSessionPlaybackTarget(screen); ok {
-		return target
-	}
-
-	return selectedPlaybackTarget(screen)
-}
-
 func playAction(screen *FyneScreen) {
+	if screen.dlnaSeekRestart.Load() {
+		screen.endSeeks() // the user's cast replaces the one starting over
+	}
 	playActionOnTarget(screen, selectedPlaybackTarget(screen))
 }
 
 func playActionOnTarget(screen *FyneScreen, target playbackTarget) {
 	screen.cancelDLNAFollowup()
-	playActionOnTargetContext(screen, target, context.Background(), false)
+	playActionOnTargetContext(screen, target, context.Background(), false, nil)
 }
 
 // replace loads over a playing Chromecast session instead of toggling pause.
-func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parentCtx context.Context, replace bool) {
+// A seek that starts its DLNA cast over passes itself as seek.
+func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parentCtx context.Context, replace bool, seek *castSeek) {
 	if parentCtx.Err() != nil {
 		return
 	}
@@ -710,7 +692,9 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 	if screen.chromecastProbePending.Load() && state != "Playing" && state != "Paused" {
 		return
 	}
-	if screen.deferTorrentPlayback(target) {
+	// AirPlay never waits for its compatibility probe: Prepare decides the
+	// format itself.
+	if screen.deferTorrentPlayback(target, seek) {
 		return
 	}
 	releasePermit, permitted := screen.rendererPermit(true)
@@ -762,7 +746,22 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 		return
 	}
 
+	// Active AirPlay cast: toggle on the receiver's live state. A dead session
+	// is dropped and the UI reset by airplayTogglePause.
+	if screen.activeAirPlayClient() != nil && isActivePlayback && !replace {
+		permitHandedOff = true
+		go func() {
+			defer releasePermit()
+			if !airplayTogglePause(screen) {
+				// The cast ended meanwhile; restore the Cast button.
+				setPlayPauseView("", screen)
+			}
+		}()
+		return
+	}
+
 	// Active Chromecast session: control the session owner, not a warm reusable client.
+	castAction := screen.castActionID()
 	if client := screen.activeChromecastPlaybackClient(); client != nil && isActivePlayback && !replace {
 		// Network round trips, so off the tap thread; hand the permit over.
 		permitHandedOff = true
@@ -774,9 +773,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 			status, err := client.GetStatus()
 			if err != nil {
 				// Dead session: drop the client so follow-up actions reconnect.
-				if screen.chromecastClient == client {
-					screen.chromecastClient = nil
-				}
+				screen.dropChromecastClient(client)
 				go client.Close(false)
 				startAfreshPlayButton(screen)
 				return
@@ -787,20 +784,16 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 					check(screen, err)
 					return
 				}
-				setPlayPauseView("Play", screen)
-				screen.updateScreenState("Paused")
+				screen.showToggledCast(castAction, "Paused", "Play")
 			case "PAUSED":
 				if err := client.Play(); err != nil {
 					check(screen, err)
 					return
 				}
-				setPlayPauseView("Pause", screen)
-				screen.updateScreenState("Playing")
+				screen.showToggledCast(castAction, "Playing", "Pause")
 			default:
 				// IDLE: playback ended while the UI still showed a session.
-				if screen.chromecastClient == client {
-					screen.chromecastClient = nil
-				}
+				screen.dropChromecastClient(client)
 				go client.Close(false)
 				startAfreshPlayButton(screen)
 			}
@@ -819,9 +812,9 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 		return
 	}
 
-	if screen.Screencast && target.device.deviceType != devices.DeviceTypeChromecast &&
-		target.device.deviceType != devices.DeviceTypeDLNA {
-		check(screen, errors.New(lang.L("screencast currently supports Chromecast and DLNA only")))
+	if target.device.deviceType == devices.DeviceTypeAirPlay &&
+		screen.rtmpServerCheck != nil && screen.rtmpServerCheck.Checked {
+		check(screen, errors.New(lang.L("RTMP to AirPlay is not supported yet")))
 		startAfreshPlayButton(screen)
 		return
 	}
@@ -835,8 +828,14 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 	}
 	startupCtx, finishStartup, starting := screen.beginPlaybackStartupContext(parentCtx, startupPath)
 	if !starting {
-		screen.deferTorrentPlayback(target)
+		screen.deferTorrentPlayback(target, seek)
 		return
+	}
+	seekRestart := screen.seekWanted(seek)
+	if seekRestart {
+		screen.dlnaSeekRestart.Store(false)
+	} else {
+		screen.endSeeks()
 	}
 	setPlayPauseView("", screen)
 	if target.device.deviceType == devices.DeviceTypeChromecast {
@@ -852,8 +851,34 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 		}()
 		return
 	}
-
-	sessionDevice := target.device
+	if target.device.deviceType == devices.DeviceTypeAirPlay {
+		// Shares the cast-action generation with Chromecast.
+		actionID := screen.nextChromecastActionID()
+		endAirPlayStartup := airplayBeginStartup(screen, actionID)
+		if screen.Screencast {
+			airplayBeginScreencast(screen, actionID)
+		}
+		permitHandedOff = true
+		go func() {
+			defer finishStartup()
+			defer releasePermit()
+			defer endAirPlayStartup()
+			if err := screen.waitDLNATeardown(startupCtx); err != nil {
+				return
+			}
+			in, err := desktopAirPlayInput(startupCtx, screen)
+			if err != nil {
+				if startupCtx.Err() != nil || !screen.isChromecastActionCurrent(actionID) {
+					return
+				}
+				check(screen, err)
+				startAfreshPlayButton(screen)
+				return
+			}
+			airplayPlayAction(screen, actionID, target.device, startupCtx, in)
+		}()
+		return
+	}
 
 	permitHandedOff = true
 	go func() {
@@ -899,26 +924,25 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 			return
 		}
 
-		whereToListen, err := utils.URLtoListenIPandPort(target.controlURL)
+		whereToListen, releaseListen, err := soapcalls.ReservePinnedListenAddress(target.pinnedIP)
 		check(screen, err)
 		if err != nil {
 			startAfreshPlayButton(screen)
 			return
 		}
+		defer releaseListen()
 
 		var mediaType string
 		var isSeek bool
 		var directResumeSeek int
+		var artworkAsset *metadata.ArtworkAsset
 		// A chosen audio track is transcoded through FFmpeg.
 		audioMedia, _ := screen.audioTrackMedia()
 		audioTrack, transcodeEnabled := screen.audioCast(audioMedia, screen.Transcode)
-		existingSeek := 0
-		seekRestart := screen.dlnaSeekRestart
+		ffmpegSeek := 0
 		if seekRestart {
-			existingSeek = screen.ffmpegSeek
+			ffmpegSeek, audioTrack, transcodeEnabled = seek.seconds, seek.audioTrack, true
 		}
-		screen.dlnaSeekRestart = false
-		screen.ffmpegSeek = existingSeek
 		screen.clearResumeSession()
 
 		if !screen.ExternalMediaURL.Checked {
@@ -934,7 +958,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 					return
 				}
 				if !torrentMediaSelected(screen) {
-					screen.resolveCurrentGUIArtwork(mediaPath, mediaType, true)
+					artworkAsset = screen.resolveCurrentGUIArtwork(mediaPath, mediaType, true)
 				}
 
 				// Set casting media type
@@ -944,8 +968,10 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 					isSeek = true
 				}
 
-				storedResume := screen.prepareResumeSession(mediaType)
-				screen.ffmpegSeek, directResumeSeek = computeResumeStart(existingSeek, storedResume, transcodeEnabled)
+				storedResume := screen.prepareResumeSession(mediaPath, mediaType)
+				if !seekRestart {
+					ffmpegSeek, directResumeSeek = computeResumeStart(0, storedResume, transcodeEnabled)
+				}
 			}
 		}
 
@@ -958,7 +984,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 		mediaFile = mediaPath
 
 		if screen.ExternalMediaURL.Checked {
-			screen.resolveCurrentRadioArtwork(startupCtx, screen.MediaText.Text)
+			artworkAsset = screen.resolveCurrentRadioArtwork(startupCtx, screen.MediaText.Text)
 			// We need to define the mediaPath
 			// as this is the core item in our structure
 			// that defines that something is being streamed.
@@ -1001,7 +1027,7 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 				mediaFile = mediaURL
 				if radioSelected {
 					_ = mediaURL.Close()
-					mediaFile = httphandlers.RemoteMediaURL{URL: mediaPath, OnTitle: screen.radioRelayTitles(mediaPath)}
+					mediaFile = httphandlers.RemoteMediaURL{URL: mediaPath, OnTitle: screen.radioRelayTitles(mediaPath), Country: screen.radioCountry(mediaPath)}
 				}
 				if strings.Contains(mediaType, "image") {
 					readerToBytes, err := io.ReadAll(mediaURL)
@@ -1037,7 +1063,9 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 			return
 		}
 		screen.mediaDuration = mediaDuration
+		screen.ffmpegSeek.Store(int64(ffmpegSeek))
 		screen.dlnaQueueMu.Lock()
+		screen.dlnaCastDevice = target.device
 		if screen.rtmpServerCheck != nil && screen.rtmpServerCheck.Checked {
 			// The playlist route is exact, so it shadows the /rtmp/ directory
 			// handler: serve the live on-disk playlist, not the display label.
@@ -1047,9 +1075,10 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 				EventURL:                    target.eventURL,
 				RenderingControlURL:         target.renderingControlURL,
 				ConnectionManagerURL:        target.connectionManagerURL,
-				MediaURL:                    "http://" + whereToListen + "/rtmp/playlist.m3u8",
-				SubtitlesURL:                "http://" + whereToListen + "/rtmp/subs.srt",
-				CallbackURL:                 "http://" + whereToListen + "/" + callbackPath,
+				PinnedIP:                    target.pinnedIP,
+				MediaURL:                    utils.ListenBaseURL(whereToListen) + "/rtmp/playlist.m3u8",
+				SubtitlesURL:                utils.ListenBaseURL(whereToListen) + "/rtmp/subs.srt",
+				CallbackURL:                 utils.ListenBaseURL(whereToListen) + "/" + callbackPath,
 				MediaType:                   mediaType,
 				MediaPath:                   mediaPath,
 				CurrentTimers:               make(map[string]*time.Timer),
@@ -1066,9 +1095,10 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 				EventURL:                    target.eventURL,
 				RenderingControlURL:         target.renderingControlURL,
 				ConnectionManagerURL:        target.connectionManagerURL,
-				MediaURL:                    "http://" + whereToListen + "/" + utils.ConvertFilename(mediaPath),
-				SubtitlesURL:                "http://" + whereToListen + "/" + utils.ConvertFilename(screen.subsfile),
-				CallbackURL:                 "http://" + whereToListen + "/" + callbackPath,
+				PinnedIP:                    target.pinnedIP,
+				MediaURL:                    utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(mediaPath),
+				SubtitlesURL:                utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(screen.subsfile),
+				CallbackURL:                 utils.ListenBaseURL(whereToListen) + "/" + callbackPath,
 				MediaType:                   mediaType,
 				MediaPath:                   mediaPath,
 				CurrentTimers:               make(map[string]*time.Timer),
@@ -1079,11 +1109,12 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 				MediaDuration:               mediaDuration,
 				LogOutput:                   screen.Debug,
 				FFmpegPath:                  screen.ffmpegPath,
-				FFmpegSeek:                  screen.ffmpegSeek,
+				FFmpegSeek:                  ffmpegSeek,
 				FFmpegSubsPath:              screen.subsfile,
 				FFmpegEmbeddedSubtitle:      screen.embeddedSubtitle,
-				TorrentSource:               torrentSubtitleSource(screen.mediafile, transcodeEnabled && !screen.CustomSubsCheck.Checked),
+				TorrentSource:               torrentSubtitleSource(mediaPath, transcodeEnabled && !screen.CustomSubsCheck.Checked),
 				FFmpegAudioTrack:            audioTrack,
+				HideEmbeddedSubtitles:       screen.subtitlesOff,
 			}
 		}
 		if directURL := screen.radioDirectHLSURL(mediaPath, mediaType, transcodeEnabled); directURL != "" {
@@ -1091,82 +1122,13 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 		}
 		screen.tvdata.SetContext(streamCtx)
 		screen.dlnaQueueMu.Unlock()
-		showDLNATranscodeTimeline(screen, screen.tvdata)
-		if screen.httpserver != nil {
-			screen.httpserver.StopServer()
-		}
-		screen.resetQueuedArtworkState()
-
-		screen.dlnaQueueMu.Lock()
-		screen.httpserver = httphandlers.NewServer(whereToListen)
-		screen.dlnaQueueMu.Unlock()
-		artworkAsset := screen.getCurrentArtwork()
-		registerGUIArtwork(screen.httpserver, artworkAsset)
-		screen.tvdata.Metadata = screen.radioMediaMetadata(mediaPath, "", whereToListen, artworkAsset)
-		if screen.rtmpServerCheck != nil && screen.rtmpServerCheck.Checked {
-			screen.httpserver.AddDirectoryHandler("/rtmp/", screen.rtmpHLSURL)
-		}
-
-		serverStarted := make(chan error)
-		serverStoppedCTX, serverCTXStop := context.WithCancel(context.Background())
-		screen.dlnaQueueMu.Lock()
-		screen.serverStopCTX, screen.cancelServerStop = serverStoppedCTX, serverCTXStop
-		screen.dlnaQueueMu.Unlock()
-
-		session := screen.prepareDLNAMonitor(serverStoppedCTX, screen.tvdata)
-		callbackScreen := httphandlers.Screen(screen)
-		if session != nil {
-			callbackScreen = session
-		}
-		server, payload := screen.httpserver, screen.tvdata
-		go func() {
-			server.StartServer(serverStarted, mediaFile, screen.subsfile, payload, callbackScreen)
-			serverCTXStop()
-		}()
-
-		// Wait for the HTTP server to properly initialize.
-		err = <-serverStarted
-		if startupCtx.Err() != nil {
+		session, ok := launchDLNACast(screen, startupCtx, target, whereToListen, mediaFile, screen.subsfile, artworkAsset)
+		if !ok {
 			return
-		}
-		check(screen, err)
-		if err != nil {
-			stopAction(screen)
-			return
-		}
-
-		err = screen.tvdata.SendtoTV("Play1")
-		if startupCtx.Err() != nil {
-			return
-		}
-		check(screen, err)
-		if err != nil {
-			// Something failed when sent Play1 to the TV.
-			// Just force the user to re-select a device.
-			fyne.Do(func() {
-				lsize := screen.DeviceList.Length()
-				for i := 0; i <= lsize; i++ {
-					screen.DeviceList.Unselect(lsize - 1)
-				}
-				screen.controlURL = ""
-			})
-			stopAction(screen)
-			return
-		}
-		screen.setActiveDevice(sessionDevice)
-		if session != nil {
-			// Marks startup pending until the monitor confirms playback.
-			screen.cancelPlayTimer()
-			screen.mu.Lock()
-			screen.cancelEnablePlay = func() {}
-			screen.mu.Unlock()
-			go session.run()
-		} else if !strings.HasPrefix(mediaType, "image/") {
-			screen.waitForDLNAPlayback(screen.tvdata)
 		}
 		screen.reportRadioPlayback(mediaPath)
 		if seekRestart {
-			screen.notifyMPRISSeek(existingSeek)
+			screen.notifyMPRISSeek(ffmpegSeek)
 		}
 		if directResumeSeek > 0 && !screen.tvdata.Transcode {
 			screen.applyInitialDLNAResume(screen.tvdata, directResumeSeek)
@@ -1177,20 +1139,101 @@ func playActionOnTargetContext(screen *FyneScreen, target playbackTarget, parent
 		}
 		screen.configureImageAutoSkipTimer(mediaType, mediaPath)
 
-		gaplessOption := fyne.CurrentApp().Preferences().StringWithFallback("Gapless", "Disabled")
-		autoplay := screen.NextMediaCheck.Checked
-		queue := autoplay && gaplessOption == "Enabled" && (session == nil || session.claimQueue(payload))
-		if queue {
-			_, err := queueNext(screen, false)
-			if err != nil {
-				if errors.Is(err, context.Canceled) {
-					return
-				}
-				screen.tvdata.Log().Debug("gapless unavailable; ordinary autoplay remains enabled", "error", err)
+		queueNextAfterStart(screen, session)
+	}()
+}
+
+// launchDLNACast serves screen.tvdata and plays it on target.
+func launchDLNACast(screen *FyneScreen, startupCtx context.Context, target playbackTarget, whereToListen string, mediaFile any, subsfile string, artworkAsset *metadata.ArtworkAsset) (*dlnaPlaybackSession, bool) {
+	showDLNATranscodeTimeline(screen, screen.tvdata)
+	if screen.httpserver != nil {
+		screen.httpserver.StopServer()
+	}
+	screen.resetQueuedArtworkState()
+
+	screen.dlnaQueueMu.Lock()
+	screen.httpserver = httphandlers.NewServer(whereToListen)
+	screen.dlnaQueueMu.Unlock()
+	registerGUIArtwork(screen.httpserver, artworkAsset)
+	screen.tvdata.Metadata = screen.radioMediaMetadata(screen.tvdata.MediaPath, "", whereToListen, artworkAsset)
+	if screen.rtmpServerCheck != nil && screen.rtmpServerCheck.Checked {
+		screen.httpserver.AddDirectoryHandler("/rtmp/", screen.rtmpHLSURL)
+	}
+
+	serverStarted := make(chan error)
+	serverStoppedCTX, serverCTXStop := context.WithCancel(context.Background())
+	screen.dlnaQueueMu.Lock()
+	screen.serverStopCTX, screen.cancelServerStop = serverStoppedCTX, serverCTXStop
+	screen.dlnaQueueMu.Unlock()
+
+	session := screen.prepareDLNAMonitor(serverStoppedCTX, screen.tvdata)
+	callbackScreen := httphandlers.Screen(screen)
+	if session != nil {
+		callbackScreen = session
+	}
+	server, payload := screen.httpserver, screen.tvdata
+	go func() {
+		server.StartServer(serverStarted, mediaFile, subsfile, payload, callbackScreen)
+		serverCTXStop()
+	}()
+
+	// Wait for the HTTP server to properly initialize.
+	err := <-serverStarted
+	if startupCtx.Err() != nil {
+		return nil, false
+	}
+	check(screen, err)
+	if err != nil {
+		stopAction(screen)
+		return nil, false
+	}
+
+	err = payload.SendtoTV("Play1")
+	if startupCtx.Err() != nil {
+		return nil, false
+	}
+	check(screen, err)
+	if err != nil {
+		// Something failed when sent Play1 to the TV.
+		// Just force the user to re-select a device.
+		fyne.Do(func() {
+			if screen.selectedDevice.addr != target.device.addr {
 				return
 			}
-		}
-	}()
+			lsize := screen.DeviceList.Length()
+			for i := 0; i <= lsize; i++ {
+				screen.DeviceList.Unselect(lsize - 1)
+			}
+			screen.controlURL = ""
+		})
+		stopAction(screen)
+		return nil, false
+	}
+	screen.setActiveDevice(target.device)
+	screen.setPlayingMediaPath(payload.MediaPath)
+	if session != nil {
+		// Marks startup pending until the monitor confirms playback.
+		screen.cancelPlayTimer()
+		screen.mu.Lock()
+		screen.cancelEnablePlay = func() {}
+		screen.mu.Unlock()
+		go session.run()
+	} else if !strings.HasPrefix(payload.MediaType, "image/") {
+		screen.waitForDLNAPlayback(payload)
+	}
+	return session, true
+}
+
+// queueNextAfterStart stages the next item of a gapless playlist.
+func queueNextAfterStart(screen *FyneScreen, session *dlnaPlaybackSession) {
+	gaplessOption := fyne.CurrentApp().Preferences().StringWithFallback("Gapless", "Disabled")
+	if !screen.NextMediaCheck.Checked || gaplessOption != "Enabled" || session != nil && !session.claimQueue(session.subscriptionPayload) {
+		return
+	}
+	payload := screen.tvdata // a stop clears it
+	if _, err := queueNext(screen, false); err != nil && !errors.Is(err, context.Canceled) && payload != nil {
+		payload.Log().Debug("gapless unavailable; ordinary autoplay remains enabled", "error", err)
+	}
 }
 
 func startChromecastScreencast(screen *FyneScreen, device devType) (string, string, context.Context, error) {
@@ -1204,10 +1247,11 @@ func startChromecastScreencast(screen *FyneScreen, device devType) (string, stri
 
 	stopScreencastSession(screen)
 
-	whereToListen, err := utils.URLtoListenIPandPort(device.addr)
+	whereToListen, releaseListen, err := utils.ReserveListenAddress(device.addr)
 	if err != nil {
 		return "", "", nil, err
 	}
+	defer releaseListen()
 
 	if screen.httpserver != nil {
 		screen.httpserver.StopServer()
@@ -1222,7 +1266,7 @@ func startChromecastScreencast(screen *FyneScreen, device devType) (string, stri
 		DebugCommand:       hls.BoolEnv("GO2TV_FFMPEG_DEBUG", false),
 	})
 	if err != nil {
-		return "", "", nil, err
+		return "", "", nil, screencastStartError(err)
 	}
 
 	screen.screencastMu.Lock()
@@ -1248,11 +1292,11 @@ func startChromecastScreencast(screen *FyneScreen, device devType) (string, stri
 
 	go monitorScreencastFFmpeg(screen, session)
 
-	screen.ffmpegSeek = 0
+	screen.ffmpegSeek.Store(0)
 	screen.mediaDuration = 0
 	screen.SetMediaType("application/vnd.apple.mpegurl")
 
-	return "http://" + whereToListen + "/live/playlist.m3u8", "application/vnd.apple.mpegurl", serverStoppedCTX, nil
+	return utils.ListenBaseURL(whereToListen) + "/live/playlist.m3u8", "application/vnd.apple.mpegurl", serverStoppedCTX, nil
 }
 
 // dlnaScreencastPlayAction starts desktop mirroring on DLNA devices. It
@@ -1279,16 +1323,17 @@ func dlnaScreencastPlayAction(ctx context.Context, screen *FyneScreen, target pl
 
 	stopScreencastSession(screen)
 
-	whereToListen, err := utils.URLtoListenIPandPort(target.device.addr)
+	whereToListen, releaseListen, err := soapcalls.ReservePinnedListenAddress(target.pinnedIP)
 	if err != nil {
 		check(screen, err)
 		startAfreshPlayButton(screen)
 		return
 	}
+	defer releaseListen()
 
 	session, err := startDLNAScreencast(screen.ffmpegPath, screen.Debug)
 	if err != nil {
-		check(screen, fmt.Errorf("failed to start dlna screencast: %w", err))
+		check(screen, fmt.Errorf("failed to start dlna screencast: %w", screencastStartError(err)))
 		startAfreshPlayButton(screen)
 		return
 	}
@@ -1316,9 +1361,10 @@ func dlnaScreencastPlayAction(ctx context.Context, screen *FyneScreen, target pl
 		EventURL:                    target.eventURL,
 		RenderingControlURL:         target.renderingControlURL,
 		ConnectionManagerURL:        target.connectionManagerURL,
-		MediaURL:                    "http://" + whereToListen + "/screencast",
-		SubtitlesURL:                "http://" + whereToListen + "/.",
-		CallbackURL:                 "http://" + whereToListen + "/" + callbackPath,
+		PinnedIP:                    target.pinnedIP,
+		MediaURL:                    utils.ListenBaseURL(whereToListen) + "/screencast",
+		SubtitlesURL:                utils.ListenBaseURL(whereToListen) + "/.",
+		CallbackURL:                 utils.ListenBaseURL(whereToListen) + "/" + callbackPath,
 		MediaType:                   dlnaScreencastMediaType,
 		MediaPath:                   "screencast",
 		Metadata:                    metadata.Media{Title: lang.L("Cast Desktop Live Stream")},
@@ -1373,7 +1419,8 @@ func dlnaScreencastPlayAction(ctx context.Context, screen *FyneScreen, target pl
 	}
 
 	screen.setActiveDevice(target.device)
-	screen.ffmpegSeek = 0
+	screen.setPlayingMediaPath(tvdata.Metadata.Title)
+	screen.ffmpegSeek.Store(0)
 	screen.mediaDuration = 0
 	screen.SetMediaType(dlnaScreencastMediaType)
 	screen.waitForDLNAPlayback(tvdata)
@@ -1405,6 +1452,14 @@ func monitorScreencastFFmpeg(screen *FyneScreen, session screencastSession) {
 	})
 }
 
+// endScreencast stops the screencast once Cast Desktop is unticked.
+func endScreencast(screen *FyneScreen) {
+	// AirPlay first: Stop fences its cast, so closing the capture below
+	// reports no error.
+	stopAirPlayScreencast(screen)
+	stopScreencastSession(screen)
+}
+
 func stopScreencastSession(screen *FyneScreen) {
 	screen.screencastMu.Lock()
 	session := screen.screencastSession
@@ -1422,6 +1477,79 @@ func stopScreencastSession(screen *FyneScreen) {
 			}
 		}
 	}
+}
+
+// desktopAirPlayInput builds the AirPlay item of the media widgets: file,
+// torrent or URL, subtitle, audio track and resume point. airplaymedia
+// decides the format. Call it off the UI thread.
+func desktopAirPlayInput(ctx context.Context, screen *FyneScreen) (airplayPlayInput, error) {
+	screen.ffmpegSeek.Store(0)
+	screen.clearResumeSession()
+	screen.captureChromecastSubtitleSettings()
+	audioMedia, _ := screen.audioTrackMedia()
+	audioTrack, transcode := screen.airplayAudioCast(audioMedia, screen.Transcode)
+	in := airplayPlayInput{Burn: screen.castBurnSubtitles, Transcode: transcode, AudioTrack: audioTrack}
+	if screen.Screencast {
+		if err := screen.validateFFmpeg(); err != nil {
+			return in, errors.New(lang.L("ffmpeg is required for screencast"))
+		}
+		return airplayPlayInput{Screencast: true, Live: true, MediaType: "application/vnd.apple.mpegurl"}, nil
+	}
+	if screen.ExternalMediaURL.Checked {
+		return desktopAirPlayURLInput(ctx, screen, in)
+	}
+
+	mediaPath := screen.mediafile
+	mediaType, err := utils.GetMimeDetailsFromPath(mediaPath)
+	if err != nil {
+		return in, err
+	}
+	in.MediaPath, in.MediaType = mediaPath, mediaType
+	in.Image = strings.HasPrefix(mediaType, "image/")
+	in.Start = time.Duration(computeChromecastResumeStart(0, screen.prepareResumeSession(mediaPath, mediaType))) * time.Second
+	if in.Image {
+		if screen.NextMediaCheck != nil && screen.NextMediaCheck.Checked {
+			in.ImageDuration = time.Duration(getImageAutoSkipSecondsPref()) * time.Second
+		}
+		return in, nil
+	}
+	in.AutoSubtitles = torrentMediaSelected(screen) && !screen.CustomSubsCheck.Checked
+	in.SubtitlePath, in.EmbeddedSubtitle, err = prepareAirPlaySubtitles(screen, mediaPath)
+	return in, err
+}
+
+// desktopAirPlayURLInput fills in from the media URL. The receiver fetches
+// URLs itself; their Content-Type only steers the format decision.
+func desktopAirPlayURLInput(ctx context.Context, screen *FyneScreen, in airplayPlayInput) (airplayPlayInput, error) {
+	mediaURL := strings.TrimSpace(screen.MediaText.Text)
+	// Off the UI goroutine; the UI reads mediafile (canTraverse).
+	fyne.DoAndWait(func() { screen.mediafile = mediaURL })
+	screen.resolveCurrentRadioArtwork(ctx, mediaURL)
+	body, inferred, err := utils.StreamURLWithMime(ctx, mediaURL)
+	if body != nil {
+		_ = body.Close()
+	}
+	if ctx.Err() != nil {
+		return in, ctx.Err()
+	}
+	if err != nil {
+		return in, screen.radioStartError(mediaURL, err)
+	}
+	in.External, in.MediaURL = true, mediaURL
+	in.MediaType = screen.radioMediaType(mediaURL, inferred, false)
+	in.Image = strings.HasPrefix(in.MediaType, "image/")
+	if _, radio := screen.radioStationForURL(mediaURL); radio {
+		in.Radio, in.Live = true, true
+		in.OnTitle = airplayRadioTitles(screen, mediaURL, in.MediaType)
+		in.Country = screen.radioCountry(mediaURL)
+	} else {
+		// A pasted Icecast URL is live too: no seek, no bogus duration.
+		in.Live = utils.IsEndlessStream(ctx, mediaURL, in.MediaType)
+	}
+	if screen.CustomSubsCheck.Checked {
+		in.SubtitlePath = screen.subsfile
+	}
+	return in, nil
 }
 
 // chromecastPlayAction handles playback on Chromecast devices.
@@ -1459,7 +1587,16 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 		}
 	}
 	var artworkAsset *metadata.ArtworkAsset
+	var hlsURL string
+	var seekSource *chromecastSource
+	stopHLS := func() {}
 	loaded := false
+	defer func() {
+		// A cast that never loaded must not leave its encoder running.
+		if !loaded {
+			stopHLS()
+		}
+	}()
 	if replace {
 		defer func() {
 			if !loaded && startupCtx.Err() == nil {
@@ -1483,15 +1620,15 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 	}
 
 	// Reset seek position for fresh playback (auto-play next file needs this)
-	screen.ffmpegSeek = 0
+	screen.ffmpegSeek.Store(0)
 	screen.clearResumeSession()
 
 	screen.captureChromecastSubtitleSettings()
 	audioMedia, _ := screen.audioTrackMedia()
 	_, transcode := screen.audioCast(audioMedia, screen.Transcode)
-	ffmpegSeek := screen.ffmpegSeek
+	ffmpegSeek := 0
 
-	if err := extractChromecastSubtitles(screen); err != nil {
+	if err := extractChromecastSubtitles(screen, transcode); err != nil {
 		if startupCtx.Err() != nil {
 			return
 		}
@@ -1503,9 +1640,9 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 	// Reuse an existing client only for the target Chromecast device.
 	client := screen.reusableChromecastClientForDevice(sessionDevice)
 	if client == nil {
-		staleClient := screen.chromecastClient
-		if staleClient != nil && staleClient.IsConnected() && !chromecastClientOwnsDevice(staleClient, sessionDevice) {
-			screen.chromecastClient = nil
+		staleClient := screen.installedChromecastClient()
+		if staleClient != nil && staleClient.IsConnected() && !chromecastClientOwnsDevice(staleClient, sessionDevice) &&
+			screen.dropChromecastClient(staleClient) {
 			go staleClient.Close(false)
 		}
 
@@ -1565,8 +1702,9 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 			}
 			// For live screencast, set UI state immediately on successful load.
 			// Relying only on status polling can leave button text at "Cast" for a while.
-			screen.setActiveDevice(sessionDevice)
-			screen.updateScreenState("Playing")
+			if !screen.castPlaying(actionID, sessionDevice, lang.L("Cast Desktop Live Stream")) {
+				return
+			}
 			setPlayPauseView("Pause", screen)
 			screen.configureImageAutoSkipTimer(mediaType, screen.mediafile)
 			go chromecastStatusWatcher(serverStoppedCTX, screen, actionID)
@@ -1575,14 +1713,19 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 		return
 	}
 
+	// mediaPath is what this cast plays: another file can be selected for later
+	// while it loads.
+	mediaPath := screen.mediafile
+	external := screen.ExternalMediaURL.Checked
 	var mediaURL string
 	var mediaType string
 	serverStoppedCTX := context.Background()
 	subtitleHost := ""
 
-	if screen.ExternalMediaURL.Checked {
-		artworkAsset = screen.resolveCurrentRadioArtwork(startupCtx, screen.MediaText.Text)
-		mediaURL = screen.MediaText.Text
+	if external {
+		mediaPath = screen.MediaText.Text
+		artworkAsset = screen.resolveCurrentRadioArtwork(startupCtx, mediaPath)
+		mediaURL = mediaPath
 		// Runs off the UI goroutine; the UI reads mediafile (canTraverse).
 		fyne.DoAndWait(func() { screen.mediafile = mediaURL })
 
@@ -1628,12 +1771,13 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 		}
 
 		if transcode {
-			whereToListen, err := utils.URLtoListenIPandPort(sessionDevice.addr)
+			whereToListen, releaseListen, err := utils.ReserveListenAddress(sessionDevice.addr)
 			if err != nil {
 				check(screen, err)
 				startAfreshPlayButton(screen)
 				return
 			}
+			defer releaseListen()
 
 			if screen.httpserver != nil {
 				screen.httpserver.StopServer()
@@ -1660,7 +1804,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 					return
 				}
 				if err != nil {
-					check(screen, err)
+					check(screen, screen.radioStartError(mediaURL, err))
 					startAfreshPlayButton(screen)
 					return
 				}
@@ -1673,12 +1817,12 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 			mediaFilename := "/" + utils.ConvertFilename(mediaURL)
 			if screen.rtmpServerCheck != nil && screen.rtmpServerCheck.Checked {
 				screen.httpserver.AddHLSHandler("/live/", screen.rtmpServer.TempDir())
-				mediaURL = "http://" + whereToListen + "/live/playlist.m3u8"
+				mediaURL = utils.ListenBaseURL(whereToListen) + "/live/playlist.m3u8"
 				mediaType = "application/vnd.apple.mpegurl"
 			} else {
 				var input any = stream
 				if tcOpts.AudioOnly {
-					input = httphandlers.RemoteMediaURL{URL: mediaURL, OnTitle: screen.radioRelayTitles(mediaURL)}
+					input = httphandlers.RemoteMediaURL{URL: mediaURL, OnTitle: screen.radioRelayTitles(mediaURL), Country: screen.radioCountry(mediaURL)}
 				}
 				handlerPath, err := url.PathUnescape(mediaFilename)
 				if err != nil {
@@ -1687,7 +1831,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 					return
 				}
 				screen.httpserver.AddHandler(handlerPath, nil, tcOpts, input)
-				mediaURL = "http://" + whereToListen + mediaFilename
+				mediaURL = utils.ListenBaseURL(whereToListen) + mediaFilename
 			}
 
 			go func() {
@@ -1711,12 +1855,13 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 		} else {
 			_, hasSubtitles := playback.ChromecastSubtitlePath(screen.subsfile)
 			if hasSubtitles || artworkAsset != nil {
-				whereToListen, err := utils.URLtoListenIPandPort(sessionDevice.addr)
+				whereToListen, releaseListen, err := utils.ReserveListenAddress(sessionDevice.addr)
 				if err != nil {
 					check(screen, err)
 					startAfreshPlayButton(screen)
 					return
 				}
+				defer releaseListen()
 
 				if screen.httpserver != nil {
 					screen.httpserver.StopServer()
@@ -1760,7 +1905,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 		screen.SetMediaType(mediaType)
 	} else {
 		// LOCAL FILE: Serve via internal HTTP server
-		detectedMediaType, err := utils.GetMimeDetailsFromPath(screen.mediafile)
+		detectedMediaType, err := utils.GetMimeDetailsFromPath(mediaPath)
 		if err != nil {
 			check(screen, err)
 			startAfreshPlayButton(screen)
@@ -1768,7 +1913,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 		}
 		mediaType = detectedMediaType
 		if !torrentMediaSelected(screen) {
-			artworkAsset = screen.resolveCurrentGUIArtwork(screen.mediafile, mediaType, true)
+			artworkAsset = screen.resolveCurrentGUIArtwork(mediaPath, mediaType, true)
 		}
 
 		// Chromecast handles images and audio natively - never transcode these
@@ -1777,11 +1922,11 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 			transcode = false
 		}
 
-		storedResume := screen.prepareResumeSession(mediaType)
+		storedResume := screen.prepareResumeSession(mediaPath, mediaType)
 		ffmpegSeek = computeChromecastResumeStart(ffmpegSeek, storedResume)
-		screen.ffmpegSeek = 0
+		screen.ffmpegSeek.Store(0)
 		if transcode {
-			screen.ffmpegSeek = ffmpegSeek
+			screen.ffmpegSeek.Store(int64(ffmpegSeek))
 		}
 
 		// Set casting media type
@@ -1793,12 +1938,13 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 			return
 		}
 
-		whereToListen, err := utils.URLtoListenIPandPort(sessionDevice.addr)
+		whereToListen, releaseListen, err := utils.ReserveListenAddress(sessionDevice.addr)
 		if err != nil {
 			check(screen, err)
 			startAfreshPlayButton(screen)
 			return
 		}
+		defer releaseListen()
 
 		if screen.httpserver != nil {
 			screen.httpserver.StopServer()
@@ -1816,14 +1962,18 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 		var tcOpts *utils.TranscodeOptions
 		if transcode {
 			// Get actual media duration from ffprobe (Chromecast can't report it for transcoded streams)
-			if duration, err := utils.DurationForMediaSecondsContext(startupCtx, screen.ffmpegPath, screen.mediafile); err == nil {
+			screen.mediaDuration = 0
+			if duration, err := utils.DurationForMediaSecondsContext(startupCtx, screen.ffmpegPath, mediaPath); err == nil {
 				screen.mediaDuration = duration
 			}
 			if startupCtx.Err() != nil {
 				return
 			}
 
-			tcOpts = desktopChromecastTranscodeOptions(screen, ffmpegSeek)
+			tcOpts, hlsURL, stopHLS = desktopChromecastTranscode(screen, screen.httpserver, mediaPath, mediaType, ffmpegSeek)
+			if hlsURL == "" {
+				seekSource = selectedChromecastSource(screen, mediaPath)
+			}
 			// Update content type for transcoded output
 			mediaType = "video/mp4"
 		} else {
@@ -1832,7 +1982,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 		}
 
 		go func() {
-			screen.httpserver.StartSimpleServerWithTranscode(serverStarted, screen.mediafile, tcOpts)
+			screen.httpserver.StartSimpleServerWithTranscode(serverStarted, mediaPath, tcOpts)
 			serverCTXStop()
 		}()
 
@@ -1842,7 +1992,7 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 			return
 		}
 
-		mediaURL = "http://" + whereToListen + "/" + utils.ConvertFilename(screen.mediafile)
+		mediaURL = utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(mediaPath)
 	}
 
 	// Keep the receiver's subtitle styling identical during transcoding.
@@ -1851,8 +2001,10 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 			subtitleHost = parsed.Host
 		}
 	}
+	// Only a progressive transcode starts at the resume position.
+	restarted := transcode && hlsURL == ""
 	subtitleOffset := 0
-	if transcode {
+	if restarted {
 		subtitleOffset = ffmpegSeek
 	}
 	subtitleURL, err := registerDesktopChromecastSubtitles(screen, screen.httpserver, subtitleHost, subtitleOffset, transcode)
@@ -1864,10 +2016,10 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 		startAfreshPlayButton(screen)
 		return
 	}
-	torrentSubtitleURL := registerTorrentSubtitles(screen.httpserver, subtitleHost, screen.mediafile,
+	torrentSubtitleURL := registerTorrentSubtitles(screen.httpserver, subtitleHost, mediaPath,
 		!screen.CustomSubsCheck.Checked && subtitleURL == "" && screen.chromecastSubtitleBurnPath(transcode) == "" && screen.chromecastTorrentBurnSource(transcode) == nil && !screen.Screencast &&
-			!screen.ExternalMediaURL.Checked && (screen.rtmpServerCheck == nil || !screen.rtmpServerCheck.Checked), subtitleOffset, transcode)
-	playbackStart := chromecastReceiverStartTime(ffmpegSeek, transcode)
+			!external && (screen.rtmpServerCheck == nil || !screen.rtmpServerCheck.Checked), subtitleOffset, transcode)
+	playbackStart := chromecastReceiverStartTime(ffmpegSeek, restarted)
 
 	// Load media and update UI on success
 	if startupCtx.Err() != nil {
@@ -1875,21 +2027,23 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 	}
 	func() {
 		// Use LIVE stream type for URL streams (DMR shows LIVE badge, but buffer unchanged)
-		live := screen.ExternalMediaURL.Checked
+		live := external
 		listenAddress := ""
 		if parsedMediaURL, err := url.Parse(mediaURL); err == nil {
 			listenAddress = parsedMediaURL.Host
 		}
-		loadedClient, err := loadChromecastForAction(screen, actionID, sessionDevice, client, castprotocol.LoadRequest{
+		req := castprotocol.LoadRequest{
 			MediaURL:           mediaURL,
 			ContentType:        mediaType,
-			Metadata:           screen.radioMediaMetadata(screen.MediaText.Text, chromecastMediaTitle(screen, mediaURL), chromecastRadioArtworkAddress(listenAddress, subtitleHost, artworkAsset), artworkAsset),
+			Metadata:           screen.radioMediaMetadata(mediaPath, chromecastMediaTitle(screen, mediaPath), chromecastRadioArtworkAddress(listenAddress, subtitleHost, artworkAsset), artworkAsset),
 			StartTime:          playbackStart,
 			Duration:           screen.mediaDuration,
 			SubtitleURL:        subtitleURL,
 			TorrentSubtitleURL: torrentSubtitleURL,
 			Live:               live,
-		})
+		}
+		req = req.WithHLS(hlsURL)
+		loadedClient, err := loadChromecastForAction(screen, actionID, sessionDevice, client, req)
 		if err != nil {
 			if !screen.isChromecastActionCurrent(actionID) {
 				return
@@ -1902,15 +2056,29 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 		if !screen.isChromecastActionCurrent(actionID) {
 			return
 		}
-		screen.setActiveDevice(sessionDevice)
-		if screen.ExternalMediaURL.Checked {
-			screen.reportRadioPlayback(screen.MediaText.Text)
+		screen.chromecastTranscode = seekSource
+		if external {
+			screen.reportRadioPlayback(mediaPath)
 		}
-		screen.updateScreenState("Playing")
+		if !screen.castPlaying(actionID, sessionDevice, mediaPath) {
+			return
+		}
 		setPlayPauseView("Pause", screen)
-		armChromecastImageAutoSkipAfterReady(screen, client, actionID, mediaType, screen.mediafile)
+		armChromecastImageAutoSkipAfterReady(screen, client, actionID, mediaType, mediaPath)
 		go chromecastStatusWatcher(serverStoppedCTX, screen, actionID)
 	}()
+}
+
+// desktopChromecastTranscode returns the options of a transcode of media and
+// its HLS playlist URL when eligible. The receiver seeks HLS to seekSeconds
+// itself; a progressive stream ("") starts there.
+func desktopChromecastTranscode(screen *FyneScreen, server *httphandlers.HTTPserver, media any, sourceType string, seekSeconds int) (tcOpts *utils.TranscodeOptions, hlsURL string, stop func()) {
+	tcOpts = desktopChromecastTranscodeOptions(screen, 0)
+	hlsURL, stop = startChromecastHLS(screen, server, media, sourceType, tcOpts, seekSeconds)
+	if hlsURL == "" {
+		tcOpts.SeekSeconds = seekSeconds
+	}
+	return tcOpts, hlsURL, stop
 }
 
 // chromecastTranscodedSeek performs a seek on transcoded Chromecast streams
@@ -1918,6 +2086,9 @@ func chromecastPlayAction(screen *FyneScreen, actionID uint64, sessionDevice dev
 // This is much faster than stopAction+playAction which closes/reopens the connection.
 // Runs fully async to prevent UI freeze during buffering.
 func chromecastTranscodedSeek(screen *FyneScreen, seekPos int) {
+	if screen.chromecastSkips.Load() > 0 {
+		return // it would load the old item again, in place of the next
+	}
 	releasePermit, permitted := screen.rendererPermit(true)
 	if !permitted {
 		return
@@ -1932,20 +2103,22 @@ func chromecastTranscodedSeek(screen *FyneScreen, seekPos int) {
 		return
 	}
 	// Update seek position immediately (used by status watcher)
-	screen.ffmpegSeek = seekPos
+	screen.ffmpegSeek.Store(int64(seekPos))
 	// Shutdown joins the restart so it cannot publish a server afterwards.
 	workCtx, finishWork, ok := screen.beginWork()
 	if !ok {
 		releasePermit()
 		return
 	}
+	// Taken now: by the time it stops, Next may have published its own.
+	oldServer := screen.httpserver
 	// Run entire seek operation in background to prevent UI freeze
 	go func() {
 		defer releasePermit()
 		defer finishWork()
 		// Stop HTTP server (kills FFmpeg) but keep Chromecast client connected
-		if screen.httpserver != nil {
-			screen.httpserver.StopServer()
+		if oldServer != nil {
+			oldServer.StopServer()
 		}
 		// Transcoded streams always output video/mp4
 		mediaType := "video/mp4"
@@ -1953,25 +2126,28 @@ func chromecastTranscodedSeek(screen *FyneScreen, seekPos int) {
 		if sessionDevice.addr == "" {
 			sessionDevice = screen.selectedDevice
 		}
-		whereToListen, err := utils.URLtoListenIPandPort(sessionDevice.addr)
+		whereToListen, releaseListen, err := utils.ReserveListenAddress(sessionDevice.addr)
 		if err != nil {
 			check(screen, err)
 			return
 		}
-		if workCtx.Err() != nil {
+		defer releaseListen()
+		source := screen.chromecastSeekSource()
+		// Next, Stop or a newer seek took over: its server must stay.
+		if workCtx.Err() != nil || !screen.isChromecastActionCurrent(actionID) {
 			return
 		}
 		// Create new HTTP server with new seek position
-		screen.httpserver = httphandlers.NewServer(whereToListen)
-		artworkAsset := screen.getCurrentArtwork()
-		registerGUIArtwork(screen.httpserver, artworkAsset)
+		server := httphandlers.NewServer(whereToListen)
+		screen.httpserver = server
+		registerGUIArtwork(server, source.artwork)
 		serverStarted := make(chan error)
 		serverStoppedCTX, serverCTXStop := context.WithCancel(context.Background())
 		screen.serverStopCTX = serverStoppedCTX
 		screen.cancelServerStop = serverCTXStop
-		tcOpts := desktopChromecastTranscodeOptions(screen, seekPos)
+		tcOpts := transcodeOptionsAt(source.opts, seekPos)
 		go func() {
-			screen.httpserver.StartSimpleServerWithTranscode(serverStarted, screen.mediafile, tcOpts)
+			server.StartSimpleServerWithTranscode(serverStarted, source.path, tcOpts)
 			serverCTXStop()
 		}()
 
@@ -1979,24 +2155,29 @@ func chromecastTranscodedSeek(screen *FyneScreen, seekPos int) {
 			check(screen, err)
 			return
 		}
-		mediaURL := "http://" + whereToListen + "/" + utils.ConvertFilename(screen.mediafile)
+		mediaURL := utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(source.path)
 		// Load media on existing connection (skips 2-second receiver launch delay)
-		subtitleURL, err := registerDesktopChromecastSubtitles(screen, screen.httpserver, whereToListen, seekPos, true)
+		subtitleURL, err := registerChromecastSubtitlesContext(workCtx, server, whereToListen, source.captions, seekPos, screen.ffmpegPath)
 		if err != nil {
 			check(screen, err)
 			return
 		}
-		torrentSubtitleURL := registerTorrentSubtitles(screen.httpserver, whereToListen, screen.mediafile,
-			!screen.CustomSubsCheck.Checked && subtitleURL == "" && screen.chromecastSubtitleBurnPath(true) == "" && screen.chromecastTorrentBurnSource(true) == nil, seekPos, true)
+		torrentSubtitleURL := registerTorrentSubtitles(server, whereToListen, source.path, source.torrentCaptions && subtitleURL == "", seekPos, true)
+		if !screen.isChromecastActionCurrent(actionID) {
+			return
+		}
 		// live=false because this is local file playback (seeking)
 		if err := client.LoadMediaOnExisting(castprotocol.LoadRequest{
 			MediaURL:           mediaURL,
 			SubtitleURL:        subtitleURL,
 			TorrentSubtitleURL: torrentSubtitleURL,
 			ContentType:        mediaType,
-			Metadata:           guiMediaMetadata(chromecastMediaTitle(screen, mediaURL), whereToListen, artworkAsset),
+			Metadata:           guiMediaMetadata(source.title, whereToListen, source.artwork),
 			Duration:           screen.mediaDuration,
 		}); err != nil {
+			if !screen.isChromecastActionCurrent(actionID) {
+				return
+			}
 			check(screen, fmt.Errorf("chromecast seek load: %w", err))
 			return
 		}
@@ -2059,7 +2240,7 @@ func chromecastStatusWatcher(ctx context.Context, screen *FyneScreen, actionID u
 				return
 			}
 			// Capture client once to avoid race with stopAction nilling it
-			client := screen.chromecastClient
+			client := screen.installedChromecastClient()
 			if client == nil || !client.IsConnected() {
 				return
 			}
@@ -2089,9 +2270,7 @@ func chromecastStatusWatcher(ctx context.Context, screen *FyneScreen, actionID u
 
 				// Drop the dead client so follow-up actions reconnect
 				// from scratch instead of reusing it.
-				if screen.chromecastClient == client {
-					screen.chromecastClient = nil
-				}
+				screen.dropChromecastClient(client)
 				go client.Close(false)
 
 				if nearEnd {
@@ -2144,20 +2323,15 @@ func chromecastStatusWatcher(ctx context.Context, screen *FyneScreen, actionID u
 			case "PLAYING":
 				mediaStarted = true
 				startupIdleTicks = 0
-				if screen.getScreenState() != "Playing" {
-					// Double check to avoid a race condition when clicking the stop button
-					if client.IsConnected() {
-						setPlayPauseView("Pause", screen)
-						screen.updateScreenState("Playing")
-					}
+				if screen.getScreenState() != "Playing" && screen.updateCastState(actionID, "Playing") {
+					setPlayPauseView("Pause", screen)
 				}
 				screen.refreshImageAutoSkipTimer()
 			case "PAUSED":
 				mediaStarted = true
 				startupIdleTicks = 0
-				if screen.getScreenState() != "Paused" {
+				if screen.getScreenState() != "Paused" && screen.updateCastState(actionID, "Paused") {
 					setPlayPauseView("Play", screen)
-					screen.updateScreenState("Paused")
 				}
 			case "IDLE":
 				// Only treat IDLE as "finished" if media had actually started playing
@@ -2172,6 +2346,11 @@ func chromecastStatusWatcher(ctx context.Context, screen *FyneScreen, actionID u
 					if isScreencast {
 						continue
 					}
+					// The receiver goes idle on a transcode failure too:
+					// that is an error to show, not media to follow.
+					if stopFailedTranscode(screen, server, nil, actionID) {
+						continue
+					}
 
 					finishChromecastMedia(screen)
 					return
@@ -2182,9 +2361,7 @@ func chromecastStatusWatcher(ctx context.Context, screen *FyneScreen, actionID u
 					if !screen.isChromecastActionCurrent(actionID) {
 						return
 					}
-					if screen.chromecastClient == client {
-						screen.chromecastClient = nil
-					}
+					screen.dropChromecastClient(client)
 					go client.Close(false)
 					if isScreencast {
 						server := screen.httpserver
@@ -2224,7 +2401,7 @@ func chromecastStatusWatcher(ctx context.Context, screen *FyneScreen, actionID u
 			// For transcoded streams, use stored duration from ffprobe (Chromecast only knows buffered duration).
 			currentTime, duration := chromecastProgressTimeline(
 				screen.mediaDuration,
-				screen.ffmpegSeek,
+				int(screen.ffmpegSeek.Load()),
 				status.Duration,
 				status.CurrentTime,
 			)
@@ -2318,10 +2495,14 @@ func finishChromecastMedia(screen *FyneScreen) {
 func startAfreshPlayButton(screen *FyneScreen) {
 	// Prevent late Chromecast goroutines from restoring playback UI after reset.
 	screen.nextChromecastActionID()
+	screen.dlnaSeekRestart.Store(false) // a failed restart is over
 
 	screen.cancelPlayTimer()
 	screen.cancelImageAutoSkipTimer()
 	screen.clearActiveDevice()
+	// A start that failed or was cancelled (e.g. AirPlay pairing) already
+	// set the media type; an image type would keep Play stuck on "Image Casting".
+	screen.SetMediaType("")
 
 	screen.updateScreenState("Stopped")
 	setPlayPauseView("Play", screen)
@@ -2333,9 +2514,10 @@ func startAfreshPlayButton(screen *FyneScreen) {
 		screen.EndPos.Set("00:00:00")
 	})
 
-	screen.ffmpegSeek = 0
+	screen.ffmpegSeek.Store(0)
 	screen.mediaDuration = 0
 	screen.refreshTraversalControls()
+	screen.syncTranscodeAfterCast()
 }
 
 func clearmediaAction(screen *FyneScreen) {
@@ -2402,7 +2584,7 @@ func captureSkipOrigin(screen *FyneScreen) skipOrigin {
 // restore runs on the UI thread. The old item keeps playing with its captions,
 // which the media change cleared.
 func (o skipOrigin) restore(screen *FyneScreen) error {
-	if err := setCurrentMediaPathOnUI(screen, o.mediaPath); err != nil {
+	if err := setCurrentMediaPathNoProbe(screen, o.mediaPath); err != nil {
 		return fmt.Errorf("restore skip origin: %w", err)
 	}
 	screen.subsfile, screen.embeddedSubtitle = o.subsfile, o.embedded
@@ -2416,14 +2598,17 @@ func skipToMediaPathAction(screen *FyneScreen, mediaPath string) {
 	skipToMediaPathOnTargetAction(screen, mediaPath, traversalPlaybackTarget(screen))
 }
 
-func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target playbackTarget) {
+// skipToMediaPathOnTargetAction runs on the UI thread, as it changes the
+// selection. It returns the error it showed for media it could not read, which
+// leaves a Chromecast's item alone: when that has ended, so has the session.
+func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target playbackTarget) error {
 	actionID := screen.cancelDLNAFollowup()
 	screen.dlnaQueueMu.Lock()
 	expectedSession := screen.dlnaMonitor
 	screen.dlnaQueueMu.Unlock()
 	releasePermit, permitted := screen.rendererPermit(true)
 	if !permitted {
-		return
+		return nil
 	}
 	permitHandedOff := false
 	defer func() {
@@ -2432,8 +2617,30 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 		}
 	}()
 
+	// For Chromecast: reuse existing connection for faster skip on the same device.
+	client := screen.reusableChromecastClientForDevice(target.device)
+	var chromecastMediaType string
+	if client != nil {
+		// Checked before the skip takes anything from the item that plays, such
+		// as its resume position.
+		var err error
+		if chromecastMediaType, err = utils.GetMimeDetailsFromPath(mediaPath); err != nil {
+			check(screen, err)
+			// Selected all the same: the next press goes on from there, not to
+			// the same file again.
+			check(screen, setCurrentMediaPath(screen, mediaPath))
+			return err
+		}
+	}
+
+	screen.endSeeks()
 	origin := captureSkipOrigin(screen)
 	oldArtwork := screen.getCurrentArtwork()
+	resume := screen.currentResumeSession()
+	if !resume.Eligible && screen.chromecastSkips.Load() > 0 {
+		resume = screen.skippedResume // cleared by a skip that has not loaded its item
+	}
+	screen.skippedResume = resume
 	screen.persistDisplayedResumeProgress(true)
 	screen.clearResumeSession()
 
@@ -2447,36 +2654,77 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 
 	if err := setCurrentMediaPath(screen, mediaPath); err != nil {
 		check(screen, err)
-		return
+		return err
 	}
-	if screen.deferTorrentPlayback(target) {
-		return
+	screen.checkCastCompatibility(target)
+	if screen.deferTorrentPlayback(target, nil) {
+		return nil
 	}
 	targetMediaPath := screen.mediafile
 
-	// For Chromecast: reuse existing connection for faster skip on the same device.
-	client := screen.reusableChromecastClientForDevice(target.device)
-	if target.device.deviceType == devices.DeviceTypeChromecast && client != nil {
-		// Get media type
-		mediaType, err := utils.GetMimeDetailsFromPath(screen.mediafile)
-		if err != nil {
-			check(screen, err)
-			return
+	// AirPlay loads the next item over the playing one on the same client.
+	if target.device.deviceType == devices.DeviceTypeAirPlay && screen.reusableAirPlayClientForDevice(target.device) != nil {
+		// Taken before the (slow) input preparation: the old item's watcher
+		// must not end it meanwhile and auto-skip again from the new item.
+		actionID := screen.nextChromecastActionID()
+		workCtx, finishWork, ok := screen.beginWork()
+		if !ok {
+			return nil
 		}
+		permitHandedOff = true
+		go func() {
+			defer releasePermit()
+			// Audio choices belong to the media they were made for.
+			screen.clearCastAudio()
+			in, err := desktopAirPlayInput(workCtx, screen)
+			cancelled := workCtx.Err() != nil
+			finishWork()
+			switch {
+			case cancelled, !screen.isChromecastActionCurrent(actionID):
+				return
+			case err != nil:
+				check(screen, err)
+				setPlayPauseView("", screen)
+				// The old item plays on: watch it again.
+				if state := screen.getScreenState(); state == "Playing" || state == "Paused" {
+					screen.keepResumeSession(resume)
+				}
+				airplayResumeWatching(screen, target.device)
+				return
+			}
+			if !airplayReplaceForSkip(screen, actionID, in) && screen.isChromecastActionCurrent(actionID) {
+				// The session ended meanwhile: cast afresh.
+				playActionOnTarget(screen, target)
+			}
+		}()
+		return nil
+	}
 
+	if client != nil {
+		mediaType := chromecastMediaType
 		actionID := screen.nextChromecastActionID()
 		// Shutdown joins the skip so it cannot publish a server afterwards.
 		workCtx, finishWork, ok := screen.beginWork()
 		if !ok {
-			return
+			return nil
 		}
 
 		permitHandedOff = true
+		screen.chromecastSkips.Add(1)
 		go func() {
 			defer releasePermit()
 			defer finishWork()
+			defer screen.chromecastSkips.Add(-1)
 			artworkAsset := screen.resolveCurrentGUIArtwork(targetMediaPath, mediaType, true)
-			if !screen.isChromecastActionCurrent(actionID) {
+			// The check decides on Transcode.
+			screen.waitChromecastCompatibility(workCtx)
+			if workCtx.Err() != nil || !screen.isChromecastActionCurrent(actionID) {
+				return
+			}
+			// Selecting other media cancels the check, and captions and
+			// Transcode are the new selection's: they do not fit this item.
+			if !screen.castMediaSelected(targetMediaPath) {
+				screen.abandonChromecastSkip(client, actionID, resume)
 				return
 			}
 			// Determine if transcoding is enabled. Audio choices belong to the
@@ -2493,11 +2741,11 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 				transcode = false
 			}
 
-			storedResume := screen.prepareResumeSession(mediaType)
+			storedResume := screen.prepareResumeSession(targetMediaPath, mediaType)
 			ffmpegSeek = computeChromecastResumeStart(0, storedResume)
-			screen.ffmpegSeek = 0
+			screen.ffmpegSeek.Store(0)
 			if transcode {
-				screen.ffmpegSeek = ffmpegSeek
+				screen.ffmpegSeek.Store(int64(ffmpegSeek))
 			}
 
 			// Set casting media type
@@ -2512,25 +2760,46 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 			whereToListen := server.GetAddr()
 
 			var mediaURL string
-			var subtitleURL string
+			var hlsURL string
+			var seekSource *chromecastSource
+			stopHLS := func() {}
+			loaded := false
+			defer func() {
+				// A skip that never loaded must not leave its encoder running.
+				if !loaded {
+					stopHLS()
+				}
+			}()
 
-			if transcode {
-				// TRANSCODING PATH: Stop server and restart with new file and transcode options
+			// The server of a progressive transcode is not reused either: a seek
+			// this skip overtook may have stopped it.
+			if transcode || screen.chromecastTranscode != nil {
+				// Stop server and restart with new file and transcode options
 				server.StopServer()
 
 				// Get actual media duration from ffprobe (Chromecast can't report it for transcoded streams)
-				if duration, err := utils.DurationForMediaSecondsContext(workCtx, screen.ffmpegPath, targetMediaPath); err == nil {
-					screen.mediaDuration = duration
+				screen.mediaDuration = 0
+				if transcode {
+					if duration, err := utils.DurationForMediaSecondsContext(workCtx, screen.ffmpegPath, targetMediaPath); err == nil {
+						screen.mediaDuration = duration
+					}
 				}
 				if workCtx.Err() != nil {
 					return
 				}
 
-				tcOpts := desktopChromecastTranscodeOptions(screen, ffmpegSeek)
-
-				// Create new HTTP server with transcoding
+				// Create new HTTP server
 				server = httphandlers.NewServer(whereToListen)
 				screen.httpserver = server
+				var tcOpts *utils.TranscodeOptions
+				if transcode {
+					tcOpts, hlsURL, stopHLS = desktopChromecastTranscode(screen, server, targetMediaPath, mediaType, ffmpegSeek)
+					if hlsURL == "" {
+						seekSource = selectedChromecastSource(screen, targetMediaPath)
+					}
+					// Transcoded output is always video/mp4
+					mediaType = "video/mp4"
+				}
 				serverStarted := make(chan error)
 				var serverCTXStop context.CancelFunc
 				serverStoppedCTX, serverCTXStop = context.WithCancel(context.Background())
@@ -2544,17 +2813,18 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 
 				if err := <-serverStarted; err != nil {
 					check(screen, err)
+					startAfreshPlayButton(screen)
 					return
 				}
 
-				// Transcoded output is always video/mp4
-				mediaType = "video/mp4"
-				mediaURL = "http://" + whereToListen + "/" + utils.ConvertFilename(targetMediaPath)
+				mediaURL = utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(targetMediaPath)
 
 			} else {
 				// NON-TRANSCODING PATH: Just update handlers on existing server
 				// Clear stored duration for non-transcoded streams (Chromecast reports it correctly)
 				screen.mediaDuration = 0
+				// The server stays: end the previous item's HLS encoder.
+				server.StopChromecastHLS()
 
 				// Remove old media handler and add new one
 				// Handler paths use filepath.Base (decoded) because r.URL.Path is decoded by Go's HTTP server
@@ -2565,37 +2835,43 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 				server.AddHandler(newHandlerPath, nil, nil, targetMediaPath)
 
 				// Build media URL using URL-encoded filename (for special chars like brackets)
-				mediaURL = "http://" + whereToListen + "/" + utils.ConvertFilename(targetMediaPath)
+				mediaURL = utils.ListenBaseURL(whereToListen) + "/" + utils.ConvertFilename(targetMediaPath)
 
 				// Use existing server context
 				serverStoppedCTX = screen.serverStopCTX
 			}
 
+			// Only a progressive transcode starts at the resume position.
+			restarted := transcode && hlsURL == ""
 			subtitleOffset := 0
-			if transcode {
+			if restarted {
 				subtitleOffset = ffmpegSeek
 			}
-			subtitleURL, err = registerDesktopChromecastSubtitles(screen, server, whereToListen, subtitleOffset, transcode)
+			subtitleURL, err := registerDesktopChromecastSubtitles(screen, server, whereToListen, subtitleOffset, transcode)
 			if err != nil {
 				check(screen, err)
 				return
 			}
 
 			// Set state to Waiting to ensure status watcher triggers UI update when playing starts
-			screen.updateScreenState("Waiting")
+			if !screen.updateCastState(actionID, "Waiting") {
+				return
+			}
 			registerGUIArtwork(server, artworkAsset)
 
 			if client == nil || !client.IsConnected() {
 				return
 			}
-			if err := client.LoadMediaOnExisting(castprotocol.LoadRequest{
+			req := castprotocol.LoadRequest{
 				MediaURL:    mediaURL,
 				ContentType: mediaType,
-				Metadata:    guiMediaMetadata(chromecastMediaTitle(screen, mediaURL), whereToListen, artworkAsset),
-				StartTime:   chromecastReceiverStartTime(ffmpegSeek, transcode),
+				Metadata:    guiMediaMetadata(chromecastMediaTitle(screen, targetMediaPath), whereToListen, artworkAsset),
+				StartTime:   chromecastReceiverStartTime(ffmpegSeek, restarted),
 				Duration:    screen.mediaDuration,
 				SubtitleURL: subtitleURL,
-			}); err != nil {
+			}
+			req = req.WithHLS(hlsURL)
+			if err := client.LoadMediaOnExisting(req); err != nil {
 				removeGUIArtworkHandler(server, artworkAsset, oldArtwork)
 				if !screen.isChromecastActionCurrent(actionID) {
 					return
@@ -2604,17 +2880,21 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 				startAfreshPlayButton(screen)
 				return
 			}
+			loaded = true
 			if !screen.isChromecastActionCurrent(actionID) {
 				return
 			}
 			removeGUIArtworkHandler(server, oldArtwork, artworkAsset)
 			screen.setPlayingMediaPath(targetMediaPath)
-			screen.updateScreenState("Playing")
+			screen.chromecastTranscode = seekSource
+			if !screen.updateCastState(actionID, "Playing") {
+				return
+			}
 			setPlayPauseView("Pause", screen)
 			armChromecastImageAutoSkipAfterReady(screen, client, actionID, mediaType, targetMediaPath)
 			go chromecastStatusWatcher(serverStoppedCTX, screen, actionID)
 		}()
-		return
+		return nil
 	}
 
 	// Natural completion and manual skips share one ordered teardown path.
@@ -2633,6 +2913,24 @@ func skipToMediaPathOnTargetAction(screen *FyneScreen, mediaPath string, target 
 		}
 		screen.beginDLNAFollowup(target, targetMediaPath, expectedSession, false)
 	})
+	return nil
+}
+
+// abandonChromecastSkip goes back to the item that plays, as if there had been
+// no skip. When it has ended (auto-play), or a seek the skip overtook has stopped
+// its server, the session ends.
+func (s *FyneScreen) abandonChromecastSkip(client *castprotocol.CastClient, actionID uint64, resume resumePlaybackSession) {
+	state, server := s.getScreenState(), s.serverStopCTX
+	if state != "Playing" && state != "Paused" || server == nil || server.Err() != nil {
+		s.releaseChromecastServer()
+		startAfreshPlayButton(s)
+		return
+	}
+	s.keepResumeSession(resume)
+	setPlayPauseView("", s)
+	if client.IsConnected() {
+		go chromecastStatusWatcher(server, s, actionID)
+	}
 }
 
 func previewmedia(screen *FyneScreen) {
@@ -2655,7 +2953,7 @@ func previewmedia(screen *FyneScreen) {
 			img.FillMode = canvas.ImageFillContain
 			img.ScaleMode = canvas.ImageScaleFastest
 			img.SetMinSize(fyne.NewSize(imagePreviewMinWidth, imagePreviewMinHeight))
-			imgw := fyne.CurrentApp().NewWindow(filepath.Base(screen.mediafile))
+			imgw := fyne.CurrentApp().NewWindow(metadata.StripBidiControls(filepath.Base(screen.mediafile)))
 			imgw.SetContent(img)
 			imgw.Resize(fyne.NewSize(imagePreviewStartWidth, imagePreviewStartHeight))
 			imgw.CenterOnScreen()
@@ -2670,12 +2968,15 @@ func previewmedia(screen *FyneScreen) {
 }
 
 func stopAction(screen *FyneScreen) {
+	screen.endSeeks()
 	screen.cancelDLNAFollowup()
 	screen.cancelPendingTorrentPlayback()
 	if screen.stopPlaybackStartup() {
+		screen.syncTranscodeAfterCast()
 		return
 	}
 	stopActionInternal(screen, false)
+	screen.syncTranscodeAfterCast()
 }
 
 func stopActionInternal(screen *FyneScreen, wait bool) {
@@ -2701,6 +3002,9 @@ func stopActionInternal(screen *FyneScreen, wait bool) {
 	screen.persistDisplayedResumeProgress(true)
 	screen.clearResumeSession()
 	screen.nextChromecastActionID()
+	// Before clearActiveDevice: the AirPlay client counts only while it owns
+	// the active device.
+	airplayStop := airplayTeardownFunc(screen)
 	chromecastClient := screen.chromecastClientForStop()
 	screen.cancelImageAutoSkipTimer()
 	screen.clearActiveDevice()
@@ -2711,6 +3015,20 @@ func stopActionInternal(screen *FyneScreen, wait bool) {
 
 	// Clear casting media type immediately
 	screen.SetMediaType("")
+
+	if airplayStop != nil {
+		// airplayTeardownFunc published the teardown barrier.
+		if wait {
+			airplayStop()
+			return
+		}
+		permitHandedOff = true
+		go func() {
+			defer releasePermit()
+			airplayStop()
+		}()
+		return
+	}
 
 	if chromecastClient != nil {
 		chromecastClient.Log().Debug("stopping Chromecast session", "Method", "StopAction")
@@ -2724,7 +3042,7 @@ func stopActionInternal(screen *FyneScreen, wait bool) {
 		screen.serverStopCTX = nil
 
 		// Clear references immediately to prevent status watcher from continuing
-		screen.chromecastClient = nil
+		screen.dropChromecastClient(chromecastClient)
 		screen.httpserver = nil
 
 		// Reset progress bar and time labels immediately (UI update)
@@ -2734,7 +3052,7 @@ func stopActionInternal(screen *FyneScreen, wait bool) {
 			screen.EndPos.Set("00:00:00")
 		})
 		// Reset transcoding seek state
-		screen.ffmpegSeek = 0
+		screen.ffmpegSeek.Store(0)
 		screen.mediaDuration = 0
 
 		screen.dlnaQueueMu.Lock()
@@ -2767,6 +3085,24 @@ func stopActionInternal(screen *FyneScreen, wait bool) {
 			}()
 		}
 		return
+	}
+
+	// A transcode seek restart keeps its timeline; any other stop or finish
+	// clears it. sliderUpdate skips the reset while ffmpegSeek is set.
+	if !screen.dlnaSeekRestart.Load() {
+		screen.ffmpegSeek.Store(0)
+		screen.seekRestartTarget.Store(nil) // Next must not go back to its TV
+		fyne.Do(func() {
+			if screen.SlideBar != nil {
+				screen.SlideBar.SetValue(0)
+			}
+			if screen.CurrentPos != nil {
+				screen.CurrentPos.Set("00:00:00")
+			}
+			if screen.EndPos != nil {
+				screen.EndPos.Set("00:00:00")
+			}
+		})
 	}
 
 	screen.dlnaQueueMu.Lock()
@@ -2836,6 +3172,10 @@ func volumeAction(screen *FyneScreen, up bool) {
 	}
 	go func() {
 		defer releasePermit()
+		if screen.selectedDeviceType == devices.DeviceTypeAirPlay {
+			airplayVolumeAction(screen, up)
+			return
+		}
 		// Handle Chromecast volume for selected device.
 		if screen.selectedDeviceType == devices.DeviceTypeChromecast {
 			client, cleanup, err := selectedChromecastControlClient(screen)
@@ -2880,14 +3220,8 @@ func volumeAction(screen *FyneScreen, up bool) {
 			return
 		}
 
-		if screen.tvdata == nil {
-			// If tvdata is nil, we just need to set RenderingControlURL if we want
-			// to control the sound. We should still rely on the play action to properly
-			// populate our tvdata type.
-			screen.tvdata = &soapcalls.TVPayload{RenderingControlURL: screen.renderingControlURL}
-		}
-
-		currentVolume, err := screen.tvdata.GetVolumeSoapCall()
+		payload := selectedRenderingPayload(screen)
+		currentVolume, err := payload.GetVolumeSoapCall()
 		if err != nil {
 			check(screen, errors.New(lang.L("could not get the volume levels")))
 			return
@@ -2905,12 +3239,55 @@ func volumeAction(screen *FyneScreen, up bool) {
 
 		stringVolume := strconv.Itoa(setVolume)
 
-		if err := screen.tvdata.SetVolumeSoapCall(stringVolume); err != nil {
+		if err := payload.SetVolumeSoapCall(stringVolume); err != nil {
 			check(screen, errors.New(lang.L("could not send volume action")))
-		} else if screen.mpris != nil {
+		} else if screen.mpris != nil && screen.getActiveDevice().addr == screen.selectedDevice.addr {
 			screen.mpris.volume(float64(setVolume) / 100)
 		}
 	}()
+}
+
+// airplayVolumeAction steps the playing AirPlay cast's volume; while one
+// starts, its item applies the step. Call it off the UI thread.
+func airplayVolumeAction(screen *FyneScreen, up bool) {
+	if airplayDeferVolume(screen, airplayVolumeDelta(up)) {
+		return
+	}
+	level, err := airplayAdjustVolume(screen, airplayVolumeDelta(up))
+	if err != nil {
+		airplayControlFailed(screen, err, "could not send volume action")
+		return
+	}
+	if screen.mpris != nil {
+		screen.mpris.volume(float64(level) / 100)
+	}
+}
+
+// airplayMuteAction mutes or restores the playing AirPlay cast; while one
+// starts, its item applies the choice. Call it off the UI thread.
+func airplayMuteAction(screen *FyneScreen, muted bool) {
+	if airplayDeferMute(screen, muted) {
+		return
+	}
+	if err := airplaySetMuted(screen, muted); err != nil {
+		airplayControlFailed(screen, err, "could not send mute action")
+		return
+	}
+	setMuteUnmuteView(muted, screen)
+}
+
+// airplayControlFailed reports a failed AirPlay volume call; fallback is the
+// lang key of other failures. A receiver without volume control has its
+// volume buttons disabled as well (refreshPlaybackReadiness).
+func airplayControlFailed(screen *FyneScreen, err error, fallback string) {
+	switch {
+	case errors.Is(err, errAirPlayNoSession):
+		check(screen, errors.New(lang.L("No active AirPlay cast")))
+	case errors.Is(err, airplaycast.ErrVolumeUnsupported):
+		check(screen, errors.New(airplayErrorMessage(err)))
+	default:
+		check(screen, errors.New(lang.L(fallback)))
+	}
 }
 
 func queueNext(screen *FyneScreen, clear bool) (*soapcalls.TVPayload, error) {
@@ -2973,7 +3350,8 @@ func queueNext(screen *FyneScreen, clear bool) (*soapcalls.TVPayload, error) {
 		return nil, nil
 	}
 
-	fname, fpath, err := getNextAutoPlayMediaOrError(screen)
+	// After the playing item: another one may be selected by now.
+	fname, fpath, err := getAdjacentQueuedMediaFromPath(screen, tvdata.MediaPath, 1, true)
 	if err != nil {
 		return nil, err
 	}
@@ -3049,6 +3427,7 @@ func queueNext(screen *FyneScreen, clear bool) (*soapcalls.TVPayload, error) {
 		EventURL:                    tvdata.EventURL,
 		RenderingControlURL:         tvdata.RenderingControlURL,
 		ConnectionManagerURL:        tvdata.ConnectionManagerURL,
+		PinnedIP:                    tvdata.PinnedIP,
 		MediaURL:                    "http://" + oldMediaURL.Host + queuePrefix + utils.ConvertFilename(fname),
 		SubtitlesURL:                "http://" + oldSubsURL.Host + queuePrefix + utils.ConvertFilename(spath),
 		CallbackURL:                 tvdata.CallbackURL,
@@ -3078,6 +3457,11 @@ func queueNext(screen *FyneScreen, clear bool) (*soapcalls.TVPayload, error) {
 			return nil, err
 		}
 		nextTvData.SubtitlesURL, subtitles = subtitleURL, prepared
+	}
+	if !screen.Transcode && screen.subtitlesOff {
+		if noSubsURL, noSubs, ok := httphandlers.DLNANoSubtitles(nextTvData.MediaURL, nextTvData.SubtitlesURL, nextTvData.MediaType); ok {
+			nextTvData.SubtitlesURL, subtitles = noSubsURL, noSubs
+		}
 	}
 
 	mURL, err := url.Parse(nextTvData.MediaURL)
@@ -3282,7 +3666,7 @@ func formatRTMPServerWaitError(err error) error {
 		))
 	}
 
-	return fmt.Errorf("%s: %w", lang.L("RTMP server stopped unexpectedly"), err)
+	return withUserMessage(lang.L("RTMP server stopped unexpectedly"), err)
 }
 
 func stopRTMPServer(screen *FyneScreen) {

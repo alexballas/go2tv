@@ -15,9 +15,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/saintfish/chardet"
-	"golang.org/x/text/encoding/charmap"
-	"golang.org/x/text/encoding/htmlindex"
 	textunicode "golang.org/x/text/encoding/unicode"
 )
 
@@ -88,39 +85,7 @@ func SubtitlesReaderForPlaybackContext(ctx context.Context, source io.Reader, ex
 		return nil, err
 	}
 	// Strip ASS overrides and map {\anN} before seek so settings survive retime.
-	data = sanitizeReceiverWebVTT(data)
-	if seekSeconds <= 0 {
-		return data, nil
-	}
-
-	text := strings.ReplaceAll(string(data), "\r\n", "\n")
-	trailing := strings.HasSuffix(text, "\n")
-	blocks := splitWebVTTBlocks(text)
-	kept := make([]string, 0, len(blocks))
-	offset := int64(seekSeconds) * 1000
-	for _, block := range blocks {
-		// Comments and style blocks may contain text resembling cue timings.
-		if isWebVTTMetadataFirstLine(block) {
-			kept = append(kept, block)
-			continue
-		}
-		match := webVTTCueTiming.FindStringSubmatchIndex(block)
-		if match != nil {
-			start := webVTTMilliseconds(block[match[2]:match[3]]) - offset
-			end := webVTTMilliseconds(block[match[4]:match[5]]) - offset
-			if end <= 0 {
-				continue
-			}
-			timing := webVTTTimestamp(max(start, 0)) + " --> " + webVTTTimestamp(end) + block[match[6]:match[7]]
-			block = block[:match[0]] + timing + block[match[1]:]
-		}
-		kept = append(kept, block)
-	}
-	out := strings.Join(kept, "\n\n")
-	if trailing && !strings.HasSuffix(out, "\n") {
-		out += "\n"
-	}
-	return []byte(out), nil
+	return shiftWebVTT(sanitizeReceiverWebVTT(data), int64(seekSeconds)*1000), nil
 }
 
 // ConvertASSReaderToSRT converts ASS/SSA captions for DLNA renderers.
@@ -188,79 +153,64 @@ func prepareASSForConversion(ctx context.Context, source io.Reader) ([]byte, err
 	if err != nil {
 		return nil, fmt.Errorf("read ASS captions: %w", err)
 	}
-	data, err = decodeASSCharset(data)
+	data, err = decodeSubtitleCharset(data)
 	if err != nil {
 		return nil, err
 	}
 	return cleanASSEvents(data), nil
 }
 
-func decodeASSCharset(data []byte) ([]byte, error) {
+func decodeSubtitleCharset(data []byte) ([]byte, error) {
 	if bytes.HasPrefix(data, []byte{0xef, 0xbb, 0xbf}) {
-		return data[3:], nil
+		return bytes.ToValidUTF8(data[3:], []byte("\uFFFD")), nil
 	}
 	if bytes.HasPrefix(data, []byte{0xff, 0xfe}) || bytes.HasPrefix(data, []byte{0xfe, 0xff}) {
 		decoded, err := textunicode.UTF16(textunicode.LittleEndian, textunicode.ExpectBOM).NewDecoder().Bytes(data)
 		if err != nil {
-			return nil, fmt.Errorf("decode UTF-16 ASS captions: %w", err)
+			return nil, fmt.Errorf("decode UTF-16 captions: %w", err)
 		}
 		return decoded, nil
 	}
 	if endian := utf16WithoutBOM(data); endian != nil {
 		decoded, err := textunicode.UTF16(*endian, textunicode.IgnoreBOM).NewDecoder().Bytes(data)
 		if err != nil {
-			return nil, fmt.Errorf("decode UTF-16 ASS captions: %w", err)
+			return nil, fmt.Errorf("decode UTF-16 captions: %w", err)
 		}
 		return decoded, nil
 	}
-	if utf8.Valid(data) {
+	// ISO-2022-JP is ASCII with escape sequences, so it is valid UTF-8.
+	if utf8.Valid(data) && !bytes.Contains(data, []byte("\x1b$")) {
 		return data, nil
 	}
-	guess, err := chardet.NewTextDetector().DetectBest(assCharsetSample(data))
-	if err != nil {
-		// A single accented cue is too short for statistical detection.
-		// Windows-1252 preserves common Western legacy subtitles in that case.
-		decoded, decodeErr := charmap.Windows1252.NewDecoder().Bytes(data)
-		if decodeErr != nil {
-			return nil, fmt.Errorf("decode fallback ASS charset: %w", decodeErr)
-		}
-		return decoded, nil
+	if mostlyUTF8(data) {
+		return bytes.ToValidUTF8(data, []byte("\uFFFD")), nil
 	}
-	encoding, err := htmlindex.Get(guess.Charset)
+	legacy, err := detectLegacyEncoding(data)
 	if err != nil {
-		return nil, fmt.Errorf("unsupported ASS charset %q: %w", guess.Charset, err)
+		return nil, err
 	}
-	decoded, err := encoding.NewDecoder().Bytes(data)
+	decoded, err := legacy.NewDecoder().Bytes(data)
 	if err != nil {
-		return nil, fmt.Errorf("decode ASS charset %q: %w", guess.Charset, err)
+		return nil, fmt.Errorf("decode legacy captions: %w", err)
 	}
 	return decoded, nil
 }
 
-// ASS headers are mostly ASCII and can overwhelm charset detection. Sample
-// dialogue text, where the language signal normally lives.
-func assCharsetSample(data []byte) []byte {
-	var sample bytes.Buffer
-	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
-		prefix, fields, ok := bytes.Cut(bytes.TrimSpace(line), []byte{':'})
-		if !ok || !bytes.EqualFold(prefix, []byte("Dialogue")) {
-			continue
+// mostlyUTF8 reports UTF-8 text with some damaged characters. In a legacy
+// charset, bytes invalid as UTF-8 outnumber accidental UTF-8 characters.
+func mostlyUTF8(data []byte) bool {
+	var valid, invalid int
+	for len(data) > 0 {
+		r, size := utf8.DecodeRune(data)
+		switch {
+		case size > 1:
+			valid++
+		case r == utf8.RuneError:
+			invalid++
 		}
-		for range 9 {
-			_, fields, ok = bytes.Cut(fields, []byte{','})
-			if !ok {
-				break
-			}
-		}
-		if ok {
-			sample.Write(fields)
-			sample.WriteByte('\n')
-		}
+		data = data[size:]
 	}
-	if sample.Len() > 0 {
-		return sample.Bytes()
-	}
-	return data
+	return valid > invalid
 }
 
 func utf16WithoutBOM(data []byte) *textunicode.Endianness {

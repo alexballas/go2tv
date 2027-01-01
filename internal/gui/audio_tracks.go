@@ -9,7 +9,8 @@ import (
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // audioTrackState holds the selected media's audio streams and the user's
@@ -25,7 +26,11 @@ type audioTrackState struct {
 	// autoTranscode records that choosing a track turned Transcode on, so
 	// returning to the default track turns it back off.
 	autoTranscode bool
-	togglingCheck bool
+	// compatTranscode records that the Chromecast check turned Transcode on.
+	compatTranscode bool
+	togglingCheck   bool
+	// userToggles counts the user's own changes to Transcode.
+	userToggles int
 
 	sessionTrack int
 }
@@ -48,6 +53,24 @@ func (s *FyneScreen) audioCast(media string, transcode bool) (track int, transco
 	}
 	s.audio.sessionTrack = track
 	return track, transcode || track > 0
+}
+
+// airplayAudioCast is audioCast for AirPlay, which decides per file what to
+// re-encode and plays another audio track without touching the video. Only the
+// user's own Transcode forces a full re-encode, not one go2tv turned on.
+func (s *FyneScreen) airplayAudioCast(media string, transcode bool) (track int, transcodeOut bool) {
+	s.audioCast(media, false) // records the track
+	return s.airplayAudioChoice(media, transcode)
+}
+
+// airplayAudioChoice is what airplayAudioCast returns for a cast started now.
+func (s *FyneScreen) airplayAudioChoice(media string, transcode bool) (track int, transcodeOut bool) {
+	s.audio.mu.Lock()
+	defer s.audio.mu.Unlock()
+	if media != "" && audioTrackKey(media, s.ffmpegPath) == s.audio.media {
+		track = utils.AudioTrackOverride(s.audio.tracks, s.audio.chosen)
+	}
+	return track, transcode && !s.audio.autoTranscode && !s.audio.compatTranscode
 }
 
 // castAudio returns the audio track of the current session.
@@ -174,14 +197,14 @@ func (s *FyneScreen) renderAudioPicker(tracks []utils.AudioTrack, chosen int) {
 	default:
 		picker.selectWidget.Enable()
 		if picker.hint != nil {
-			picker.hint(lang.L("Other tracks are transcoded with FFmpeg"))
+			picker.hint(lang.L("Other tracks play through FFmpeg"))
 		}
 	}
 }
 
 // chooseAudioTrack records a picker selection by option index. Another
-// track needs FFmpeg, so it turns Transcode on; returning to the default
-// undoes that.
+// track needs FFmpeg, so it turns Transcode on (not for AirPlay, see
+// airplayAudioCast); returning to the default undoes that.
 func (s *FyneScreen) chooseAudioTrack(index int) {
 	s.audio.mu.Lock()
 	if s.audio.syncing || index < 0 || index >= len(s.audio.tracks) {
@@ -193,7 +216,7 @@ func (s *FyneScreen) chooseAudioTrack(index int) {
 	check := s.TranscodeCheckBox
 	var set, value bool
 	switch {
-	case override && check != nil && !check.Checked:
+	case override && check != nil && !check.Checked && s.selectedDeviceType != devices.DeviceTypeAirPlay:
 		s.audio.autoTranscode, set, value = true, true, true
 	case !override && s.audio.autoTranscode:
 		s.audio.autoTranscode, set = false, true
@@ -202,18 +225,21 @@ func (s *FyneScreen) chooseAudioTrack(index int) {
 	if set {
 		s.setTranscodeForAudio(value)
 	}
+	s.refreshPlaybackReadiness() // the AirPlay note follows the choice
 }
 
 // audioTranscodeToggled follows user changes to Transcode: turning it off
-// returns to the source's default track. Called from the toggle handler.
+// returns to the source's default track, except on AirPlay, which plays any
+// track without it. Called from the toggle handler.
 func (s *FyneScreen) audioTranscodeToggled(on bool) {
 	s.audio.mu.Lock()
 	if s.audio.togglingCheck {
 		s.audio.mu.Unlock()
 		return
 	}
-	s.audio.autoTranscode = false
-	reset := !on && utils.AudioTrackOverride(s.audio.tracks, s.audio.chosen) > 0
+	s.audio.userToggles++
+	s.audio.autoTranscode, s.audio.compatTranscode = false, false
+	reset := !on && s.selectedDeviceType != devices.DeviceTypeAirPlay && utils.AudioTrackOverride(s.audio.tracks, s.audio.chosen) > 0
 	if reset {
 		s.audio.chosen = 0
 	}
@@ -221,13 +247,22 @@ func (s *FyneScreen) audioTranscodeToggled(on bool) {
 	if reset {
 		s.refreshAudioPicker()
 	}
+	s.refreshPlaybackReadiness() // the AirPlay note follows the choice
 }
 
 // setTranscodeForAudio changes Transcode on behalf of the audio picker.
 func (s *FyneScreen) setTranscodeForAudio(on bool) {
+	if s.toggleTranscode(on) && !on {
+		s.audioTranscodeReverted()
+	}
+}
+
+// toggleTranscode sets Transcode without counting as the user's choice. It
+// reports whether that changed it.
+func (s *FyneScreen) toggleTranscode(on bool) bool {
 	check := s.TranscodeCheckBox
 	if check == nil || check.Checked == on {
-		return
+		return false
 	}
 	s.audio.mu.Lock()
 	s.audio.togglingCheck = true
@@ -236,9 +271,92 @@ func (s *FyneScreen) setTranscodeForAudio(on bool) {
 	s.audio.mu.Lock()
 	s.audio.togglingCheck = false
 	s.audio.mu.Unlock()
-	if !on {
-		s.audioTranscodeReverted()
+	return true
+}
+
+func (s *FyneScreen) transcodeToggles() int {
+	s.audio.mu.Lock()
+	defer s.audio.mu.Unlock()
+	return s.audio.userToggles
+}
+
+// transcodeChoice is Transcode and who turned it on.
+type transcodeChoice struct {
+	on, auto, compat bool // auto and compat as in audioTrackState
+}
+
+func (s *FyneScreen) transcodeChoice() transcodeChoice {
+	s.audio.mu.Lock()
+	defer s.audio.mu.Unlock()
+	return transcodeChoice{s.TranscodeCheckBox.Checked, s.audio.autoTranscode, s.audio.compatTranscode}
+}
+
+// restoreTranscode brings back the choice made before a radio station or Cast
+// Desktop became the source, still as the user's or go2tv's. One turned on for
+// an audio track is dropped: that track ended with its media.
+func (s *FyneScreen) restoreTranscode(choice transcodeChoice) {
+	if choice.auto {
+		s.setTranscodeForAudio(false)
+	} else {
+		s.toggleTranscode(choice.on)
 	}
+	s.audio.mu.Lock()
+	s.audio.autoTranscode, s.audio.compatTranscode = false, choice.compat
+	s.audio.mu.Unlock()
+	if s.selectedDeviceType == devices.DeviceTypeAirPlay || choice.compat && s.selectedDeviceType == devices.DeviceTypeDLNA {
+		s.syncTranscodeForDevice() // selected meanwhile
+	}
+}
+
+// syncTranscodeForDevice shows the Transcode state the newly selected device
+// needs: AirPlay drops one go2tv turned on, DLNA one turned on for what a
+// Chromecast plays, and both that and Chromecast need it for the chosen audio
+// track. A cast that runs, starts or moves to its next item keeps its
+// setting; syncTranscodeAfterCast catches up. Called on the UI thread.
+func (s *FyneScreen) syncTranscodeForDevice() {
+	switch s.getScreenState() {
+	case "", "Stopped":
+	default:
+		return
+	}
+	if s.transcodeLocked() {
+		return // restoreTranscode catches up
+	}
+	// A seek restart is between two casts of the same item.
+	if s.playbackStartupPending() || s.dlnaSeekRestart.Load() || s.getActiveDevice().addr != "" {
+		return
+	}
+	s.audio.mu.Lock()
+	var set, on bool
+	override := utils.AudioTrackOverride(s.audio.tracks, s.audio.chosen) > 0
+	switch {
+	case s.selectedDeviceType == devices.DeviceTypeAirPlay:
+		set = s.audio.autoTranscode || s.audio.compatTranscode
+		s.audio.autoTranscode, s.audio.compatTranscode = false, false
+	case s.selectedDeviceType == devices.DeviceTypeDLNA && s.audio.compatTranscode:
+		s.audio.autoTranscode, s.audio.compatTranscode = override, false
+		set = !override
+	case s.TranscodeCheckBox != nil && !s.TranscodeCheckBox.Checked && override:
+		s.audio.autoTranscode, set, on = true, true, true
+	}
+	s.audio.mu.Unlock()
+	if set {
+		s.setTranscodeForAudio(on)
+	}
+}
+
+// syncTranscodeAfterCast applies a device change made during a cast that has
+// ended. Restarts (seeks, next items) stop and play again without it.
+func (s *FyneScreen) syncTranscodeAfterCast() {
+	stopping := s.torrentCancellationDone()
+	if stopping == nil {
+		fyne.Do(s.syncTranscodeForDevice)
+		return
+	}
+	go func() {
+		<-stopping
+		fyne.Do(s.syncTranscodeForDevice)
+	}()
 }
 
 func audioTrackKey(media, ffmpeg string) string {

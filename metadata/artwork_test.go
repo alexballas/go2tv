@@ -691,3 +691,26 @@ func TestWindowsMediaPlayerPatterns(t *testing.T) {
 		})
 	}
 }
+
+func TestExifOrientationRejectsOutOfRangeIFDOffset(t *testing.T) {
+	tt := []struct {
+		name   string
+		offset uint32
+	}{
+		// On 32-bit int, offset+2 wraps negative and slips past a naive length check.
+		{name: "wraps at int32 max-1", offset: 0x7FFFFFFE},
+		{name: "wraps at int32 max", offset: 0x7FFFFFFF},
+		{name: "past payload end", offset: 0x00000100},
+		{name: "one byte before end", offset: 0x00000009},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			segment := []byte{'E', 'x', 'i', 'f', 0x00, 0x00, 'M', 'M', 0x00, 0x2A}
+			segment = binary.BigEndian.AppendUint32(segment, tc.offset)
+			segment = append(segment, 0x00, 0x00) // tiff is 10 bytes
+			if got := exifOrientation(segment); got != 0 {
+				t.Fatalf("orientation = %d, want 0", got)
+			}
+		})
+	}
+}

@@ -5,8 +5,8 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"go2tv.app/go2tv/v2/castprotocol/v2/cast"
-	"go2tv.app/go2tv/v2/metadata"
+	"go2tv.app/go2tv/v3/castprotocol/v2/cast"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 // Request ID counter for Chromecast messages
@@ -50,9 +50,11 @@ func loadMedia(conn cast.Conn, transportId string, req LoadRequest, autoplay boo
 	}
 
 	mediaItem := MediaItemWithTracks{
-		ContentId:   req.MediaURL,
-		ContentType: req.ContentType,
-		StreamType:  streamType,
+		ContentId:             req.MediaURL,
+		ContentType:           req.ContentType,
+		StreamType:            streamType,
+		HlsSegmentFormat:      req.HLSSegmentFormat,
+		HlsVideoSegmentFormat: req.HLSVideoSegmentFormat,
 	}
 
 	// Set duration if provided (useful for transcoded streams where Chromecast can't detect it)
@@ -120,6 +122,7 @@ func hasMediaMetadata(mediaMetadata metadata.Media) bool {
 }
 
 func newMediaMeta(contentType string, mediaMetadata metadata.Media) *MediaMeta {
+	mediaMetadata = mediaMetadata.Sanitized()
 	metadataType := 0
 	if mediaMetadata.AudioOnly || strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "audio/") {
 		metadataType = 3

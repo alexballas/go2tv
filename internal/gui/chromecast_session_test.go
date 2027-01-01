@@ -7,9 +7,9 @@ import (
 	"testing"
 	"unsafe"
 
-	"go2tv.app/go2tv/v2/castprotocol"
-	"go2tv.app/go2tv/v2/castprotocol/v2/cast"
-	"go2tv.app/go2tv/v2/devices"
+	"go2tv.app/go2tv/v3/castprotocol"
+	"go2tv.app/go2tv/v3/castprotocol/v2/cast"
+	"go2tv.app/go2tv/v3/devices"
 )
 
 // Session tests model a healthy client without opening a renderer socket.
@@ -142,12 +142,38 @@ func TestChromecastSelectionKeepsStartupClient(t *testing.T) {
 		State:            "Stopped",
 	}
 
-	if screen.shouldCloseChromecastClientOnSelectionChange() {
+	if screen.takeIdleChromecastClient() != nil {
 		t.Fatal("selection would close a Chromecast client while its cast is starting")
 	}
 
 	screen.clearActiveDevice()
-	if !screen.shouldCloseChromecastClientOnSelectionChange() {
+	if screen.takeIdleChromecastClient() != client {
 		t.Fatal("selection should close an idle client after playback ends")
+	}
+}
+
+// A speaker and the groups it leads share a host: a cast to one must not go to
+// the other over a connection still open.
+func TestChromecastClientOwnsDeviceAddress(t *testing.T) {
+	tt := []struct {
+		name   string
+		client string
+		device string
+		want   bool
+	}{
+		{name: "same address", client: "http://192.0.2.10:8009", device: "http://192.0.2.10:8009", want: true},
+		{name: "group on the speaker's host", client: "http://192.0.2.10:8009", device: "http://192.0.2.10:32187"},
+		{name: "speaker on the group's host", client: "http://192.0.2.10:32187", device: "http://192.0.2.10:8009"},
+		{name: "default port", client: "http://192.0.2.10", device: "http://192.0.2.10:8009", want: true},
+		{name: "no port in the device's address", client: "http://192.0.2.10:8009", device: "http://192.0.2.10", want: true},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newConnectedCastClientForTest(t, tc.client)
+			device := devType{addr: tc.device, deviceType: devices.DeviceTypeChromecast}
+			if got := chromecastClientOwnsDevice(client, device); got != tc.want {
+				t.Fatalf("owns %s = %v, want %v", tc.device, got, tc.want)
+			}
+		})
 	}
 }

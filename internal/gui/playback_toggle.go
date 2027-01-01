@@ -27,9 +27,7 @@ func (t *playbackToggle) Tapped(*fyne.PointEvent) {
 	if t.Disabled() {
 		return
 	}
-	if c := fyne.CurrentApp().Driver().CanvasForObject(t); c != nil {
-		c.Focus(t)
-	}
+	// No focus on click: a focused toggle would swallow window hotkeys. Tab still focuses it.
 	t.SetChecked(!t.Checked)
 }
 

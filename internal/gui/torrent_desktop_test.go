@@ -18,8 +18,8 @@ import (
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/internal/mediasource"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/internal/mediasource"
 )
 
 func TestDesktopReplacementWaitsForTorrentCancellation(t *testing.T) {
@@ -90,7 +90,7 @@ func TestDesktopReplacementWaitsForTorrentCancellation(t *testing.T) {
 			}))
 			t.Cleanup(renderer.Close)
 			t.Cleanup(finishLoad)
-			s.controlURL, s.eventURL = renderer.URL, renderer.URL
+			s.controlURL, s.eventURL, s.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 			s.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 
 			replacement := torrentTestReplacementImage(t)

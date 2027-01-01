@@ -5,7 +5,7 @@ package gui
 import (
 	"context"
 
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // audioTrackMedia identifies a local or torrent video whose audio tracks can
@@ -27,3 +27,7 @@ func (s *FyneScreen) audioTranscodeReverted() {
 	s.chromecastCheckedFile = ""
 	s.checkChromecastCompatibility()
 }
+
+// transcodeLocked reports that Cast Desktop keeps Transcode on, whichever
+// device is selected.
+func (s *FyneScreen) transcodeLocked() bool { return s.Screencast }

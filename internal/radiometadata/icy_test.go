@@ -30,9 +30,16 @@ func TestICYTitlesRespectIntervalsAndMetadataBlocks(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(context.Canceled)
 	var titles []string
-	err := readTitles(ctx, cancel, bytes.NewReader(data), 4, readTimeout, func(title string) { titles = append(titles, title) })
+	err := readTitles(ctx, cancel, bytes.NewReader(data), 4, readTimeout, Station{}, func(title string) { titles = append(titles, title) })
 	if !errors.Is(err, io.EOF) || !reflect.DeepEqual(titles, []string{"Artist - First", "Don't Stop", ""}) {
 		t.Fatalf("ICY titles = %q, error %v", titles, err)
+	}
+}
+
+func TestICYTitleStripsBidiControls(t *testing.T) {
+	raw, ok := streamTitle([]byte("StreamTitle='\u202Eevil\u202C \u2067שלום\u2069';"))
+	if got := cleanTitle(string(raw)); !ok || got != "evil שלום" {
+		t.Fatalf("title = %q, %v; want %q", got, ok, "evil שלום")
 	}
 }
 
@@ -50,7 +57,7 @@ func TestICYTruncatedAndOversizedIntervals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancelCause(context.Background())
 			defer cancel(context.Canceled)
-			if err := readTitles(ctx, cancel, bytes.NewReader(tc.data), tc.interval, readTimeout, nil); err == nil {
+			if err := readTitles(ctx, cancel, bytes.NewReader(tc.data), tc.interval, readTimeout, Station{}, nil); err == nil {
 				t.Fatal("malformed ICY stream accepted")
 			}
 		})
@@ -94,7 +101,7 @@ func TestICYTimeoutMeasuresInactivity(t *testing.T) {
 				}()
 			}
 			var titles []string
-			err := readTitles(ctx, cancel, reader, interval, 500*time.Millisecond, func(title string) { titles = append(titles, title) })
+			err := readTitles(ctx, cancel, reader, interval, 500*time.Millisecond, Station{}, func(title string) { titles = append(titles, title) })
 			if tc.active {
 				if !errors.Is(err, io.EOF) || !reflect.DeepEqual(titles, []string{"Still playing"}) {
 					t.Fatalf("active stream titles = %q, error %v", titles, err)
@@ -122,7 +129,7 @@ func TestICYHTTPConnectionCancelsAndCloses(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- StreamTitles(ctx, server.URL, nil) }()
+	go func() { done <- StreamTitles(ctx, Station{URL: server.URL}, nil) }()
 	<-started
 	cancel()
 	select {
@@ -151,12 +158,12 @@ func TestNonICYStationDoesNotReadAudio(t *testing.T) {
 			defer server.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			if err := StreamTitles(ctx, server.URL, func(string) { t.Error("non-ICY station reported track") }); err != nil {
+			if err := StreamTitles(ctx, Station{URL: server.URL}, func(string) { t.Error("non-ICY station reported track") }); err != nil {
 				t.Fatalf("non-ICY result = %v", err)
 			}
 		})
 	}
-	if title, _ := streamTitle([]byte("StreamTitle='" + strings.Repeat("x", 400) + "';")); len([]rune(title)) != maxTitleRunes {
+	if title := cleanTitle(strings.Repeat("x", 400)); len([]rune(title)) != maxTitleRunes {
 		t.Fatal("track display length not bounded")
 	}
 }
@@ -166,7 +173,7 @@ func TestICYReaderRelaysAudioWithoutMetadata(t *testing.T) {
 	data = append(data, icyPacket(4, "StreamTitle='Caf\xe9 \x93Live\x94';")...)
 	data = append(data, 'b', 'b')
 	var titles []string
-	audio, err := io.ReadAll(NewReader(bytes.NewReader(data), 4, func(title string) { titles = append(titles, title) }))
+	audio, err := io.ReadAll(NewReader(bytes.NewReader(data), 4, Station{}, func(title string) { titles = append(titles, title) }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +200,7 @@ func TestICYWriterRoundTripsAudioAndTitleChanges(t *testing.T) {
 		}
 	}
 	var titles []string
-	relayed, err := io.ReadAll(NewReader(&stream, 7, func(title string) { titles = append(titles, title) }))
+	relayed, err := io.ReadAll(NewReader(&stream, 7, Station{}, func(title string) { titles = append(titles, title) }))
 	if err != nil || !bytes.Equal(relayed, audio) || !reflect.DeepEqual(titles, []string{"Artist - First", "Don' ;t Stop"}) {
 		t.Fatalf("relayed %q, titles %q, error %v", relayed, titles, err)
 	}

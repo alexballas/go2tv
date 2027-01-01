@@ -14,10 +14,10 @@ import (
 
 	"github.com/alexballas/refyne/v2"
 
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/internal/playback"
-	"go2tv.app/go2tv/v2/soapcalls"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/internal/playback"
+	"go2tv.app/go2tv/v3/soapcalls"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 var errDLNAGaplessUnavailable = errors.New("renderer gapless handoff unavailable")
@@ -148,7 +148,7 @@ func (s *FyneScreen) dlnaKnownDuration(payload *soapcalls.TVPayload) (int, bool)
 }
 
 func (s *FyneScreen) prepareDLNAMonitor(ctx context.Context, payload *soapcalls.TVPayload) *dlnaPlaybackSession {
-	if s.Screencast || strings.HasPrefix(payload.MediaType, "image/") {
+	if strings.HasPrefix(payload.MediaType, "image/") {
 		return nil
 	}
 	session := &dlnaPlaybackSession{
@@ -415,6 +415,7 @@ func (s *dlnaPlaybackSession) promote(uri string, epoch uint64) {
 			queued = nil
 			return
 		}
+		s.endSeeks()
 		old = s.current.Load()
 		s.dlnaQueueMu.Lock()
 		delete(s.dlnaGaplessStrikes, s.subscriptionPayload.ControlURL)
@@ -422,11 +423,19 @@ func (s *dlnaPlaybackSession) promote(uri string, epoch uint64) {
 		s.queued.Store(nil)
 		s.tvdata = queued
 		s.dlnaQueueMu.Unlock()
-		s.promoteQueuedArtwork(guiArtworkIdentity(queued.MediaPath), s.server)
-		if err := setCurrentMediaPathOnUI(s.FyneScreen, queued.MediaPath); err != nil {
-			check(s.FyneScreen, err)
+		// A file picked for later stays selected, except over an image, which
+		// auto-play leaves from the selection.
+		if s.mediaSelected(old.MediaPath) || strings.HasPrefix(queued.MediaType, "image/") {
+			s.promoteQueuedArtwork(guiArtworkIdentity(queued.MediaPath), s.server)
+			if err := setCurrentMediaPath(s.FyneScreen, queued.MediaPath); err != nil {
+				check(s.FyneScreen, err)
+			}
+		} else {
+			s.resetQueuedArtworkState() // the current one is the selection's
 		}
-		updateInternalSubsDropdownAsync(s.FyneScreen, queued.MediaPath)
+		// Until the next poll, Stop would save the old item's position for it.
+		_ = s.CurrentPos.Set("00:00:00")
+		_ = s.EndPos.Set("00:00:00")
 		s.setPlayingMediaPath(queued.MediaPath)
 		s.SetMediaType(queued.MediaType)
 		s.updateScreenState("Playing")
@@ -437,6 +446,7 @@ func (s *dlnaPlaybackSession) promote(uri string, epoch uint64) {
 	if queued == nil {
 		return
 	}
+	s.prepareResumeSession(queued.MediaPath, queued.MediaType)
 	// Preserve a shared URL (e.g. a one-item looping queue).
 	for _, pair := range [][2]string{{old.MediaURL, queued.MediaURL}, {old.SubtitlesURL, queued.SubtitlesURL}} {
 		if pair[0] != pair[1] {
@@ -486,6 +496,7 @@ func (s *dlnaPlaybackSession) fail(event playback.MonitorEvent, epoch uint64) {
 	s.rendererStopped.Store(event.DLNAStopped)
 	s.cancelDLNAFollowup()
 	stopActionInternal(s.FyneScreen, false)
+	s.syncTranscodeAfterCast()
 	if event.Err != nil {
 		check(s.FyneScreen, event.Err)
 	}
@@ -565,21 +576,29 @@ func (s *FyneScreen) beginDLNAFollowup(target playbackTarget, nextPath string, e
 			s.dlnaQueueMu.Lock()
 			current := s.dlnaMonitor == expected
 			s.dlnaQueueMu.Unlock()
-			if followupCtx.Err() != nil || !current || nextPath == "" {
+			if followupCtx.Err() != nil || !current {
 				cancel()
 				return
 			}
+			if nextPath == "" {
+				cancel()
+				s.syncTranscodeForDevice()
+				return
+			}
 			if !preserveSource {
-				if err := setCurrentMediaPathOnUI(s, nextPath); err != nil {
+				if err := setCurrentMediaPath(s, nextPath); err != nil {
 					cancel()
 					check(s, err)
+					s.syncTranscodeForDevice()
 					return
 				}
+				s.checkCastCompatibility(target)
 			}
-			if !preserveSource {
-				updateInternalSubsDropdownAsync(s, nextPath)
-			}
-			go playActionOnTargetContext(s, target, followupCtx, false)
+			go func() {
+				if s.waitChromecastCompatibility(followupCtx) {
+					playActionOnTargetContext(s, target, followupCtx, false, nil)
+				}
+			}()
 		})
 	}()
 }

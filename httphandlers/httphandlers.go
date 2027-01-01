@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,10 +16,10 @@ import (
 	"sync"
 	"time"
 
-	"go2tv.app/go2tv/v2/internal/mediasource"
-	"go2tv.app/go2tv/v2/internal/radiometadata"
-	"go2tv.app/go2tv/v2/soapcalls"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/radiometadata"
+	"go2tv.app/go2tv/v3/soapcalls"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // HTTPserver - new http.Server instance.
@@ -28,17 +27,20 @@ type HTTPserver struct {
 	http *http.Server
 	Mux  *http.ServeMux
 	// Requests own their encoders; shutdown cancels and joins them all.
-	active      map[*http.Request]context.CancelFunc
-	requests    sync.WaitGroup
-	stopping    bool
-	rawInput    sync.Mutex
-	videoMu     sync.Mutex
-	videoCancel context.CancelFunc
-	videoDone   <-chan struct{}
-	handlers    map[string]handler
-	dirHandlers map[string]string // Handlers for serving entire directories (e.g. HLS)
-	transcodes  map[string]*transcodeState
-	mu          sync.Mutex
+	active       map[*http.Request]context.CancelFunc
+	requests     sync.WaitGroup
+	stopping     bool
+	rawInput     sync.Mutex
+	videoMu      sync.Mutex
+	videoCancel  context.CancelFunc
+	videoDone    <-chan struct{}
+	handlers     map[string]handler
+	dirHandlers  map[string]string // Handlers for serving entire directories (e.g. HLS)
+	prefixRoutes map[string]*receiverRoute
+	// chromecastHLSSeq numbers Chromecast HLS jobs, mounted in prefixRoutes.
+	chromecastHLSSeq int
+	transcodes       map[string]*transcodeState
+	mu               sync.Mutex
 }
 
 // handler holds the configuration for a registered media path.
@@ -52,6 +54,7 @@ type handler struct {
 	mediaType string
 	static    bool
 	state     *transcodeState
+	airplay   *receiverRoute // AirPlay: plain Range serving, no DLNA/transcode
 }
 
 // Screen interface is used to push message back to the user
@@ -71,6 +74,7 @@ type osFileType struct {
 	path string
 	// onTitle marks path as a remote station relayed by audio transcoding.
 	onTitle func(string)
+	country string
 }
 
 // AddHandler dynamically adds a new handler. Currently used by the gapless playback logic where we use
@@ -166,7 +170,7 @@ func (s *HTTPserver) StartSimpleServerWithTranscode(
 
 	s.Mux.HandleFunc("/", s.ServeMediaHandler())
 
-	ln, err := net.Listen("tcp", s.http.Addr)
+	ln, err := utils.ListenReserved(s.http.Addr)
 	if err != nil {
 		serverStarted <- fmt.Errorf("server listen error: %w", err)
 		return
@@ -181,7 +185,7 @@ func (s *HTTPserver) StartSimpleServerWithTranscode(
 func (s *HTTPserver) StartServing(serverStarted chan<- error) {
 	s.Mux.HandleFunc("/", s.ServeMediaHandler())
 
-	ln, err := net.Listen("tcp", s.http.Addr)
+	ln, err := utils.ListenReserved(s.http.Addr)
 	if err != nil {
 		serverStarted <- fmt.Errorf("server listen error: %w", err)
 		return
@@ -203,6 +207,11 @@ func (s *HTTPserver) StartServer(serverStarted chan<- error, media, subtitles an
 			return
 		}
 		tvpayload.SubtitlesURL, subtitles = preparedURL, preparedSubtitles
+		if tvpayload.HideEmbeddedSubtitles {
+			if noSubsURL, noSubs, ok := DLNANoSubtitles(tvpayload.MediaURL, tvpayload.SubtitlesURL, tvpayload.MediaType); ok {
+				tvpayload.SubtitlesURL, subtitles = noSubsURL, noSubs
+			}
+		}
 	}
 
 	mURL, err := url.Parse(tvpayload.MediaURL)
@@ -234,7 +243,7 @@ func (s *HTTPserver) StartServer(serverStarted chan<- error, media, subtitles an
 	s.Mux.HandleFunc("/", s.ServeMediaHandler())
 	s.Mux.HandleFunc(callbackURL.Path, s.callbackHandler(tvpayload, screen))
 
-	ln, err := net.Listen("tcp", s.http.Addr)
+	ln, err := utils.ListenReserved(s.http.Addr)
 	if err != nil {
 		serverStarted <- fmt.Errorf("server listen error: %w", err)
 		return
@@ -273,21 +282,7 @@ func (s *HTTPserver) ServeMediaHandler() http.HandlerFunc {
 		// A receiver that stops reading (Wi-Fi drop, power cycle) leaves a
 		// half-open socket; cancellation must still fail its pending writes,
 		// or the encoder copying into it can never be reaped.
-		var writeMu sync.Mutex
-		responded := false
-		stopDeadline := context.AfterFunc(ctx, func() {
-			writeMu.Lock()
-			defer writeMu.Unlock()
-			if !responded {
-				_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
-			}
-		})
-		defer func() {
-			stopDeadline()
-			writeMu.Lock()
-			responded = true
-			writeMu.Unlock()
-		}()
+		defer FailWritesOnCancel(ctx, w)()
 		requestPathLower := strings.ToLower(r.URL.Path)
 
 		// Add CORS headers for subtitle files (needed for Chromecast)
@@ -305,6 +300,12 @@ func (s *HTTPserver) ServeMediaHandler() http.HandlerFunc {
 
 		s.mu.Lock()
 		out, exists := s.handlers[r.URL.Path]
+		if !exists {
+			out.airplay, exists = s.lookupAirPlayHLS(r.URL.Path)
+		}
+		if out.airplay != nil {
+			out.airplay.inflight.Add(1)
+		}
 		if !exists {
 			// Check for directory handlers
 			for prefix, dirPath := range s.dirHandlers {
@@ -356,6 +357,11 @@ func (s *HTTPserver) ServeMediaHandler() http.HandlerFunc {
 			return
 		}
 
+		if out.airplay != nil {
+			serveAirPlay(w, r, out.airplay, out.media)
+			return
+		}
+
 		if out.static {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
@@ -377,15 +383,25 @@ func (s *HTTPserver) ServeMediaHandler() http.HandlerFunc {
 		}
 
 		// Explicitly set Content-Type for HLS files.
+		// .mov/.m4v/.vtt/.m4a too: OS mime tables differ (Android has none).
 		if !out.static {
-			if strings.HasSuffix(requestPathLower, ".srt") {
+			switch filepath.Ext(requestPathLower) {
+			case ".srt":
 				w.Header().Set("Content-Type", "text/srt; charset=utf-8")
-			} else if strings.HasSuffix(requestPathLower, ".m3u8") {
+			case ".m3u8":
 				w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-			} else if strings.HasSuffix(requestPathLower, ".ts") {
+			case ".ts":
 				w.Header().Set("Content-Type", "video/mp2t")
-			} else if strings.HasSuffix(requestPathLower, ".mp4") || strings.HasSuffix(requestPathLower, ".m4s") {
+			case ".mp4", ".m4s":
 				w.Header().Set("Content-Type", "video/mp4")
+			case ".mov":
+				w.Header().Set("Content-Type", "video/quicktime")
+			case ".m4v":
+				w.Header().Set("Content-Type", "video/x-m4v")
+			case ".vtt":
+				w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
+			case ".m4a":
+				w.Header().Set("Content-Type", "audio/mp4")
 			}
 		}
 
@@ -594,8 +610,10 @@ func (s *HTTPserver) StopServer() {
 	for _, cancel := range s.active {
 		cancel()
 	}
+	hls := s.takeChromecastHLSLocked()
 	s.mu.Unlock()
 	_ = s.http.Close()
+	closeChromecastHLS(hls)
 	// Encoders die on cancel; only a read that ignores cancellation (e.g. a
 	// stalled stdin producer) can outlive it, and must not block shutdown.
 	joined := make(chan struct{})
@@ -675,7 +693,7 @@ func serveContentWithDLNAOptions(w http.ResponseWriter, r *http.Request, tv *soa
 				serveContentReadClose(w, r, tv, tcOpts, mediaType, false, http.NoBody, dlnaOpts)
 				return
 			}
-			rc, err := utils.StreamURLWithTitles(r.Context(), f.URL, f.OnTitle)
+			rc, err := utils.OpenRemoteAudio(r.Context(), utils.RemoteAudio{URL: f.URL, OnTitle: f.OnTitle, Country: f.Country})
 			if err != nil {
 				if tv != nil {
 					tv.Log().Debug("remote media acquisition failed", "Method", "DLNAMediaHTTP", "Action", "UpstreamError", "Path", r.URL.Path, "Error", err)
@@ -686,7 +704,7 @@ func serveContentWithDLNAOptions(w http.ResponseWriter, r *http.Request, tv *soa
 			serveContentReadClose(w, r, tv, tcOpts, mediaType, false, rc, dlnaOpts)
 			return
 		}
-		serveContentCustomType(w, r, tv, tcOpts, mediaType, transcode, false, osFileType{path: f.URL, onTitle: f.OnTitle}, dlnaOpts)
+		serveContentCustomType(w, r, tv, tcOpts, mediaType, transcode, false, osFileType{path: f.URL, onTitle: f.OnTitle, country: f.Country}, dlnaOpts)
 	case osFileType:
 		serveContentCustomType(w, r, tv, tcOpts, mediaType, transcode, seek, f, dlnaOpts)
 	case MediaReaderSeeker:
@@ -794,6 +812,8 @@ func serveContentReadClose(w http.ResponseWriter, r *http.Request, tv *soapcalls
 type RemoteMediaURL struct {
 	URL     string
 	OnTitle func(string)
+	// Country is the station's ISO 3166 code, if known.
+	Country string
 }
 
 // LiveStream borrows the reader of a live, non-seekable stream for the
@@ -861,7 +881,7 @@ func serveContentCustomType(w http.ResponseWriter, r *http.Request, tv *soapcall
 				w.Header().Set("Access-Control-Allow-Origin", "*")
 			}
 			if f.onTitle != nil {
-				input = utils.RemoteAudio{URL: f.path, OnTitle: f.onTitle}
+				input = utils.RemoteAudio{URL: f.path, OnTitle: f.onTitle, Country: f.country}
 			}
 			serveAudioTranscode(w, r, input, opts)
 

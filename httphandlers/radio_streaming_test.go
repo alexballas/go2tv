@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/internal/radiometadata"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/internal/radiometadata"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 func TestRadioDeliversSmallChunksBeforeUpstreamEnds(t *testing.T) {
@@ -156,12 +156,12 @@ func TestRadioRelayReportsICYTitlesWithoutSecondConnection(t *testing.T) {
 			return
 		}
 		w.Header().Set("icy-metaint", "3")
-		_, _ = io.WriteString(w, "aud\x02StreamTitle='Song';"+strings.Repeat("\x00", 13)+"io")
+		_, _ = io.WriteString(w, "aud\x02StreamTitle='M\xeaka';"+strings.Repeat("\x00", 13)+"io")
 	}))
 	defer upstream.Close()
 	titles := make(chan string, 1)
 	server := NewServer("")
-	server.AddHandler("/radio", &soapcalls.TVPayload{MediaType: "audio/mpeg"}, nil, RemoteMediaURL{URL: upstream.URL, OnTitle: func(title string) { titles <- title }})
+	server.AddHandler("/radio", &soapcalls.TVPayload{MediaType: "audio/mpeg"}, nil, RemoteMediaURL{URL: upstream.URL, OnTitle: func(title string) { titles <- title }, Country: "PL"})
 	relay := httptest.NewServer(server.ServeMediaHandler())
 	defer relay.Close()
 	response, err := relay.Client().Get(relay.URL + "/radio")
@@ -175,7 +175,7 @@ func TestRadioRelayReportsICYTitlesWithoutSecondConnection(t *testing.T) {
 	}
 	select {
 	case title := <-titles:
-		if title != "Song" || requests.Load() != 1 {
+		if title != "Męka" || requests.Load() != 1 {
 			t.Fatalf("title %q after %d upstream requests", title, requests.Load())
 		}
 	default:
@@ -226,7 +226,7 @@ func TestRadioRelayForwardsICYTitlesToRequestingRenderer(t *testing.T) {
 				t.Fatalf("icy-metaint %q for ICY request %v", response.Header.Get("icy-metaint"), tc.icy)
 			}
 			if ok {
-				body = radiometadata.NewReader(body, interval, func(title string) { titles = append(titles, title) })
+				body = radiometadata.NewReader(body, interval, radiometadata.Station{}, func(title string) { titles = append(titles, title) })
 			}
 			received, err := io.ReadAll(body)
 			if err != nil || !bytes.Equal(received, audio) || strings.Join(titles, "|") != strings.Join(tc.titles, "|") {

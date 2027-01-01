@@ -3,7 +3,7 @@ package utils
 import (
 	"os"
 
-	"go2tv.app/go2tv/v2/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/mediasource"
 )
 
 // mediaInput resolves progressive sources before any filesystem access.

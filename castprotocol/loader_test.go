@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"testing"
 
-	"go2tv.app/go2tv/v2/castprotocol/v2/cast"
-	castproto "go2tv.app/go2tv/v2/castprotocol/v2/cast/proto"
-	"go2tv.app/go2tv/v2/metadata"
+	"go2tv.app/go2tv/v3/castprotocol/v2/cast"
+	castproto "go2tv.app/go2tv/v3/castprotocol/v2/cast/proto"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 type payloadCaptureConn struct {
@@ -73,6 +73,28 @@ func TestLoadMediaPayloadExact(t *testing.T) {
 			},
 			want: `{"type":"LOAD","requestId":1,"media":{"contentId":"http://host/track.mp3","contentType":"audio/mpeg","streamType":"BUFFERED","metadata":{"metadataType":3,"title":"Track"},"textTrackStyle":{"backgroundColor":"#00000000","foregroundColor":"#FFFFFFFF","edgeType":"OUTLINE","edgeColor":"#000000FF","fontScale":1}},"currentTime":0,"autoplay":false}`,
 		},
+		{
+			// The receiver assumes MPEG-TS segments unless told otherwise.
+			name: "fmp4 hls with resume position",
+			req: LoadRequest{
+				MediaURL:    "http://host/film.mkv",
+				ContentType: "video/mp4",
+				StartTime:   90,
+				Duration:    5400,
+			}.WithHLS("http://host/cchls/1/master.m3u8"),
+			autoplay: true,
+			want:     `{"type":"LOAD","requestId":1,"media":{"contentId":"http://host/cchls/1/master.m3u8","contentType":"application/vnd.apple.mpegurl","streamType":"BUFFERED","textTrackStyle":{"backgroundColor":"#00000000","foregroundColor":"#FFFFFFFF","edgeType":"OUTLINE","edgeColor":"#000000FF","fontScale":1},"hlsSegmentFormat":"fmp4","hlsVideoSegmentFormat":"fmp4"},"currentTime":90,"autoplay":true}`,
+		},
+		{
+			// No HLS job (progressive fallback): the stream request is sent as is.
+			name: "empty hls url keeps progressive",
+			req: LoadRequest{
+				MediaURL:    "http://host/film.mkv",
+				ContentType: "video/mp4",
+				Duration:    5400,
+			}.WithHLS(""),
+			want: `{"type":"LOAD","requestId":1,"media":{"contentId":"http://host/film.mkv","contentType":"video/mp4","streamType":"BUFFERED","duration":5400,"textTrackStyle":{"backgroundColor":"#00000000","foregroundColor":"#FFFFFFFF","edgeType":"OUTLINE","edgeColor":"#000000FF","fontScale":1}},"currentTime":0,"autoplay":false}`,
+		},
 	}
 
 	for _, tt := range tests {
@@ -107,6 +129,23 @@ func TestNewMediaMetaNonAudioAndOptionalDimensions(t *testing.T) {
 	}
 
 	want := `{"metadataType":0,"title":"Clip","images":[{"url":"http://host/artwork/hash.jpg"}]}`
+	if string(got) != want {
+		t.Fatalf("metadata = %s, want %s", got, want)
+	}
+}
+
+func TestNewMediaMetaStripsBidiControls(t *testing.T) {
+	got, err := json.Marshal(newMediaMeta("audio/mpeg", metadata.Media{
+		Title:       "song\u202Egpj.exe",
+		Artist:      "\u2067שלום\u2069",
+		Album:       "a\u202Db",
+		AlbumArtist: "c\u200Ed",
+	}))
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
+	}
+
+	want := `{"metadataType":3,"title":"songgpj.exe","artist":"שלום","albumName":"ab","albumArtist":"cd"}`
 	if string(got) != want {
 		t.Fatalf("metadata = %s, want %s", got, want)
 	}

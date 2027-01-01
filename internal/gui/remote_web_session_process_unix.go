@@ -6,7 +6,7 @@ import (
 	"os/exec"
 	"syscall"
 
-	"go2tv.app/go2tv/v2/internal/processutil"
+	"go2tv.app/go2tv/v3/internal/processutil"
 )
 
 // configureManagedSysProcAttr places the managed child in its own process

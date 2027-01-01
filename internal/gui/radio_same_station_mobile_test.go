@@ -16,8 +16,8 @@ import (
 	"github.com/alexballas/refyne/v2/test"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
 )
 
 func TestMobileRadioSameStationPreservesStartup(t *testing.T) {
@@ -63,7 +63,7 @@ func TestMobileRadioSameStationPreservesStartup(t *testing.T) {
 	screen.TranscodeCheckBox = widget.NewCheck("Transcode", nil)
 	screen.LoopSelectedCheck = widget.NewCheck("Loop", nil)
 	screen.MediaText.OnChanged = screen.invalidateRadioURL
-	screen.controlURL, screen.eventlURL = renderer.URL, renderer.URL
+	screen.controlURL, screen.eventlURL, screen.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 	screen.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 	screen.selectedDeviceType = devices.DeviceTypeDLNA
 	defer func() { finishPlay(); stopActionSync(screen) }()

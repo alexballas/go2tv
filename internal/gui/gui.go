@@ -6,7 +6,6 @@ import (
 	"context"
 	"embed"
 	"errors"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,16 +23,16 @@ import (
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
-	"go2tv.app/go2tv/v2/castprotocol"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/internal/crashlog"
-	"go2tv.app/go2tv/v2/internal/mediamodel"
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
-	"go2tv.app/go2tv/v2/metadata"
-	"go2tv.app/go2tv/v2/rtmp"
-	"go2tv.app/go2tv/v2/soapcalls"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/castprotocol"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/internal/crashlog"
+	"go2tv.app/go2tv/v3/internal/mediamodel"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/rtmp"
+	"go2tv.app/go2tv/v3/soapcalls"
+	"go2tv.app/go2tv/v3/utils"
 )
 
 // screencastSession abstracts a live screencast capture session.
@@ -67,18 +66,21 @@ func (p *FyneScreen) refreshMPRISProgress() {
 // FyneScreen .
 type FyneScreen struct {
 	// refreshDiscoverySetting updates the hint as discovery results change.
-	refreshDiscoverySetting  func()
-	workers                  backgroundWork
-	radioSong                radioSongState
-	radio                    *radioView
-	radioArtworkCache        *radioArtworkCache
-	radioIconDir             string
-	radioArtworkResolved     bool
-	radioArtwork             *metadata.ArtworkAsset
-	radioSelected            radiobrowser.Station
-	urlInput                 string // last URL-mode input, restored when URL mode returns
-	mpris                    mprisBridge
-	mediaSelection           *mediaSelectionCard
+	refreshDiscoverySetting func()
+	workers                 backgroundWork
+	radioSong               radioSongState
+	radio                   *radioView
+	radioArtworkCache       *radioArtworkCache
+	radioIconDir            string
+	radioArtworkResolved    bool
+	radioArtwork            *metadata.ArtworkAsset
+	radioSelected           radiobrowser.Station
+	urlInput                string // last URL-mode input, restored when URL mode returns
+	mpris                   mprisBridge
+	mediaSelection          *mediaSelectionCard
+	// subtitlesOff is the explicit "None" mode, unlike Automatic which
+	// leaves embedded subtitles to the DLNA TV.
+	subtitlesOff             bool
 	playbackStatus           *playbackStatusLabel
 	deviceSummary            *widget.Label
 	tempFiles                []string
@@ -101,6 +103,7 @@ type FyneScreen struct {
 	dlnaQueueOperationMu     sync.Mutex
 	torrent                  torrentUIState
 	torrentPlayPending       chan struct{}
+	torrentPlaySeek          *castSeek // for the cast that waits for torrentPlayPending
 	tabs                     *container.AppTabs
 	CheckVersion             *widget.Button
 	CustomSubsCheck          *widget.Check
@@ -121,6 +124,7 @@ type FyneScreen struct {
 	dlnaFollowupCancel       context.CancelFunc
 	dlnaActionID             atomic.Uint64
 	subtitleProbeCancel      context.CancelFunc
+	subtitleProbeDone        chan struct{} // closed once the latest probe ends
 	SlideBar                 *tappedSlider
 	MuteUnmute               *widget.Button
 	VolumeDown               *widget.Button
@@ -128,7 +132,7 @@ type FyneScreen struct {
 	activeDevice             devType
 	selectedDeviceType       string
 	chromecastClient         *castprotocol.CastClient // Active Chromecast connection
-	chromecastActionID       uint64
+	chromecastActionID       uint64                   // cast-action generation, Chromecast and AirPlay
 	imageAutoSkipID          uint64
 	State                    string
 	mediafile                string
@@ -140,9 +144,10 @@ type FyneScreen struct {
 	controlURL               string
 	renderingControlURL      string
 	connectionManagerURL     string
+	pinnedIP                 string // address the control URLs were checked against
 	currentmfolder           string
 	ffmpegPath               string
-	ffmpegSeek               int
+	ffmpegSeek               atomic.Int64 // where the running transcode started, not where the next one will
 	castBurnSubtitles        bool
 	castingMediaType         string  // MIME type of currently casting media (e.g., "image/jpeg", "video/mp4")
 	mediaDuration            float64 // Actual media duration in seconds (from ffprobe, for transcoded streams)
@@ -169,11 +174,19 @@ type FyneScreen struct {
 	audio                    audioTrackState
 	audioPicker              audioPicker
 	skips                    skipState
-	dlnaSeekRestart          bool
+	dlnaSeekRestart          atomic.Bool
+	chromecastTranscode      *chromecastSource // the running progressive transcode
+	dlnaCastDevice           devType           // the device tvdata is for
+	seekEpoch                atomic.Uint64     // counts endSeeks: a seek belongs to one cast
+	seekRestarts             atomic.Uint64
+	seekRestartTarget        atomic.Pointer[playbackTarget]     // where the last seek restart casts again
+	seekRestartCancel        atomic.Pointer[context.CancelFunc] // ends that restart
+	chromecastSkips          atomic.Int32                       // skips loading their item
+	skippedResume            resumePlaybackSession              // of the item they leave, UI-thread owned
 	imageAutoSkipTimeout     int
 	Transcode                bool
 	Screencast               bool
-	screencastPrevTranscode  bool
+	screencastPrevTranscode  transcodeChoice
 	screencastPrevExternal   bool
 	screencastPrevManualSubs bool
 	screencastPrevLoop       bool
@@ -216,7 +229,8 @@ type FyneScreen struct {
 	transcodeToolTipCheck    *ttwidget.Check
 	screencastToolTipCheck   *ttwidget.Check
 	rtmpServerToolTipCheck   *ttwidget.Check
-	internalSubsToolTip      *ttwidget.Select
+	internalSubsToolTip      *hotkeySelect
+	hotkeys                  func(*fyne.KeyEvent) // window hotkeys; desktop only
 	rtmpURLCard              *widget.Card
 	rtmpURLEntry             *widget.Entry
 	rtmpKeyEntry             *widget.Entry
@@ -241,6 +255,8 @@ type FyneScreen struct {
 	shutdownDone             chan struct{}
 	shutdownWaitOnce         sync.Once
 	shutdownWaitCh           chan struct{}
+
+	airplaySession
 }
 
 type droppedMediaMode uint8
@@ -451,6 +467,10 @@ func Start(ctx context.Context, s *FyneScreen) {
 		if s.Crash != nil {
 			_ = s.Crash.CloseClean()
 		}
+		// os.Exit skips the deferred close; release MPRIS and its artwork dir.
+		if s.mpris != nil {
+			s.mpris.close()
+		}
 		os.Exit(0)
 	}()
 
@@ -512,9 +532,14 @@ func (p *FyneScreen) Fini() {
 
 		// For Chromecast, ignore gapless setting (it's DLNA-specific)
 		isChromecast := target.device.deviceType == devices.DeviceTypeChromecast
+		isAirPlay := target.device.deviceType == devices.DeviceTypeAirPlay
 		endSession := func() {
-			if isChromecast {
+			switch {
+			case isChromecast:
 				p.releaseChromecastServer()
+			case isAirPlay:
+				// Before the reset clears the device that names the client.
+				airplayEndSession(p)
 			}
 			startAfreshPlayButton(p)
 		}
@@ -542,8 +567,13 @@ func (p *FyneScreen) Fini() {
 				return
 			}
 
-			if isChromecast && p.reusableChromecastClientForDevice(target.device) != nil {
-				go skipToMediaPathOnTargetAction(p, nextMediaPath, target)
+			// Receiver sessions load the next item on the same client.
+			switch {
+			case isChromecast && p.reusableChromecastClientForDevice(target.device) != nil,
+				isAirPlay && p.reusableAirPlayClientForDevice(target.device) != nil:
+				if err := skipToMediaPathOnTargetAction(p, nextMediaPath, target); err != nil {
+					endSession()
+				}
 				return
 			}
 
@@ -552,12 +582,15 @@ func (p *FyneScreen) Fini() {
 				endSession()
 				return
 			}
+			p.checkCastCompatibility(target)
 
 			go func() {
-				if !isChromecast {
+				if !isChromecast && !isAirPlay {
 					stopActionSync(p)
 				}
-				playActionOnTarget(p, target)
+				if started, superseded := p.playAfterCompatibilityCheck(context.Background(), target, nil); !started && !superseded {
+					fyne.Do(endSession) // other media was selected
+				}
 			}()
 			return
 		}
@@ -581,8 +614,8 @@ func checkInWindow(s *FyneScreen, err error, parent fyne.Window) {
 	fyne.Do(func() {
 		if err != nil && !s.ErrorVisible {
 			s.ErrorVisible = true
-			cleanErr := strings.ReplaceAll(err.Error(), ": ", "\n")
-			e := dialog.NewError(errors.New(cleanErr), parent)
+			logDialogError(s.Debug, err)
+			e := dialog.NewError(errors.New(userErrorMessage(err)), parent)
 			e.Show()
 			e.SetOnClosed(func() {
 				s.ErrorVisible = false
@@ -718,7 +751,7 @@ func refreshPlaybackControls(s string, screen *FyneScreen) {
 		}
 		screen.refreshPlaybackReadiness()
 		state := screen.getScreenState()
-		if screen.torrentPlaybackPending() || screen.playbackStartupPending() || screen.dlnaPlaybackPending() || screen.chromecastCompatibilityPending() && state != "Playing" && state != "Paused" {
+		if screen.torrentPlaybackPending() || screen.playbackStartupPending() || screen.dlnaPlaybackPending() || screen.dlnaSeekRestart.Load() || screen.chromecastCompatibilityPending() && state != "Playing" && state != "Paused" {
 			screen.PlayPause.Disable()
 		}
 		screen.PlayPause.Refresh()
@@ -755,15 +788,21 @@ func (p *FyneScreen) isMuted() bool {
 // updateScreenState updates the screen state based on
 // the emitted messages. The State variable is used across
 // the GUI interface to control certain flows.
-func (p *FyneScreen) updateScreenState(a string) {
+func (p *FyneScreen) updateScreenState(a string) { p.changeScreenState(a, nil) }
+
+// changeScreenState is updateScreenState unless allowed, called with mu held,
+// reports false.
+func (p *FyneScreen) changeScreenState(a string, allowed func() bool) bool {
 	p.mu.Lock()
+	if allowed != nil && !allowed() {
+		p.mu.Unlock()
+		return false
+	}
 	cancel := p.cancelEnablePlay
 	p.cancelEnablePlay = nil
 	p.State = a
 	if a == "Stopped" {
 		p.playingMediaPath = ""
-	} else if (a == "Playing" || a == "Paused") && p.playingMediaPath == "" {
-		p.playingMediaPath = p.mediafile
 	}
 	p.mu.Unlock()
 	if cancel != nil {
@@ -786,14 +825,24 @@ func (p *FyneScreen) updateScreenState(a string) {
 		p.refreshPlaybackReadiness()
 		p.refreshQueueStateUI()
 	})
+	return true
+}
+
+// castPlaying shows the cast of actionID as playing mediaPath on device, like
+// updateCastState.
+func (p *FyneScreen) castPlaying(actionID uint64, device devType, mediaPath string) bool {
+	return p.changeScreenState("Playing", func() bool {
+		if p.chromecastActionID != actionID {
+			return false
+		}
+		p.activeDevice, p.playingMediaPath = device, mediaPath
+		return true
+	})
 }
 
 func (p *FyneScreen) setActiveDevice(device devType) {
 	p.mu.Lock()
 	p.activeDevice = device
-	if device.addr != "" {
-		p.playingMediaPath = p.mediafile
-	}
 	p.mu.Unlock()
 
 	fyne.Do(func() {
@@ -814,6 +863,8 @@ func (p *FyneScreen) nowPlayingPath() string {
 	return p.playingMediaPath
 }
 
+// setPlayingMediaPath names what a cast plays, which each start has to do: by
+// then another file may be selected for later.
 func (p *FyneScreen) setPlayingMediaPath(path string) {
 	p.mu.Lock()
 	p.playingMediaPath = path
@@ -867,34 +918,8 @@ func (p *FyneScreen) updateActiveDeviceView() {
 	}
 }
 
-func chromecastDeviceHost(device devType) string {
-	if device.deviceType != devices.DeviceTypeChromecast || device.addr == "" {
-		return ""
-	}
-
-	u, err := url.Parse(device.addr)
-	if err != nil {
-		return ""
-	}
-
-	return u.Hostname()
-}
-
-func chromecastClientOwnsDevice(client *castprotocol.CastClient, device devType) bool {
-	if client == nil {
-		return false
-	}
-
-	deviceHost := chromecastDeviceHost(device)
-	if deviceHost == "" {
-		return false
-	}
-
-	return strings.EqualFold(client.Host(), deviceHost)
-}
-
 func (p *FyneScreen) chromecastSessionClient() *castprotocol.CastClient {
-	client := p.chromecastClient
+	client := p.installedChromecastClient()
 	if client == nil || !client.IsConnected() {
 		return nil
 	}
@@ -920,7 +945,7 @@ func (p *FyneScreen) reusableChromecastClientForSelectedDevice() *castprotocol.C
 }
 
 func (p *FyneScreen) reusableChromecastClientForDevice(device devType) *castprotocol.CastClient {
-	client := p.chromecastClient
+	client := p.installedChromecastClient()
 	if client == nil || !client.IsConnected() {
 		return nil
 	}
@@ -1016,16 +1041,22 @@ func handleDroppedFiles(screen *FyneScreen, parent fyne.Window, mode droppedMedi
 
 	mfiles, sfiles := splitDroppedFiles(screen, uris)
 
-	if mode == droppedMediaModeReplace && len(sfiles) > 0 {
-		screen.CustomSubsCheck.SetChecked(true)
-		selectSubsFile(screen, sfiles[0])
+	// Selecting new media clears the previous media's subtitles, so a
+	// subtitle dropped with media is applied after the media is set.
+	applySubs := func() {
+		if mode == droppedMediaModeReplace && len(sfiles) > 0 {
+			screen.CustomSubsCheck.SetChecked(true)
+			selectSubsFile(screen, sfiles[0])
+		}
 	}
 
 	if len(mfiles) == 0 {
+		applySubs()
 		return
 	}
 
 	if err := screen.droppedMediaBlockedErrorForMode(mode); err != nil {
+		applySubs()
 		checkInWindow(screen, err, parent)
 		return
 	}
@@ -1035,17 +1066,18 @@ func handleDroppedFiles(screen *FyneScreen, parent fyne.Window, mode droppedMedi
 		paths = append(paths, mediaURI.Path())
 	}
 
-	go func() {
-		var err error
-		switch mode {
-		case droppedMediaModeAppend:
-			err = appendMediaPaths(screen, paths)
-		default:
-			err = selectMediaPaths(screen, paths)
+	var err error
+	switch mode {
+	case droppedMediaModeAppend:
+		err = appendMediaPaths(screen, paths)
+	default:
+		err = selectMediaPaths(screen, paths)
+		if err == nil {
+			applySubs()
 		}
+	}
 
-		checkInWindow(screen, err, parent)
-	}()
+	checkInWindow(screen, err, parent)
 }
 
 func splitDroppedFiles(screen *FyneScreen, uris []fyne.URI) ([]fyne.URI, []fyne.URI) {

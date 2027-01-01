@@ -30,9 +30,18 @@ func claimMobilePlayback(s *FyneScreen) bool {
 	return true
 }
 
+// claimUserPlayback claims a cast the user asked for, which replaces one that
+// starts over for a seek.
+func claimUserPlayback(s *FyneScreen) bool {
+	if s.dlnaSeekRestart.Load() {
+		s.endSeeks()
+	}
+	return claimMobilePlayback(s)
+}
+
 func startMobilePlayback(s *FyneScreen) {
-	if claimMobilePlayback(s) {
-		go playMobileAction(s, false)
+	if claimUserPlayback(s) {
+		go playMobileAction(s, nil, nil, false)
 	}
 }
 
@@ -78,3 +87,8 @@ func finishMobilePlayback(s *FyneScreen) {
 		syncBackgroundSession(s, s.getScreenState())
 	})
 }
+
+// Android has neither a Chromecast check nor a cast that waits for a torrent.
+func (s *FyneScreen) dropCastCompatibility() {}
+
+func (s *FyneScreen) torrentPlaybackPending() bool { return false }

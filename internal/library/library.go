@@ -16,7 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"go2tv.app/go2tv/v2/internal/mediamodel"
+	"go2tv.app/go2tv/v3/internal/mediamodel"
 )
 
 const (
@@ -187,6 +187,24 @@ func Open(cfg Config) (*Library, error) {
 		l.rootList = append(l.rootList, Root{ID: states[index].id, Name: name})
 	}
 	return l, nil
+}
+
+// Contain resolves the symlinks of path and reports whether it still lies
+// inside a media root, for consumers that open a library file by name
+// (FFmpeg) instead of through the root handles.
+func (l *Library) Contain(path string) (string, bool) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, root := range l.roots {
+		if rel, err := filepath.Rel(root.canonical, resolved); err == nil && filepath.IsLocal(rel) {
+			return resolved, true
+		}
+	}
+	return "", false
 }
 
 func (l *Library) Roots() []Root {

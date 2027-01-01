@@ -5,8 +5,8 @@ package gui
 import (
 	"github.com/alexballas/refyne/v2"
 
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
-	"go2tv.app/go2tv/v2/metadata"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 func (s *FyneScreen) validateRadioSelection() error { return nil }
@@ -32,14 +32,14 @@ func (s *FyneScreen) radioSongDisplayAvailable() bool { return s.radioSong.label
 func (s *FyneScreen) refreshRadioSongView() { fyne.Do(s.refreshPlaybackStatus) }
 
 func (s *FyneScreen) selectRadioStation(station radiobrowser.Station) {
-	transcode := s.TranscodeCheckBox.Checked
+	transcode := s.transcodeChoice()
 	s.ExternalMediaURL.SetChecked(true)
 	clearsubsAction(s)
 	s.LoopSelectedCheck.SetChecked(false)
 	s.resetRadioSelection(station)
 	s.MediaText.SetText(station.StreamURL())
 	s.mediafile = nil
-	s.TranscodeCheckBox.SetChecked(transcode)
+	s.restoreTranscode(transcode)
 }
 
 func (s *FyneScreen) previewRadioArtwork(*metadata.ArtworkAsset) {}

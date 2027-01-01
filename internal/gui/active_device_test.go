@@ -10,8 +10,8 @@ import (
 	"github.com/alexballas/refyne/v2/test"
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 func TestTraversalPlaybackTargetPrefersActiveDevice(t *testing.T) {
@@ -45,6 +45,7 @@ func TestTraversalPlaybackTargetPrefersActiveDevice(t *testing.T) {
 					EventURL:             "http://active-dlna/event",
 					RenderingControlURL:  "http://active-dlna/rendering",
 					ConnectionManagerURL: "http://active-dlna/connection",
+					PinnedIP:             "192.0.2.10",
 				},
 			},
 			want: playbackTarget{
@@ -53,6 +54,7 @@ func TestTraversalPlaybackTargetPrefersActiveDevice(t *testing.T) {
 				eventURL:             "http://active-dlna/event",
 				renderingControlURL:  "http://active-dlna/rendering",
 				connectionManagerURL: "http://active-dlna/connection",
+				pinnedIP:             "192.0.2.10",
 			},
 		},
 		{

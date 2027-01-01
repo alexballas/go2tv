@@ -32,8 +32,8 @@ func TestPlaybackToggleInputAndModelStayInSync(t *testing.T) {
 	if !toggle.Checked || calls != 1 {
 		t.Fatal("clicking the right-hand switch must toggle the existing Check state once")
 	}
-	if w.Canvas().Focused() != toggle {
-		t.Fatal("tapping must focus the toggle for keyboard use")
+	if w.Canvas().Focused() != nil {
+		t.Fatal("tapping must not focus the toggle, or window hotkeys stop working")
 	}
 	toggle.TypedRune(' ')
 	if toggle.Checked || calls != 2 {

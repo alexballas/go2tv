@@ -18,11 +18,11 @@ import (
 	"github.com/alexballas/refyne/v2/test"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/internal/mediasource"
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
-	"go2tv.app/go2tv/v2/metadata"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/metadata"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 func TestRadioModalSelectsURLBeforeDeviceSelection(t *testing.T) {
@@ -190,7 +190,7 @@ func TestRadioSelectionCancelsQueuedCast(t *testing.T) {
 	screen.SlideBar = &tappedSlider{Slider: widget.NewSlider(0, 100)}
 	screen.CurrentPos, screen.EndPos = binding.NewString(), binding.NewString()
 	screen.TranscodeCheckBox = widget.NewCheck("Transcode", nil)
-	screen.controlURL, screen.eventURL = renderer.URL, renderer.URL
+	screen.controlURL, screen.eventURL, screen.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 	screen.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 	screen.selectedDeviceType = devices.DeviceTypeDLNA
 	defer stopActionSync(screen)
@@ -254,7 +254,7 @@ func TestRadioExplicitCastSurvivesTorrentCleanup(t *testing.T) {
 	screen.SlideBar = &tappedSlider{Slider: widget.NewSlider(0, 100)}
 	screen.CurrentPos, screen.EndPos = binding.NewString(), binding.NewString()
 	screen.TranscodeCheckBox = widget.NewCheck("Transcode", nil)
-	screen.controlURL, screen.eventURL = renderer.URL, renderer.URL
+	screen.controlURL, screen.eventURL, screen.pinnedIP = renderer.URL, renderer.URL, "127.0.0.1"
 	screen.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 	screen.selectedDeviceType = devices.DeviceTypeDLNA
 	defer stopActionSync(screen)

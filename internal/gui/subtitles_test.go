@@ -12,14 +12,53 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/test"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/utils"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/utils"
 )
+
+// A slow share or sleeping disk stalls the subtitle probe. Selecting the media
+// must not wait for it, or auto-play and skips freeze the window, but playback
+// must, or it starts without the captions.
+func TestSlowSubtitleProbeDelaysPlaybackNotUI(t *testing.T) {
+	ffmpeg, entered, release := torrentTestBlockedProbe(t)
+	screen, _ := newMediaCardTestScreen(t)
+	screen.ffmpegPath = ffmpeg
+	media := filepath.Join(t.TempDir(), "next.mkv")
+	if err := os.WriteFile(media, []byte("media"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	selected := make(chan error, 1)
+	go fyne.DoAndWait(func() { selected <- setCurrentMediaPath(screen, media) })
+	select {
+	case err := <-selected:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("subtitle probe blocked the UI thread")
+	}
+	waitForTorrentTestProbe(t, entered)
+	prepared := make(chan error, 1)
+	go func() { prepared <- extractChromecastSubtitles(screen, screen.Transcode) }()
+	select {
+	case <-prepared:
+		t.Fatal("playback did not wait for the embedded subtitles")
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-prepared:
+	case <-time.After(5 * time.Second):
+		t.Fatal("playback still waiting after the probe ended")
+	}
+}
 
 func TestChromecastEmbeddedSubtitleSelection(t *testing.T) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
@@ -72,14 +111,14 @@ func TestChromecastEmbeddedSubtitleSelection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			screen, card := newMediaCardTestScreen(t)
 			screen.ffmpegPath = ffmpeg
-			screen.Transcode, screen.castBurnSubtitles = tc.transcode, tc.burn
+			screen.castBurnSubtitles = tc.burn
 			mediaPath := media
 			if tc.bitmap {
 				// Minimal Matroska with a PGS track exercises FFmpeg's actual
 				// bitmap-to-text rejection, without a large video fixture.
 				mediaPath = filepath.Join("testdata", "bitmap-subtitles.mkv")
 			}
-			if err := setCurrentMediaPath(screen, mediaPath); err != nil {
+			if err := selectTestMedia(screen, mediaPath); err != nil {
 				t.Fatal(err)
 			}
 			if tc.bitmap && len(screen.SelectInternalSubs.Options) != 1 {
@@ -109,18 +148,18 @@ func TestChromecastEmbeddedSubtitleSelection(t *testing.T) {
 			priorTemps := 0
 			if tc.receiverFirst {
 				screen.castBurnSubtitles = false
-				if err := extractChromecastSubtitles(screen); err != nil || screen.subsfile == "" {
+				if err := extractChromecastSubtitles(screen, tc.transcode); err != nil || screen.subsfile == "" {
 					t.Fatalf("prepare receiver captions: %v", err)
 				}
 				priorTemps = len(screen.tempFiles)
 				screen.castBurnSubtitles = true
 			}
-			err := extractChromecastSubtitles(screen)
+			err := extractChromecastSubtitles(screen, tc.transcode)
 			if tc.wantError {
 				if err == nil || screen.subsfile != "" || len(screen.tempFiles) != 0 {
 					t.Fatalf("failed extraction: error=%v path=%q temp=%v", err, screen.subsfile, screen.tempFiles)
 				}
-				if tc.bitmap && (!errors.Is(err, utils.ErrBitmapSubtitles) || !strings.Contains(err.Error(), "Burn Chromecast Subtitles")) {
+				if tc.bitmap && (!errors.Is(err, utils.ErrBitmapSubtitles) || !strings.Contains(err.Error(), "Burn Subtitles (Chromecast/AirPlay)")) {
 					t.Fatalf("bitmap error lacks recovery instructions: %v", err)
 				}
 				return
@@ -145,10 +184,10 @@ func TestChromecastEmbeddedSubtitleSelection(t *testing.T) {
 					t.Fatalf("duplicate receiver captions during native burn: %q, %d, %v", url, response.Code, err)
 				}
 				if tc.mode == subtitleAutomatic {
-					if err := setCurrentMediaPath(screen, noSubs); err != nil {
+					if err := selectTestMedia(screen, noSubs); err != nil {
 						t.Fatal(err)
 					}
-					if err := extractChromecastSubtitles(screen); err != nil || screen.embeddedSubtitle != nil {
+					if err := extractChromecastSubtitles(screen, screen.Transcode); err != nil || screen.embeddedSubtitle != nil {
 						t.Fatalf("queue retained previous subtitle track: %+v, %v", screen.embeddedSubtitle, err)
 					}
 				}
@@ -171,10 +210,10 @@ func TestChromecastEmbeddedSubtitleSelection(t *testing.T) {
 			}
 			if tc.mode == subtitleAutomatic {
 				// Queue advancement must discard an automatically extracted caption.
-				if err := setCurrentMediaPath(screen, noSubs); err != nil {
+				if err := selectTestMedia(screen, noSubs); err != nil {
 					t.Fatal(err)
 				}
-				if err := extractChromecastSubtitles(screen); err != nil {
+				if err := extractChromecastSubtitles(screen, screen.Transcode); err != nil {
 					t.Fatal(err)
 				}
 				url, err := registerChromecastSubtitles(server, "192.0.2.1:8080", screen.subsfile, 0)

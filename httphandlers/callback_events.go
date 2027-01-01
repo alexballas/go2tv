@@ -9,11 +9,12 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
 
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 const MaxCallbackBody = 256 << 10
@@ -193,11 +194,12 @@ func callbackSourceIP(remote string) (net.IP, error) {
 	if err != nil {
 		host = remote
 	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
-	if ip == nil {
+	// A link-local peer comes with a zone, which net.ParseIP rejects.
+	addr, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil {
 		return nil, fmt.Errorf("invalid source %q", remote)
 	}
-	return ip, nil
+	return net.IP(addr.Unmap().AsSlice()), nil
 }
 
 func normalizeSID(sid string) string {

@@ -8,7 +8,7 @@ import (
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/lang"
 
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 // Renderers buffering live streams report TRANSITIONING for a while. Give up
@@ -25,6 +25,16 @@ func (s *FyneScreen) dlnaPlaybackPending() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.cancelEnablePlay != nil
+}
+
+// castInProgress reports a cast that plays, is paused or is still starting. It
+// owns the session state, such as tvdata, whichever device is selected.
+func (s *FyneScreen) castInProgress() bool {
+	switch s.getScreenState() {
+	case "Playing", "Paused":
+		return true
+	}
+	return s.playbackStartupPending() || s.dlnaPlaybackPending()
 }
 
 // A successful Play command only acknowledges the request. Keep controls

@@ -19,14 +19,17 @@ import (
 	"strings"
 	"sync"
 
-	"go2tv.app/go2tv/v2/internal/mediasource"
-	"go2tv.app/go2tv/v2/internal/mkvsubs"
-	"go2tv.app/go2tv/v2/internal/processutil"
+	"go2tv.app/go2tv/v3/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/mkvsubs"
+	"go2tv.app/go2tv/v3/internal/processutil"
 )
 
 const (
 	torrentCaptionWindow = 10
 	torrentCaptionFPS    = 25
+	// bitmapCueLead is how many seconds before a seek bitmap cues are read, to
+	// show one that is still on screen without reading the file from its start.
+	bitmapCueLead = 60
 )
 
 type subtitleBurn struct {
@@ -36,7 +39,44 @@ type subtitleBurn struct {
 	bitmap       *EmbeddedSubtitle
 	bitmapSeek   bool
 	origin       float64
-	cleanup      func()
+	// outputSeek is the source second at video time 0 when the output is not
+	// in container time (-copyts): subtitles shift there instead.
+	outputSeek float64
+	// external subtitles count from the start of the media, which is at
+	// mediaStart in container time (matchCopyTS).
+	external   bool
+	mediaStart float64
+	cleanup    func()
+}
+
+// matchCopyTS prepares external subtitles for video in container time
+// (-copyts). Embedded ones share that already.
+func (b *subtitleBurn) matchCopyTS(ctx context.Context, ffmpegPath string, input any, in string) error {
+	if !b.external {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, videoSyncProbeTimeout)
+	defer cancel()
+	start, err := formatTimeContext(ctx, ffmpegPath, input, in, "start_time")
+	if err != nil {
+		return fmt.Errorf("matchCopyTS: %w", err)
+	}
+	b.mediaStart = start
+	return nil
+}
+
+// fromZero matches subtitles to video starting at 0 at source second seek.
+func (b *subtitleBurn) fromZero(seek int) {
+	b.outputSeek = float64(seek)
+	// The caption stream starts at the seek too.
+	b.origin = 0
+}
+
+// startEarlier matches subtitles to video that starts lead seconds before
+// the seek of fromZero.
+func (b *subtitleBurn) startEarlier(lead float64) {
+	b.outputSeek -= lead
+	b.origin += lead
 }
 
 // prepareSubtitleBurn keeps external captions on the existing file-filter path.
@@ -81,8 +121,11 @@ func prepareSubtitleBurn(ctx context.Context, opts *TranscodeOptions) (*subtitle
 		return burn, nil
 	}
 	if opts.SubsPath != "" || opts.TorrentSource == nil {
+		if opts.SubsPath == "" || !ffmpegFilterAvailable(opts.FFmpegPath, "subtitles") {
+			return burn, nil
+		}
 		fontsDir := ""
-		if styledSubtitlePath(opts.SubsPath) && ffmpegFilterAvailable(opts.FFmpegPath, "subtitles") {
+		if styledSubtitlePath(opts.SubsPath) {
 			dir := opts.SubtitleFontsDir
 			if dir == "" {
 				dir = filepath.Dir(opts.SubsPath)
@@ -92,16 +135,25 @@ func prepareSubtitleBurn(ctx context.Context, opts *TranscodeOptions) (*subtitle
 			if err != nil {
 				return burn, fmt.Errorf("prepare subtitle fonts: %w", err)
 			}
+		}
+		subsPath, err := utf8SubtitleFile(opts.SubsPath)
+		burn.cleanup = func() {
 			if fontsDir != "" {
-				burn.cleanup = func() { _ = os.RemoveAll(fontsDir) }
+				_ = os.RemoveAll(fontsDir)
+			}
+			if subsPath != opts.SubsPath {
+				_ = os.Remove(subsPath)
 			}
 		}
-		var err error
-		burn.filter, err = subtitleBurnFilter(opts.FFmpegPath, opts.SubsPath, opts.SubtitleSize, fontsDir)
 		if err != nil {
-			burn.cleanup()
+			return burn, fmt.Errorf("prepare subtitles: %w", err)
 		}
-		return burn, err
+		if ffmpegRefusesSubtitles(ctx, opts.FFmpegPath, subsPath) {
+			return burn, errors.New("prepare subtitles: FFmpeg cannot read the file")
+		}
+		burn.filter = subtitleBurnFilter(subsPath, opts.SubtitleSize, fontsDir)
+		burn.external = true
+		return burn, nil
 	}
 	return prepareWindowedSubtitleBurn(ctx, opts, opts.TorrentSource, -1)
 }
@@ -223,36 +275,59 @@ func (b *subtitleBurn) enabled() string {
 	return b.filter
 }
 
-// videoFilter evaluates embedded text in its container timeline, then restores
-// the video's rebased timestamps. Seeks using -copyts already share that timeline.
+// videoFilter evaluates text in its own timeline (embedded: the container's),
+// then restores the video's timestamps. Seeks using -copyts already share the
+// container's timeline.
 func (b *subtitleBurn) videoFilter(copyTS bool) string {
-	if copyTS || b.filter == "" || b.filterOrigin == 0 {
+	shift := b.filterOrigin + b.outputSeek
+	if copyTS {
+		shift = -b.mediaStart
+	}
+	if b.filter == "" || shift == 0 {
 		return b.filter
 	}
-	origin := strconv.FormatFloat(b.filterOrigin, 'f', -1, 64)
+	origin := strconv.FormatFloat(shift, 'f', -1, 64)
 	return joinVideoFilters("setpts=PTS+("+origin+")/TB", b.filter, "setpts=PTS-("+origin+")/TB")
 }
 
 // videoArgs overlays local bitmap tracks or adds a progressive torrent PNG input.
 // Preserve input PTS, including nonzero media origins and transcoded seeks.
-func (b *subtitleBurn) videoArgs(base, tail string, audioTrack int) []string {
+// pre filters the source video before the subtitle is composed (deinterlace).
+func (b *subtitleBurn) videoArgs(pre, base, tail string, audioTrack int) []string {
 	if b.bitmap != nil {
 		// Match the subtitle canvas before scaling the composed video. Both
 		// streams use the same input timestamps, including after a seek.
 		input := 0
+		shift := b.outputSeek
 		var args []string
 		if b.bitmapSeek {
 			// Input seeking discards bitmap cues that started before the seek.
 			// Read the subtitle track separately to retain an active cue; only
 			// the primary input's video/audio is decoded and encoded.
 			input = 1
-			args = append(args, "-i", b.bitmap.Path)
+			if from := b.outputSeek - bitmapCueLead; from > 0 {
+				args = append(args, "-ss", strconv.FormatFloat(from, 'f', 6, 64))
+				shift = bitmapCueLead
+			}
+			args = append(args, "-i", absLocalPath(b.bitmap.Path))
 		}
-		graph := fmt.Sprintf("[%d:s:%d][0:v:0]scale2ref[sub][video];[video][sub]overlay=eof_action=pass", input, b.bitmap.Track)
+		video := "[0:v:0]"
+		var graph string
+		if pre != "" {
+			graph, video = "[0:v:0]"+pre+"[pre];", "[pre]"
+		}
+		subs := fmt.Sprintf("[%d:s:%d]", input, b.bitmap.Track)
+		if b.bitmapSeek && b.outputSeek > 0 {
+			// Not -itsoffset: FFmpeg takes a shift over 10s in MPEG-TS for a
+			// discontinuity and undoes it.
+			graph += subs + "setpts=PTS-" + strconv.FormatFloat(shift, 'f', -1, 64) + "/TB[cues];"
+			subs = "[cues]"
+		}
+		graph += subs + video + "scale2ref[sub][video];[video][sub]overlay=eof_action=pass"
 		graph = joinVideoFilters(graph, base, tail) + "[out]"
 		return append(args, "-filter_complex", graph, "-map", "[out]", "-map", audioStreamMap(audioTrack))
 	}
-	graph := fmt.Sprintf("[0:v]%s[base];[1:v]setpts=PTS+%s/TB[sub];[sub][base]scale2ref[scaled][video];[video][scaled]overlay=eof_action=pass", base, strconv.FormatFloat(b.origin, 'f', -1, 64))
+	graph := fmt.Sprintf("[0:v]%s[base];[1:v]setpts=PTS+%s/TB[sub];[sub][base]scale2ref[scaled][video];[video][scaled]overlay=eof_action=pass", joinVideoFilters(pre, base), strconv.FormatFloat(b.origin, 'f', -1, 64))
 	graph = joinVideoFilters(graph, tail) + "[out]"
 	return []string{
 		"-f", "image2pipe", "-framerate", strconv.Itoa(torrentCaptionFPS),

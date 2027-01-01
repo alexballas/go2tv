@@ -10,7 +10,7 @@ import (
 
 const documentPortalHostPathXattr = "user.document-portal.host-path"
 
-func QueueDisplayPath(path string) string {
+func queueHostPath(path string) string {
 	size, err := unix.Getxattr(path, documentPortalHostPathXattr, nil)
 	if err != nil || size <= 0 {
 		return path

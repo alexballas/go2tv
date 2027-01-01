@@ -2,4 +2,4 @@
 
 package mediamodel
 
-func QueueDisplayPath(path string) string { return path }
+func queueHostPath(path string) string { return path }

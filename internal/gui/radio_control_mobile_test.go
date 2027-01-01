@@ -15,9 +15,9 @@ import (
 	"github.com/alexballas/refyne/v2/test"
 	"github.com/alexballas/refyne/v2/widget"
 
-	"go2tv.app/go2tv/v2/devices"
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/devices"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 func TestMobileRadioStationChangeAndStopWaitForDLNAResume(t *testing.T) {
@@ -64,7 +64,7 @@ func TestMobileRadioStationChangeAndStopWaitForDLNAResume(t *testing.T) {
 			screen.State = "Paused"
 			screen.selectedDevice = devType{addr: renderer.URL, deviceType: devices.DeviceTypeDLNA}
 			screen.selectedDeviceType = devices.DeviceTypeDLNA
-			screen.tvdata = &soapcalls.TVPayload{ControlURL: renderer.URL}
+			screen.tvdata = &soapcalls.TVPayload{ControlURL: renderer.URL, PinnedIP: "127.0.0.1"}
 			fyne.DoAndWait(func() { startMobilePlayback(screen) })
 			select {
 			case <-resumeReceived:

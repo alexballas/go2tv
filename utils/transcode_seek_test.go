@@ -63,6 +63,9 @@ printf '%s\n' "$@" > "$GO2TV_TRANSCODE_ARGS"
 	if slices.Contains(args, "-re") {
 		t.Fatalf("DLNA path transcode cannot build a startup buffer: %q", args)
 	}
+	if !slices.Contains(args, "-sn") {
+		t.Fatalf("DLNA transcode without subtitles kept embedded subtitle streams: %q", args)
+	}
 
 	if err := ServeTranscodedStream(context.Background(), &bytes.Buffer{}, "movie.mp4", &command, ffmpegPath, "", 0, SubtitleSizeMedium); err != nil {
 		t.Fatal(err)
@@ -74,5 +77,57 @@ printf '%s\n' "$@" > "$GO2TV_TRANSCODE_ARGS"
 	args = strings.Fields(string(data))
 	if slices.Contains(args, "-copyts") || slices.Contains(args, "-mpegts_copyts") {
 		t.Fatalf("initial DLNA transcode preserved source timestamps: %q", args)
+	}
+}
+
+// MPEG-TS seeks land between keyframes: the sound started at the seek and the
+// picture only at the next keyframe, or stood still until then.
+func TestServeTranscodedSeekStartsTogetherWithFFmpeg(t *testing.T) {
+	ffmpeg := requireFFmpegTools(t)
+	ffprobe, err := ResolveFFprobePath(ffmpeg)
+	if err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	recording := sparseKeyframeMedia(t, ffmpeg, "recording.ts", "-output_ts_offset", "100")
+	// The file pickers offer MPEG-TS under this name, and Android without one.
+	renamed := filepath.Join(t.TempDir(), "movie.mpeg")
+	if err := os.Rename(sparseKeyframeMedia(t, ffmpeg, "movie.ts"), renamed); err != nil {
+		t.Fatal(err)
+	}
+	tt := []struct {
+		name, source string
+		open         bool
+		serve        func(context.Context, *os.File, any, *TranscodeOptions) error
+		out          string
+	}{
+		{name: "dlna", source: recording, serve: serveDLNAToFile, out: "out.ts"},
+		{name: "dlna open mpeg file", source: renamed, open: true, serve: serveDLNAToFile, out: "out.ts"},
+		{name: "chromecast", source: recording, serve: serveChromecastToFile, out: "out.mp4"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			var input any = tc.source
+			if tc.open {
+				f, err := os.Open(tc.source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				input = f
+			}
+			out, err := os.Create(filepath.Join(t.TempDir(), tc.out))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer out.Close()
+			if err := tc.serve(t.Context(), out, input, &TranscodeOptions{FFmpegPath: ffmpeg, SeekSeconds: sparseSeek}); err != nil {
+				t.Fatalf("transcode: %v", err)
+			}
+			video, audio := firstPTS(t, ffprobe, "v:0", out.Name()), firstPTS(t, ffprobe, "a:0", out.Name())
+			if late := video - audio; late < -0.2 || late > 0.2 {
+				t.Fatalf("picture starts %vs after the sound", late)
+			}
+			requireSparseSeekStart(t, ffmpeg, out.Name())
+		})
 	}
 }

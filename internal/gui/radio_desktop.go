@@ -8,8 +8,8 @@ import (
 	"errors"
 	"image"
 
-	"go2tv.app/go2tv/v2/internal/radiobrowser"
-	"go2tv.app/go2tv/v2/metadata"
+	"go2tv.app/go2tv/v3/internal/radiobrowser"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 func (s *FyneScreen) validateRadioSelection() error {
@@ -25,7 +25,9 @@ func (s *FyneScreen) playRadioStation() { playAction(s) }
 
 func (s *FyneScreen) replaceRadioStation() {
 	s.cancelDLNAFollowup()
-	playActionOnTargetContext(s, selectedPlaybackTarget(s), context.Background(), true)
+	// The old station plays until the new one loads, but its name is gone.
+	s.setPlayingMediaPath(s.mediafile)
+	playActionOnTargetContext(s, selectedPlaybackTarget(s), context.Background(), true, nil)
 }
 
 func (s *FyneScreen) radioSongDisplayAvailable() bool { return s.playbackStatus != nil }
@@ -38,7 +40,7 @@ func (s *FyneScreen) refreshRadioSongView() {
 }
 
 func (s *FyneScreen) selectRadioStation(station radiobrowser.Station) {
-	transcode := s.TranscodeCheckBox.Checked
+	transcode := s.transcodeChoice()
 	if torrentMediaSelected(s) {
 		cancelTorrent(s)
 		clearCurrentMediaSelection(s)
@@ -51,7 +53,7 @@ func (s *FyneScreen) selectRadioStation(station radiobrowser.Station) {
 	s.resetRadioSelection(station)
 	s.MediaText.SetText(station.StreamURL())
 	s.mediafile = station.StreamURL()
-	s.TranscodeCheckBox.SetChecked(transcode)
+	s.restoreTranscode(transcode)
 	if s.mediaSelection != nil {
 		s.mediaSelection.refresh()
 	}

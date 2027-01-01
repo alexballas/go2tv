@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/soapcalls"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/soapcalls"
 )
 
 func TestGUIArtworkCacheUsesMediaIdentityAndContentHash(t *testing.T) {
@@ -99,7 +99,7 @@ func TestQueueNextArtworkLifecycleDistinctCovers(t *testing.T) {
 	assertGUIArtworkRoute(t, screen.httpserver, artworkTwo, http.StatusOK)
 
 	screen.promoteQueuedArtwork(guiArtworkIdentity(trackTwo), screen.httpserver)
-	screen.mediafile = trackTwo
+	screen.mediafile, screen.tvdata.MediaPath = trackTwo, trackTwo // as when the renderer moves on
 	assertGUIArtworkRoute(t, screen.httpserver, artworkOne, http.StatusNotFound)
 	assertGUIArtworkRoute(t, screen.httpserver, artworkTwo, http.StatusOK)
 
@@ -261,6 +261,7 @@ func newQueueArtworkTestScreen(t *testing.T, tracks []string) (*FyneScreen, *que
 		SessionQueue: newSessionQueue(items, 0),
 		tvdata: &soapcalls.TVPayload{
 			ControlURL:                  controlServer.URL,
+			PinnedIP:                    "127.0.0.1",
 			MediaURL:                    "http://127.0.0.1:39000/" + filepath.Base(tracks[0]),
 			SubtitlesURL:                "http://127.0.0.1:39000/subtitles.srt",
 			CallbackURL:                 "http://127.0.0.1:39000/callback",

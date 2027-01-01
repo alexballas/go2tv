@@ -237,7 +237,7 @@ func TestCursorPagingOrderScanCapExpiryMutationCleanup(t *testing.T) {
 	for _, name := range []string{"skip-a.txt", "first.mp3", "skip-b.txt", "second.mp3", "third.mp3"} {
 		writeFile(t, filepath.Join(root, name), name)
 	}
-	lib, rootID := openTestLibrary(t, Config{Roots: []string{root}, ScanCap: 2, CursorTTL: 30 * time.Millisecond})
+	lib, rootID := openTestLibrary(t, Config{Roots: []string{root}, ScanCap: 2})
 	expected := supportedDirectoryOrder(t, root)
 	var got []string
 	cursor := ""
@@ -261,16 +261,25 @@ func TestCursorPagingOrderScanCapExpiryMutationCleanup(t *testing.T) {
 		t.Fatalf("requests = %d, live = %d", requests, len(lib.cursors))
 	}
 
-	page, err := lib.Browse(rootID, "", "", 1)
+	// Its own library: a TTL this short must not expire the pages above.
+	expiring, expiringID := openTestLibrary(t, Config{Roots: []string{root}, CursorTTL: 30 * time.Millisecond})
+	page, err := expiring.Browse(expiringID, "", "", 1)
 	if err != nil || page.Cursor == "" {
 		t.Fatalf("expiry page = %+v, %v", page, err)
 	}
-	time.Sleep(80 * time.Millisecond)
-	if _, err := lib.Browse(rootID, "", page.Cursor, 1); !errors.Is(err, ErrCursorExpired) {
-		t.Fatalf("expiry error = %v", err)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		expiring.mu.Lock()
+		live := len(expiring.cursors)
+		expiring.mu.Unlock()
+		if live == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expired live cursors = %d", live)
+		}
 	}
-	if len(lib.cursors) != 0 {
-		t.Fatalf("expired live cursors = %d", len(lib.cursors))
+	if _, err := expiring.Browse(expiringID, "", page.Cursor, 1); !errors.Is(err, ErrCursorExpired) {
+		t.Fatalf("expiry error = %v", err)
 	}
 
 	page, err = lib.Browse(rootID, "", "", 1)

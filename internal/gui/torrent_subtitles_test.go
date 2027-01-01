@@ -10,8 +10,8 @@ import (
 
 	"github.com/alexballas/refyne/v2/lang"
 
-	"go2tv.app/go2tv/v2/httphandlers"
-	"go2tv.app/go2tv/v2/internal/mediasource"
+	"go2tv.app/go2tv/v3/httphandlers"
+	"go2tv.app/go2tv/v3/internal/mediasource"
 )
 
 func TestTorrentSubtitleSelectionAndHandlerLifetime(t *testing.T) {
@@ -22,7 +22,7 @@ func TestTorrentSubtitleSelectionAndHandlerLifetime(t *testing.T) {
 	screen.ffmpegPath = filepath.Join(t.TempDir(), "missing-ffmpeg")
 	screen.SelectInternalSubs.Options = []string{"Stale local track"}
 	screen.SelectInternalSubs.SetSelected("Stale local track")
-	if err := extractChromecastSubtitles(screen); err != nil || screen.subsfile != "" || len(screen.tempFiles) != 0 {
+	if err := extractChromecastSubtitles(screen, screen.Transcode); err != nil || screen.subsfile != "" || len(screen.tempFiles) != 0 {
 		t.Fatalf("torrent invoked local FFmpeg extraction: %v", err)
 	}
 	server := httphandlers.NewServer("")

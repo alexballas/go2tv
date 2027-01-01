@@ -3,11 +3,14 @@
 package gui
 
 import (
+	"context"
+
 	"path/filepath"
 
 	"github.com/alexballas/refyne/v2"
 
-	"go2tv.app/go2tv/v2/internal/mediasource"
+	"go2tv.app/go2tv/v3/internal/mediasource"
+	"go2tv.app/go2tv/v3/metadata"
 )
 
 func torrentCacheDir() (string, error) { return "", nil }
@@ -16,10 +19,11 @@ func syncTorrentBackgroundSession(_ *FyneScreen) {}
 
 // Desktop Play may run on the UI goroutine; cancellation needs that goroutine
 // for its final cleanup, so queue one continuation instead of blocking it.
-func (s *FyneScreen) deferTorrentPlayback(target playbackTarget) bool {
+func (s *FyneScreen) deferTorrentPlayback(target playbackTarget, seek *castSeek) bool {
 	done := s.torrentCancellationDone()
 	s.mu.Lock()
 	if s.torrentPlayPending != nil {
+		s.torrentPlaySeek = seek // the last request counts
 		s.mu.Unlock()
 		return true
 	}
@@ -28,7 +32,7 @@ func (s *FyneScreen) deferTorrentPlayback(target playbackTarget) bool {
 		return false
 	}
 	abort := make(chan struct{})
-	s.torrentPlayPending = abort
+	s.torrentPlayPending, s.torrentPlaySeek = abort, seek
 	s.mu.Unlock()
 	fyne.Do(func() { s.PlayPause.Disable() })
 	go func() {
@@ -39,14 +43,17 @@ func (s *FyneScreen) deferTorrentPlayback(target playbackTarget) bool {
 		}
 		fyne.Do(func() {
 			s.mu.Lock()
-			current := s.torrentPlayPending == abort
+			current, seek := s.torrentPlayPending == abort, s.torrentPlaySeek
 			if current {
 				s.torrentPlayPending = nil
 			}
 			s.mu.Unlock()
 			if current {
 				// Recheck cancellation in case another teardown was queued.
-				playActionOnTarget(s, target)
+				go func() {
+					s.playAfterCompatibilityCheck(context.Background(), target, seek)
+					s.settleDLNARestart()
+				}()
 			}
 		})
 	}()
@@ -82,7 +89,7 @@ func selectTorrentMedia(s *FyneScreen, path string) {
 		if s.NextMediaCheck != nil {
 			s.NextMediaCheck.SetChecked(false)
 		}
-		s.MediaText.SetText(filepath.Base(path))
+		s.MediaText.SetText(metadata.StripBidiControls(filepath.Base(path)))
 		setInternalSubsDropdownNoSubs(s, false)
 		s.refreshQueueStateUI()
 		setPlayPauseView("", s)

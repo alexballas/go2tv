@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"go2tv.app/go2tv/v2/internal/radiometadata"
+	"go2tv.app/go2tv/v3/internal/radiometadata"
 )
 
 const maxRadioPlaylistBytes = 1 << 20
@@ -35,15 +35,15 @@ type audioStreamProxy struct {
 	key     [32]byte
 	// The station stream reports ICY titles; HLS playlists and segments do not.
 	top     string
-	onTitle func(string)
+	station RemoteAudio
 }
 
-func newAudioStreamProxy(ctx context.Context, upstream string, onTitle func(string)) (*audioStreamProxy, string, error) {
+func newAudioStreamProxy(ctx context.Context, upstream string, station RemoteAudio) (*audioStreamProxy, string, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, "", fmt.Errorf("radio proxy listen: %w", err)
 	}
-	proxy := &audioStreamProxy{baseURL: "http://" + listener.Addr().String(), top: upstream, onTitle: onTitle}
+	proxy := &audioStreamProxy{baseURL: "http://" + listener.Addr().String(), top: upstream, station: station}
 	if _, err := rand.Read(proxy.key[:]); err != nil {
 		_ = listener.Close()
 		return nil, "", fmt.Errorf("radio proxy key: %w", err)
@@ -130,7 +130,7 @@ func (p *audioStreamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// ICY offsets count from the response start, so only request metadata
 	// when the relayed body starts at the beginning of the stream.
-	icy := p.onTitle != nil && upstream == p.top && r.Method == http.MethodGet && (len(r.Header.Values("Range")) == 0 || r.Header.Get("Range") == "bytes=0-")
+	icy := p.station.OnTitle != nil && upstream == p.top && r.Method == http.MethodGet && (len(r.Header.Values("Range")) == 0 || r.Header.Get("Range") == "bytes=0-")
 	if icy {
 		headers.Set("Icy-MetaData", "1")
 	}
@@ -178,7 +178,7 @@ func (p *audioStreamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body io.Reader = reader
 	if interval, ok := radiometadata.Interval(response.Header.Get("icy-metaint")); icy && ok {
 		// Stripped metadata changes the length and byte offsets.
-		body = radiometadata.NewReader(reader, interval, p.onTitle)
+		body = radiometadata.NewReader(reader, interval, p.station.station(), p.station.OnTitle)
 		headers = http.Header{"Content-Type": headers["Content-Type"]}
 	}
 	maps.Copy(w.Header(), headers)
