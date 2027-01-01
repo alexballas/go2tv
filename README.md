@@ -170,8 +170,8 @@ the main window replaces the playlist; dragging them onto the Playlist window ap
 
 #### Language
 
-The GUI follows the system language by default, including Polish. To override it, open
-**Settings → Language** and choose English, Polski, or 中文(简体). Go2TV must be restarted
+The GUI follows the system language by default, including Spanish and Polish. To override it, open
+**Settings → Language** and choose English, Español, Polski, or 中文(简体). Go2TV must be restarted
 for the change to take effect.
 
 ### CLI

@@ -968,6 +968,8 @@ func NewFyneScreen(version string, crash *crashlog.Session) *FyneScreen {
 	switch go2tv.Preferences().String("Language") {
 	case "中文(简体)":
 		content, _ = translations.ReadFile("translations/zh.json")
+	case "Español":
+		content, _ = translations.ReadFile("translations/es.json")
 	case "English":
 		content, _ = translations.ReadFile("translations/en.json")
 	case "Polski":

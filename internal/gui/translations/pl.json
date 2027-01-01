@@ -40,7 +40,6 @@
     "Remember Playback Position": "Zapamiętuj pozycję odtwarzania",
     "Debug logs are empty": "Dzienniki debugowania są puste",
     "Debug": "Debugowanie",
-    "Path": "Ścieżka",
     "Export Debug Logs": "Eksportuj dzienniki debugowania",
     "Some DLNA devices don't support gapless playback. If 'Auto-Play Next File' isn't working properly, try turning it off.": "Niektóre urządzenia DLNA nie obsługują odtwarzania bez przerw. Jeśli opcja „Automatyczne odtwarzanie następnego pliku” nie działa prawidłowo, spróbuj ją wyłączyć.",
     "About": "O programie",

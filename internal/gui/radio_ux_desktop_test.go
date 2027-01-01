@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -298,6 +299,7 @@ func TestRadioCountryNamesFollowAppLanguage(t *testing.T) {
 	newMediaCardTestScreen(t)
 	tt := []struct{ language, want string }{
 		{language: "English", want: "Germany"},
+		{language: "Español", want: "Alemania"},
 		{language: "Polski", want: "Niemcy"},
 		{language: "中文(简体)", want: "德国"},
 	}
@@ -308,5 +310,28 @@ func TestRadioCountryNamesFollowAppLanguage(t *testing.T) {
 				t.Fatalf("country name = %q", got)
 			}
 		})
+	}
+}
+
+func TestRadioCountryPickerIgnoresAccents(t *testing.T) {
+	newMediaCardTestScreen(t)
+	fyne.CurrentApp().Preferences().SetString("Language", "Español")
+	r := &radioView{}
+	r.setRadioCountries([]radiobrowser.Country{{Code: "MM"}, {Code: "MX"}, {Code: "MT"}})
+	var names []string
+	for _, country := range r.countries {
+		names = append(names, country.Name)
+	}
+	if want := []string{"Malta", "México", "Myanmar (Birmania)"}; !slices.Equal(names, want) {
+		t.Fatalf("country order = %q, want %q", names, want)
+	}
+
+	picker := &radioCountryPicker{search: widget.NewEntry(), list: &widget.List{}}
+	for _, query := range []string{"mexico", "MÉXICO"} {
+		picker.search.SetText(query)
+		picker.refreshRadioCountryChoices(r.countries)
+		if len(picker.choices) != 2 || picker.choices[1].Code != "MX" {
+			t.Fatalf("search %q = %+v", query, picker.choices)
+		}
 	}
 }
