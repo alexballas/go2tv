@@ -148,6 +148,9 @@ func prepareSubtitleBurn(ctx context.Context, opts *TranscodeOptions) (*subtitle
 		if err != nil {
 			return burn, fmt.Errorf("prepare subtitles: %w", err)
 		}
+		if ffmpegRefusesSubtitles(ctx, opts.FFmpegPath, subsPath) {
+			return burn, errors.New("prepare subtitles: FFmpeg cannot read the file")
+		}
 		burn.filter = subtitleBurnFilter(subsPath, opts.SubtitleSize, fontsDir)
 		burn.external = true
 		return burn, nil

@@ -59,14 +59,14 @@ func captionClips(t *testing.T, ffmpeg string) []captionClip {
 		}
 		return selected
 	}
-	text := func(name, file, start, codec string) captionClip {
+	text := func(name, file, start, codec string, encode ...string) captionClip {
 		args := []string{"-f", "lavfi", "-i", "color=black:s=320x180:r=25:d=14", "-f", "lavfi", "-i", "sine=d=14:r=48000"}
 		if codec != "" {
 			args = append(args, "-i", subs, "-map", "2:s", "-c:s", codec)
 		}
 		clip := captionClip{name: name, seek: 6, duration: 14, visible: map[float64]bool{7: false, 8.5: false, 9.5: true, 10.5: true, 11.5: false}}
-		clip.source = renderTestMedia(t, ffmpeg, file, append(args, "-map", "0:v", "-map", "1:a",
-			"-c:v", "mpeg4", "-g", "25", "-c:a", "aac", "-output_ts_offset", start)...)
+		args = append(args, "-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-g", "25", "-c:a", "aac", "-output_ts_offset", start)
+		clip.source = renderTestMedia(t, ffmpeg, file, append(args, encode...)...)
 		if codec == "" {
 			clip.subs = subs
 		} else {
@@ -79,6 +79,7 @@ func captionClips(t *testing.T, ffmpeg string) []captionClip {
 		text("external", "source.mkv", "0", ""),
 		text("external in ts", "source.ts", "1.4", ""),
 		text("external in late ts", "source.ts", "100", ""),
+		text("external in ts with sparse keyframes", "source.ts", "100", "", "-g", "100", "-sc_threshold", "1000000000"),
 		text("external in late mkv", "source.mkv", "100", ""),
 		text("embedded srt", "source.mkv", "100", "srt"),
 		text("embedded ass", "source.mkv", "100", "ass"),

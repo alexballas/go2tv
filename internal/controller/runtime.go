@@ -40,7 +40,7 @@ type RuntimeConfig struct {
 func NewRuntimeConfig(cfg RuntimeConfig) Config {
 	discovery := cfg.Discovery
 	if discovery == nil {
-		discovery = playback.NewDiscoveryService(playbackadapter.Scanner{DLNADelay: cfg.DLNADelay}, nil, nil, cfg.DiscoveryInterval)
+		discovery = playback.NewDiscoveryService(playbackadapter.NewScanner(cfg.DLNADelay), nil, nil, cfg.DiscoveryInterval)
 	}
 	factory := &playbackadapter.Factory{LogOutput: cfg.LogOutput, CallbackURL: callbackURLProvider(cfg.MediaServer), Callbacks: cfg.Callbacks, AirPlayStore: cfg.AirPlayStore, FFmpegPath: cfg.FFmpegPath}
 	if logger := cfg.Logger; logger != nil {

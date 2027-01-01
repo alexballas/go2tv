@@ -4,6 +4,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/container"
@@ -13,6 +14,7 @@ import (
 	"github.com/alexballas/refyne/v2/widget"
 	"golang.org/x/text/language"
 	"golang.org/x/text/language/display"
+	"golang.org/x/text/unicode/norm"
 
 	"go2tv.app/go2tv/v3/internal/radiobrowser"
 )
@@ -34,7 +36,7 @@ func (r *radioView) setRadioCountries(countries []radiobrowser.Country) {
 			localized[i].Name = name
 		}
 	}
-	sort.SliceStable(localized, func(i, j int) bool { return strings.ToLower(localized[i].Name) < strings.ToLower(localized[j].Name) })
+	sort.SliceStable(localized, func(i, j int) bool { return foldCountryText(localized[i].Name) < foldCountryText(localized[j].Name) })
 	countries = localized
 	r.countries = countries
 	for _, country := range countries {
@@ -52,11 +54,22 @@ func (r *radioView) setRadioCountries(countries []radiobrowser.Country) {
 	}
 }
 
+// foldCountryText drops case and accents, so "mexico" finds "México" and
+// accented names sort next to their plain letters.
+func foldCountryText(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Mn, r) {
+			return -1
+		}
+		return r
+	}, norm.NFD.String(strings.ToLower(text)))
+}
+
 func (p *radioCountryPicker) refreshRadioCountryChoices(countries []radiobrowser.Country) {
-	query := strings.ToLower(strings.TrimSpace(p.search.Text))
+	query := foldCountryText(strings.TrimSpace(p.search.Text))
 	p.choices = []radiobrowser.Country{{Name: lang.L("All countries (clear selection)")}}
 	for _, country := range countries {
-		if strings.Contains(strings.ToLower(country.Name), query) || strings.EqualFold(country.Code, query) {
+		if strings.Contains(foldCountryText(country.Name), query) || strings.EqualFold(country.Code, query) {
 			p.choices = append(p.choices, country)
 		}
 	}
@@ -180,16 +193,19 @@ func radioRegionName(namer display.Namer, code string) string {
 }
 
 // radioDisplayLanguage follows the UI translation in use, so country names
-// never switch to a language the rest of the app is not shown in.
+// never switch to a language the rest of the app is not shown in. The
+// go2tv.language metadata in every catalog reports the catalog the localizer
+// selected, including when a refyne built-in language precedes our translation.
 func radioDisplayLanguage() language.Tag {
-	requested := language.Make(lang.SystemLocale().String())
 	switch fyne.CurrentApp().Preferences().String("Language") {
 	case "English":
-		requested = language.English
+		return language.English
+	case "Español":
+		return language.Spanish
+	case "Polski":
+		return language.Polish
 	case "中文(简体)":
-		requested = language.SimplifiedChinese
+		return language.SimplifiedChinese
 	}
-	supported := []language.Tag{language.English, language.SimplifiedChinese, language.TraditionalChinese}
-	_, index, _ := language.NewMatcher(supported).Match(requested)
-	return supported[index]
+	return language.Make(lang.X("go2tv.language", "en"))
 }

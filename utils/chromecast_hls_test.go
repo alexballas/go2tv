@@ -689,6 +689,27 @@ func damageVideoPacket(t *testing.T, ffmpeg, path string, n int) {
 	}
 }
 
+// A run starts at a segment, which in MPEG-TS is rarely a keyframe: the
+// picture stood still until the next one.
+func TestChromecastHLSSeekInMPEGTSWithFFmpeg(t *testing.T) {
+	ffmpeg := requireFFmpegTools(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	source := sparseKeyframeMedia(t, ffmpeg, "recording.ts", "-output_ts_offset", "100")
+	h, err := StartChromecastHLS(ChromecastHLSConfig{Input: source, Duration: 26, Options: &TranscodeOptions{FFmpegPath: ffmpeg}, StartSeconds: sparseSeek})
+	if err != nil {
+		t.Fatalf("StartChromecastHLS: %v", err)
+	}
+	t.Cleanup(h.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	n := chromecastHLSSegmentAt(sparseSeek)
+	path, err := h.segment(ctx, n)
+	if err != nil {
+		t.Fatalf("segment: %v", err)
+	}
+	requireSparsePicture(t, ffmpeg, playableSegment(t, h, path), float64(chromecastHLSStart(n)), sparseSeek-0.5, sparseSeek+0.2, sparseSeek+0.8)
+}
+
 // Burned captions must show at their time in a run started by a seek.
 func TestChromecastHLSBurnedCaptionTimesWithFFmpeg(t *testing.T) {
 	ffmpeg := requireFFmpegTools(t)

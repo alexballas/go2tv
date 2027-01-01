@@ -1017,11 +1017,7 @@ func TestStartAirPlayHLSTranscodeSeekStartsTogether(t *testing.T) {
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			// Keyframes every 10s; the tone turns from 1 to 3 kHz at 17s, when
-			// the picture is white for a second.
-			source := renderTestMedia(t, ffmpeg, "sparse."+tc.ext, "-f", "lavfi", "-i", "color=black:s=160x96:r=24:d=26,geq=lum='if(between(T,17,18),235,16)'",
-				"-f", "lavfi", "-i", "aevalsrc='sin(2*PI*if(lt(t,17),1000,3000)*t)':d=26:s=48000",
-				"-c:v", "mpeg2video", "-g", "240", "-sc_threshold", "1000000000", "-c:a", "aac")
+			source := sparseKeyframeMedia(t, ffmpeg, "sparse."+tc.ext)
 			streams, err := GetMediaStreamsContext(t.Context(), ffmpeg, source)
 			if err != nil {
 				t.Fatalf("probe: %v", err)
@@ -1052,29 +1048,58 @@ func TestStartAirPlayHLSTranscodeSeekStartsTogether(t *testing.T) {
 					t.Fatalf("%s starts at %v, want within 0.5s", stream, pts)
 				}
 			}
-			pcm, err := exec.Command(ffmpeg, "-loglevel", "error", "-ss", "0.5", "-i", first, "-map", "0:a", "-t", "1", "-ac", "1", "-ar", "48000", "-f", "s16le", "-").Output()
-			if err != nil {
-				t.Fatalf("decode audio: %v", err)
-			}
-			crossings := 0
-			for i := 2; i+1 < len(pcm); i += 2 {
-				if (pcm[i+1]^pcm[i-1])&0x80 != 0 {
-					crossings++
-				}
-			}
-			if hz := crossings / 2; hz < 2700 {
-				t.Fatalf("audio is a %d Hz tone, want 3000: it is from before the seek", hz)
-			}
-			for at, want := range map[string]bool{"0.2": true, "0.8": true, "1.2": false} {
-				frame, err := exec.Command(ffmpeg, "-loglevel", "error", "-i", first, "-ss", at, "-frames:v", "1", "-vf", "scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "-").Output()
-				if err != nil || len(frame) != 1 {
-					t.Fatalf("decode frame at %ss: %v", at, err)
-				}
-				if white := frame[0] > 128; white != want {
-					t.Fatalf("picture %ss after the seek: white = %v, want %v", at, white, want)
-				}
-			}
+			requireSparseSeekStart(t, ffmpeg, first)
 		})
+	}
+}
+
+// sparseSeek is the second to seek sparseKeyframeMedia to.
+const sparseSeek = 17
+
+// sparseKeyframeMedia has a keyframe every 10s. At sparseSeek the tone turns
+// from 1 to 3 kHz and the picture is white for a second.
+func sparseKeyframeMedia(t *testing.T, ffmpeg, name string, args ...string) string {
+	t.Helper()
+	return renderTestMedia(t, ffmpeg, name, append([]string{
+		"-f", "lavfi", "-i", "color=black:s=160x96:r=24:d=26,geq=lum='if(between(T,17,18),235,16)'",
+		"-f", "lavfi", "-i", "aevalsrc='sin(2*PI*if(lt(t,17),1000,3000)*t)':d=26:s=48000",
+		"-c:v", "mpeg2video", "-g", "240", "-sc_threshold", "1000000000", "-c:a", "aac",
+	}, args...)...)
+}
+
+// requireSparseSeekStart checks that picture and sound of media, a transcode
+// of sparseKeyframeMedia from sparseSeek, are those of the seek.
+func requireSparseSeekStart(t *testing.T, ffmpeg, media string) {
+	t.Helper()
+	pcm, err := exec.Command(ffmpeg, "-loglevel", "error", "-ss", "0.5", "-i", media, "-map", "0:a", "-t", "1", "-ac", "1", "-ar", "48000", "-f", "s16le", "-").Output()
+	if err != nil {
+		t.Fatalf("decode audio: %v", err)
+	}
+	crossings := 0
+	for i := 2; i+1 < len(pcm); i += 2 {
+		if (pcm[i+1]^pcm[i-1])&0x80 != 0 {
+			crossings++
+		}
+	}
+	if hz := crossings / 2; hz < 2700 {
+		t.Fatalf("audio is a %d Hz tone, want 3000: it is from before the seek", hz)
+	}
+	requireSparsePicture(t, ffmpeg, media, sparseSeek, sparseSeek+0.2, sparseSeek+0.8, sparseSeek+1.2)
+}
+
+// requireSparsePicture checks the picture at source seconds of media, a
+// transcode of sparseKeyframeMedia from second start.
+func requireSparsePicture(t *testing.T, ffmpeg, media string, start float64, seconds ...float64) {
+	t.Helper()
+	for _, at := range seconds {
+		frame, err := exec.Command(ffmpeg, "-loglevel", "error", "-i", media, "-ss", strconv.FormatFloat(at-start, 'f', 3, 64),
+			"-frames:v", "1", "-vf", "scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "-").Output()
+		if err != nil || len(frame) != 1 {
+			t.Fatalf("decode frame at %vs: %v", at, err)
+		}
+		if white, want := frame[0] > 128, at >= sparseSeek && at < sparseSeek+1; white != want {
+			t.Fatalf("picture at %vs: white = %v, want %v", at, white, want)
+		}
 	}
 }
 

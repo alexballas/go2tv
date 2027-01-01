@@ -760,6 +760,11 @@ func (f *chromecastHLSFFmpeg) run(ctx context.Context, runDir string, first, cou
 		opts.LogError("chromecastHLS", "subtitle burn-in skipped", err)
 	}
 	burn.fromZero(opts.SeekSeconds)
+	var lead float64
+	if cut, ok := findDecodeStart(ctx, opts.FFmpegPath, f.in, f.in, opts.SeekSeconds, opts.Log()); ok {
+		lead = float64(opts.SeekSeconds) - cut.at
+		burn.startEarlier(lead)
+	}
 
 	f.job.mu.Lock()
 	encoder := f.job.encoder
@@ -778,6 +783,7 @@ func (f *chromecastHLSFFmpeg) run(ctx context.Context, runDir string, first, cou
 		ffmpeg:         opts.FFmpegPath,
 		in:             f.in,
 		first:          first,
+		lead:           lead,
 		count:          count,
 		track:          opts.AudioTrack,
 		burn:           burn,
@@ -927,9 +933,11 @@ type chromecastHLSArgs struct {
 	ffmpeg string
 	in     string
 	first  int
-	count  int
-	track  int
-	burn   *subtitleBurn
+	// lead is how many seconds before the start of first to decode from.
+	lead  float64
+	count int
+	track int
+	burn  *subtitleBurn
 	// bounded stops the run after count segments.
 	bounded        bool
 	segmentOptions string
@@ -956,7 +964,7 @@ func (a chromecastHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 	// The progress file lets the run notice an encoder that never cuts.
 	args := []string{a.ffmpeg, "-hide_banner", "-nostats", "-progress", chromecastHLSProgress}
 	if seek > 0 {
-		args = append(args, "-ss", strconv.Itoa(seek))
+		args = append(args, "-ss", strconv.FormatFloat(float64(seek)-a.lead, 'f', -1, 64))
 	}
 	args = append(args, transcodeInputArgs(plan, hw)...)
 	args = append(args, "-i", a.in)
@@ -1002,6 +1010,9 @@ func (a chromecastHLSArgs) build(plan videoEncoderPlan, hw string) []string {
 		"-map_chapters", "-1",
 	)
 
+	if a.lead > 0 {
+		args = append(args, "-ss", strconv.FormatFloat(a.lead, 'f', 6, 64))
+	}
 	if a.bounded {
 		args = append(args, "-t", strconv.Itoa(chromecastHLSStart(a.first+a.count)-seek))
 	}

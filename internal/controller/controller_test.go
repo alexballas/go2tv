@@ -125,6 +125,7 @@ type fakeTransport struct {
 	reloadErr  error
 	nextErr    error // refuses gapless items
 	clearBlock chan struct{}
+	clearErr   error
 	load       playback.LoadRequest
 	next       playback.LoadRequest
 	volume     int
@@ -230,7 +231,7 @@ func (t *fakeTransport) ClearNext(context.Context) error {
 	if t.clearBlock != nil {
 		<-t.clearBlock
 	}
-	return nil
+	return t.clearErr
 }
 
 type fakeServer struct {
@@ -1419,6 +1420,39 @@ func TestStopCancelsPendingPlay(t *testing.T) {
 			t.Fatalf("replay disrupted: %#v %v", after, log.snapshot())
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestStopWithFailedClearNext(t *testing.T) {
+	clearErr := errors.New("renderer refused to clear next")
+	stopErr := errors.New("renderer refused to stop")
+	closeErr := errors.New("transport failed to close")
+	for _, tt := range []struct {
+		name              string
+		stopErr, closeErr error
+		wantClearErr      bool
+	}{
+		{name: "successful stop"},
+		{name: "failed stop", stopErr: stopErr, wantClearErr: true},
+		{name: "failed close", closeErr: closeErr},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			log := &eventLog{}
+			transport := &fakeTransport{
+				id: "renderer", log: log, clearErr: clearErr, stopErr: tt.stopErr, closeErr: tt.closeErr,
+			}
+			session := &activeSession{transport: transport, gaplessQueueing: true}
+			err := teardownSession(t.Context(), session, nil, time.Second, nil)
+			if errors.Is(err, clearErr) != tt.wantClearErr ||
+				(tt.stopErr != nil && !errors.Is(err, tt.stopErr)) ||
+				(tt.closeErr != nil && !errors.Is(err, tt.closeErr)) ||
+				(tt.stopErr == nil && tt.closeErr == nil && err != nil) {
+				t.Fatalf("unexpected teardown error: %v", err)
+			}
+			if got, want := log.snapshot(), []string{"next:clear", "stop:renderer", "close:renderer"}; !slices.Equal(got, want) {
+				t.Fatalf("teardown events = %v, want %v", got, want)
+			}
+		})
 	}
 }
 
