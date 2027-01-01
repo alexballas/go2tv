@@ -499,6 +499,65 @@ func TestGaplessBackOnRestagesNext(t *testing.T) {
 	awaitSnapshotState(t, c, func(Snapshot) bool { return count(log.snapshot(), "next:b.mp4") == 2 })
 }
 
+// A seek cuts off the gapless update running on the renderer.
+func TestGaplessUpdateRedoneAfterSeek(t *testing.T) {
+	tt := []struct {
+		name       string
+		before     Policy
+		after      Policy
+		event      string
+		duringSeek bool
+	}{
+		{"next item staged", Policy{AutoPlayNext: true}, Policy{AutoPlayNext: true, GaplessEnabled: true}, "next:b.mp4", false},
+		{"next item staged, seek still running", Policy{AutoPlayNext: true}, Policy{AutoPlayNext: true, GaplessEnabled: true}, "next:b.mp4", true},
+		{"next item cleared for loop", Policy{AutoPlayNext: true, GaplessEnabled: true}, Policy{LoopSelected: true}, "next:clear", false},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			c, log, factory := newTestController(playback.Device{ID: "renderer", Protocol: "DLNA"})
+			defer c.Close()
+			block := make(chan struct{})
+			awaitDevices(t, c, 1)
+			ctx := t.Context()
+			c.SelectDevice(ctx, Mutation{}, "renderer")
+			addTestQueue(t, c, testMedia("a.mp4", mediamodel.MediaKindVideo), testMedia("b.mp4", mediamodel.MediaKindVideo))
+			if tc.event == "next:clear" {
+				factory.clearBlock = block
+			} else {
+				factory.nextBlock = block
+			}
+			seekBlock := make(chan struct{})
+			factory.seekBlock = seekBlock
+			if !tc.duringSeek {
+				close(seekBlock)
+			}
+			queued, _ := c.Snapshot(ctx)
+			c.SetPolicy(ctx, PolicyRequest{Policy: tc.before})
+			if result := c.Play(ctx, PlayRequest{QueueItemID: queued.Queue[0].ID}); !result.OK() {
+				t.Fatal(result)
+			}
+			playing, _ := c.Snapshot(ctx)
+			c.HandleMonitorEvent(ctx, playback.MonitorEvent{Generation: playing.Generation, Position: 1, Duration: 60})
+			awaitSnapshotState(t, c, func(s Snapshot) bool { return s.Duration == 60 })
+			if result := c.SetPolicy(ctx, PolicyRequest{Policy: tc.after}); !result.OK() {
+				t.Fatal(result)
+			}
+			awaitSnapshotState(t, c, func(Snapshot) bool { return count(log.snapshot(), tc.event) == 1 })
+			seeked := make(chan Result, 1)
+			go func() { seeked <- c.Seek(ctx, SeekRequest{Seconds: 12}) }()
+			if tc.duringSeek {
+				awaitSnapshotState(t, c, func(Snapshot) bool { return count(log.snapshot(), "seek:00:00:12") == 1 })
+				close(seekBlock)
+			}
+			if result := <-seeked; !result.OK() {
+				t.Fatal(result)
+			}
+			awaitSnapshotState(t, c, func(Snapshot) bool { return count(log.snapshot(), tc.event) == 2 })
+			close(block)
+		})
+	}
+}
+
 func TestAutoplayTransitionAnchorsActiveQueueID(t *testing.T) {
 	for _, protocol := range []string{"DLNA", "Chromecast"} {
 		t.Run(protocol, func(t *testing.T) {

@@ -108,8 +108,11 @@ type activeSession struct {
 	queued           *gaplessSession
 	gaplessActive    atomic.Bool
 	gaplessQueueing  bool
-	monitorNext      atomic.Pointer[string]
-	monitorTimeline  atomic.Pointer[playback.Position]
+	seeking          bool
+	// gaplessAborted: a seek cut off a gapless update, to be redone after it.
+	gaplessAborted  bool
+	monitorNext     atomic.Pointer[string]
+	monitorTimeline atomic.Pointer[playback.Position]
 	// Native seek target for the restarted monitor's end-of-track guard.
 	seekHint *playback.Position
 }
@@ -2250,8 +2253,9 @@ func (s *actorState) reconcileGapless() {
 	active.queued = nil
 	active.monitorNext.Store(nil)
 	active.gaplessQueueing = true
+	sessionCtx := active.ctx // a seek replaces it
 	s.controller.goOwned(func() {
-		ioCtx, cancel := context.WithTimeout(active.ctx, s.controller.cfg.OperationTimeout)
+		ioCtx, cancel := context.WithTimeout(sessionCtx, s.controller.cfg.OperationTimeout)
 		defer cancel()
 		var queued *gaplessSession
 		var err error
@@ -2294,6 +2298,14 @@ func (s *actorState) reconcileGapless() {
 			}
 			active.syncDLNAMonitor()
 			active.gaplessActive.Store(active.queued != nil)
+			if err != nil && sessionCtx.Err() != nil {
+				// A seek cut this off: the renderer never refused it.
+				active.gaplessAborted = active.seeking
+				if !active.seeking {
+					current.reconcileGapless()
+				}
+				return
+			}
 			if err != nil && current.controller.cfg.Logger != nil {
 				current.controller.cfg.Logger.Warning("DLNA gapless playback update failed; using ordinary autoplay")
 				current.controller.cfg.Logger.Debug("DLNA gapless playback update detail: " + err.Error())
@@ -2710,7 +2722,7 @@ func (c *Controller) Seek(ctx context.Context, request SeekRequest) Result {
 		// Fence the running monitor before an intentional STOP/reload. Otherwise
 		// a transcoded seek can be mistaken for end-of-media and tear down the
 		// session while the replacement stream is loading.
-		s.mutation = true
+		s.mutation, active.seeking = true, true
 		active.cancel(playback.TerminalReplacement)
 		s.generation++
 		s.deferred = nil
@@ -2751,7 +2763,9 @@ func (c *Controller) Seek(ctx context.Context, request SeekRequest) Result {
 					response <- fail(request.RequestID, s.revision, ErrBusy)
 					return
 				}
-				s.mutation = false
+				s.mutation, active.seeking = false, false
+				retryGapless := active.gaplessAborted
+				active.gaplessAborted = false
 				if result.RoutesDropped {
 					// The staged next item's route is gone too.
 					active.routeIDs, active.queued = result.RouteIDs, nil
@@ -2781,6 +2795,9 @@ func (c *Controller) Seek(ctx context.Context, request SeekRequest) Result {
 						response <- fail(request.RequestID, s.revision, err)
 						return
 					}
+					if retryGapless {
+						s.reconcileGapless()
+					}
 					c.startMonitor(active)
 					s.resumeDeferredMonitor()
 					response <- fail(request.RequestID, s.revision, err)
@@ -2798,6 +2815,9 @@ func (c *Controller) Seek(ctx context.Context, request SeekRequest) Result {
 				case active.target.Protocol == "DLNA" && duration > 0:
 					// Renderers resume on the next keyframe, past the target.
 					active.seekHint = &playback.Position{Current: request.Seconds + 1, Duration: duration}
+				}
+				if retryGapless {
+					s.reconcileGapless()
 				}
 				s.position, s.state = request.Seconds, PlaybackStatePlaying
 				s.commit()

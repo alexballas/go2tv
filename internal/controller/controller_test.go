@@ -90,12 +90,14 @@ type fakeFactory struct {
 	playBlock  chan struct{}
 	nextErr    error
 	clearBlock chan struct{}
+	nextBlock  chan struct{}
+	seekBlock  chan struct{}
 	volume     int
 }
 
 func (f *fakeFactory) Open(_ context.Context, device playback.Device) (Transport, error) {
 	f.log.add("open:" + device.ID)
-	t := &fakeTransport{id: device.ID, log: f.log, loadBlock: f.loadBlock, stopBlock: f.stopBlock, pauseBlock: f.pauseBlock, playBlock: f.playBlock, nextErr: f.nextErr, clearBlock: f.clearBlock, volume: f.volume}
+	t := &fakeTransport{id: device.ID, log: f.log, loadBlock: f.loadBlock, stopBlock: f.stopBlock, pauseBlock: f.pauseBlock, playBlock: f.playBlock, nextErr: f.nextErr, clearBlock: f.clearBlock, nextBlock: f.nextBlock, seekBlock: f.seekBlock, volume: f.volume}
 	f.mu.Lock()
 	f.opened = append(f.opened, t)
 	f.mu.Unlock()
@@ -125,6 +127,8 @@ type fakeTransport struct {
 	reloadErr  error
 	nextErr    error // refuses gapless items
 	clearBlock chan struct{}
+	nextBlock  chan struct{}
+	seekBlock  chan struct{}
 	clearErr   error
 	load       playback.LoadRequest
 	next       playback.LoadRequest
@@ -215,21 +219,35 @@ func (t *fakeTransport) SetVolume(_ context.Context, volume int) error {
 func (t *fakeTransport) SetMute(context.Context, bool) error { t.log.add("mute:" + t.id); return nil }
 func (t *fakeTransport) Seek(_ context.Context, value string) error {
 	t.log.add("seek:" + value)
+	if t.seekBlock != nil {
+		<-t.seekBlock
+	}
 	return nil
 }
 func (t *fakeTransport) Position(context.Context) (playback.Position, error) {
 	return playback.Position{}, nil
 }
-func (t *fakeTransport) SetNext(_ context.Context, request playback.LoadRequest) error {
+func (t *fakeTransport) SetNext(ctx context.Context, request playback.LoadRequest) error {
 	t.next = request
 	t.log.add("next:" + request.Metadata.Title)
+	if t.nextBlock != nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.nextBlock:
+		}
+	}
 	return t.nextErr
 }
 func (t *fakeTransport) NextURI(context.Context) (string, error) { return "", nil }
-func (t *fakeTransport) ClearNext(context.Context) error {
+func (t *fakeTransport) ClearNext(ctx context.Context) error {
 	t.log.add("next:clear")
 	if t.clearBlock != nil {
-		<-t.clearBlock
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.clearBlock:
+		}
 	}
 	return t.clearErr
 }
