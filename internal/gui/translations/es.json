@@ -411,5 +411,6 @@
     "The file could not be found.": "No se encontró el archivo.",
     "Permission denied while opening the file.": "Permiso denegado al abrir el archivo.",
     "Something went wrong. The diagnostics report has the details.": "Algo salió mal. El informe de diagnóstico contiene los detalles.",
-    "Go2TV is not allowed to record the screen. Allow it in System Settings → Privacy & Security → Screen & System Audio Recording, then restart Go2TV.": "Go2TV no tiene permiso para grabar la pantalla. Permítelo en Configuración del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema, y luego reinicia Go2TV."
+    "Go2TV is not allowed to record the screen. Allow it in System Settings → Privacy & Security → Screen & System Audio Recording, then restart Go2TV.": "Go2TV no tiene permiso para grabar la pantalla. Permítelo en Configuración del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema, y luego reinicia Go2TV.",
+    "go2tv.language": "es"
 }

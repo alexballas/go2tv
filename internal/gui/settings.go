@@ -98,7 +98,7 @@ func settingsWindow(s *FyneScreen) fyne.CanvasObject {
 
 	dropdownTheme := widget.NewSelect([]string{lang.L("System Default"), lang.L("Light"), lang.L("Dark")}, parseTheme(s))
 
-	dropdownLanguage := widget.NewSelect([]string{lang.L("System Default"), "English", "Español", "中文(简体)"}, parseLanguage(s))
+	dropdownLanguage := widget.NewSelect([]string{lang.L("System Default"), "English", "Español", "Polski", "中文(简体)"}, parseLanguage(s))
 	selectedLanguage := fyne.CurrentApp().Preferences().StringWithFallback("Language", "System Default")
 
 	if selectedLanguage == "System Default" {
@@ -545,6 +545,8 @@ func parseLanguage(s *FyneScreen) func(string) {
 				fyne.CurrentApp().Preferences().SetString("Language", "English")
 			case "Español":
 				fyne.CurrentApp().Preferences().SetString("Language", "Español")
+			case "Polski":
+				fyne.CurrentApp().Preferences().SetString("Language", "Polski")
 			case "中文(简体)":
 				fyne.CurrentApp().Preferences().SetString("Language", "中文(简体)")
 			default:
