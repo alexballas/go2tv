@@ -330,3 +330,43 @@ func TestVideoTranscodeReportsFailureAndAllowsRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestTranscodeInfoFollowsTheRouteBeingPlayed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	ffmpeg := filepath.Join(t.TempDir(), "ffmpeg")
+	script := `#!/bin/sh
+if [ "$1" = -hide_banner ] && [ "$2" = -encoders ]; then echo " V..... libx264 fake"; exit 0; fi
+if [ "$1" = -hide_banner ]; then exit 1; fi
+cat >&2 <<END
+Output #0, mpegts, to 'pipe:1':
+  Stream #0:0: Video: h264, yuv420p, 1280x720, q=2-31, 25 fps, 90k tbn
+END
+echo data
+`
+	if err := os.WriteFile(ffmpeg, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer("127.0.0.1:0")
+	media := MediaReaderSeeker(func() (io.ReadSeekCloser, error) {
+		return struct {
+			io.ReadSeeker
+			io.Closer
+		}{strings.NewReader("source"), io.NopCloser(nil)}, nil
+	})
+	s.AddHandler("/direct.mp4", &soapcalls.TVPayload{MediaType: "video/mp4"}, nil, media)
+	s.AddHandler("/converted.mkv", &soapcalls.TVPayload{MediaType: "video/mp4", Transcode: true, FFmpegPath: ffmpeg}, nil, media)
+
+	if info, transcoded := s.TranscodeInfo("http://host/converted.mkv"); !transcoded || info.Known() {
+		t.Fatalf("before the request: %+v, transcoded %v", info, transcoded)
+	}
+	s.ServeMediaHandler()(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/converted.mkv", nil))
+	info, transcoded := s.TranscodeInfo("http://host/converted.mkv")
+	if !transcoded || info.Output.Video == nil || info.Output.Video.Height != 720 {
+		t.Fatalf("after the request: %+v, transcoded %v", info, transcoded)
+	}
+	if info, transcoded := s.TranscodeInfo("http://host/direct.mp4"); transcoded || info.Known() {
+		t.Fatalf("direct route: %+v, transcoded %v", info, transcoded)
+	}
+}

@@ -37,6 +37,7 @@ func (a RemoteAudio) station() radiometadata.Station {
 // ServeAudioTranscodedStream converts a station/file to stereo AAC without
 // video filters or subtitles. URL inputs use a Go HTTP proxy for TLS and HLS segments.
 func ServeAudioTranscodedStream(ctx context.Context, w io.Writer, input any, ff *exec.Cmd, opts *TranscodeOptions) error {
+	reportAACOutput(ctx, "adts")
 	return serveAudio(ctx, w, input, ff, opts, false,
 		"-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-f", "adts", "-flush_packets", "1", "pipe:1")
 }

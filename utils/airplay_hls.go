@@ -97,9 +97,14 @@ type HLSJob struct {
 	err       error
 	complete  bool
 
+	stats TranscodeStats
+
 	closeOnce sync.Once
 	closeErr  error
 }
+
+// TranscodeInfo is what FFmpeg reports about the job.
+func (j *HLSJob) TranscodeInfo() TranscodeInfo { return j.stats.Info() }
 
 // Dir is the output directory, served as-is (HTTPserver.AddAirPlayHLS).
 func (j *HLSJob) Dir() string { return j.dir }
@@ -224,7 +229,7 @@ func startHLSJob(ctx context.Context, cancel context.CancelCauseFunc, spec hlsJo
 		done:   make(chan struct{}),
 	}
 	runDone := make(chan error, 1)
-	go func() { runDone <- spec.run(ctx) }()
+	go func() { runDone <- spec.run(WithTranscodeStats(ctx, &j.stats)) }()
 	go func() {
 		defer close(j.done)
 		if spec.cleanup != nil {

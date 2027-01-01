@@ -109,6 +109,7 @@ func runFFmpegProcess(ctx context.Context, ff *exec.Cmd, input any, in, dir stri
 		ff.Stdout = guard.stdout(stdout)
 		ff.Stderr = guard
 	}
+	ff.Stderr = transcodeStatsWriter(ctx, ff.Stderr)
 
 	if err := processutil.Start(ff); err != nil {
 		return fmt.Errorf("%w: %s", err, tailFFmpegStderr(stderr.String()))

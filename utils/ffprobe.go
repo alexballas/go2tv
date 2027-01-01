@@ -424,9 +424,12 @@ type MediaStreams struct {
 	// offsets with that guess and land in the wrong place. A local CBR MP3
 	// is exempt: its guess is exact.
 	DurationEstimated bool
-	Video             *VideoStream
-	Audio             []AudioStream
-	Subtitles         []SubtitleStream
+	// BitRate (bits/s, all streams) and Size (bytes) are 0 when unknown.
+	BitRate   int64
+	Size      int64
+	Video     *VideoStream
+	Audio     []AudioStream
+	Subtitles []SubtitleStream
 }
 
 // VideoStream describes the main video stream; cover art is never one.
@@ -482,6 +485,8 @@ type ffprobeStreams struct {
 	Format struct {
 		Duration   string `json:"duration"`
 		FormatName string `json:"format_name"`
+		BitRate    string `json:"bit_rate"`
+		Size       string `json:"size"`
 	} `json:"format"`
 	Streams []struct {
 		Index            int    `json:"index"`
@@ -685,6 +690,8 @@ func parseMediaStreams(output []byte) (*MediaStreams, error) {
 	if d, err := strconv.ParseFloat(info.Format.Duration, 64); err == nil && d > 0 {
 		result.Duration = d
 	}
+	result.BitRate, _ = strconv.ParseInt(info.Format.BitRate, 10, 64)
+	result.Size, _ = strconv.ParseInt(info.Format.Size, 10, 64)
 	for _, s := range info.Streams {
 		switch s.CodecType {
 		case "video":
