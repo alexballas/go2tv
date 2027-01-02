@@ -57,8 +57,8 @@ func fillMDNSv4(iface *net.Interface, entry *mdns.ServiceEntry) {
 	if entry == nil || entry.AddrV4 != nil || entry.Host == "" {
 		return
 	}
-	// The client emits any service it hears; only AirPlay entries are listed.
-	if _, ok := airplayInstanceLabel(entry.Name); !ok {
+	// Only AirPlay and Chromecast entries are listed.
+	if _, ok := airplayInstanceLabel(entry.Name); !ok && !strings.Contains(entry.Name, "_googlecast") {
 		return
 	}
 	host := strings.ToLower(dns.Fqdn(entry.Host))
