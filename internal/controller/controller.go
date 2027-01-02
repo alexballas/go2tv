@@ -1205,10 +1205,16 @@ func (s *actorState) nextGapless() *gaplessCandidate {
 }
 
 func (s *actorState) desiredGapless(itemID string, target playback.Device) *gaplessCandidate {
-	if !s.policy.AutoPlayNext || !s.policy.GaplessEnabled || target.Protocol != "DLNA" || s.queue == nil {
+	if !s.policy.GaplessEnabled || s.gaplessUnsupported[target.ID] {
 		return nil
 	}
-	if s.gaplessUnsupported[target.ID] {
+	return s.autoplayCandidate(itemID, target)
+}
+
+// autoplayCandidate is the item autoplay wants after itemID on a DLNA
+// renderer, staged or not.
+func (s *actorState) autoplayCandidate(itemID string, target playback.Device) *gaplessCandidate {
+	if !s.policy.AutoPlayNext || target.Protocol != "DLNA" || s.queue == nil {
 		return nil
 	}
 	index := queueIndex(s.queue, itemID)
@@ -2295,7 +2301,11 @@ func (s *actorState) reconcileGapless() {
 			active.syncDLNAMonitor()
 			active.gaplessActive.Store(active.queued != nil)
 			if err != nil && current.controller.cfg.Logger != nil {
-				current.controller.cfg.Logger.Warning("DLNA gapless playback update failed; using ordinary autoplay")
+				message := "DLNA gapless playback update failed; using ordinary autoplay"
+				if !oldCleared {
+					message = "DLNA renderer did not clear the old next item; it is skipped if no longer wanted"
+				}
+				current.controller.cfg.Logger.Warning(message)
 				current.controller.cfg.Logger.Debug("DLNA gapless playback update detail: " + err.Error())
 			}
 			now := current.desiredGapless(active.itemID, active.target)
@@ -3041,6 +3051,10 @@ func (s *actorState) monitor(event playback.MonitorEvent) {
 		!(s.active.target.Protocol == protocolAirPlay && airplayRefused(event.Err)) {
 		s.active.reusable = false
 	}
+	if event.GaplessPromoted && s.unwantedHandoff(event.GaplessURI) {
+		// The active item did end: stop, loop or load the right one from here.
+		event = playback.MonitorEvent{Generation: event.Generation, Terminal: playback.TerminalFinished}
+	}
 	if event.Terminal != "" && s.mutation {
 		s.deferMonitor(event)
 		return
@@ -3190,6 +3204,17 @@ func (s *actorState) disableGapless() {
 		}
 		s.controller.removeRoutes(cleanupCtx, routeIDs)
 	})
+}
+
+// unwantedHandoff reports whether the renderer started a staged item that it
+// refused to clear and that the queue or policy no longer wants next.
+func (s *actorState) unwantedHandoff(uri string) bool {
+	queued := s.active.queued
+	if queued == nil || !s.active.gaplessActive.Load() || uri != queued.load.MediaURL {
+		return false
+	}
+	next := s.autoplayCandidate(s.active.itemID, s.active.target)
+	return next == nil || next.item.ID() != queued.itemID
 }
 
 func (s *actorState) promoteGapless() bool {

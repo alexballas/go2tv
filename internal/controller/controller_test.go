@@ -221,9 +221,12 @@ func (t *fakeTransport) Position(context.Context) (playback.Position, error) {
 	return playback.Position{}, nil
 }
 func (t *fakeTransport) SetNext(_ context.Context, request playback.LoadRequest) error {
-	t.next = request
 	t.log.add("next:" + request.Metadata.Title)
-	return t.nextErr
+	if t.nextErr != nil {
+		return t.nextErr
+	}
+	t.next = request
+	return nil
 }
 func (t *fakeTransport) NextURI(context.Context) (string, error) { return "", nil }
 func (t *fakeTransport) ClearNext(context.Context) error {
