@@ -1269,6 +1269,13 @@ func startChromecastScreencast(screen *FyneScreen, device devType) (string, stri
 		return "", "", nil, screencastStartError(err)
 	}
 
+	playlist, err := utils.WriteChromecastScreencastMaster(context.Background(), screen.ffmpegPath, session.Dir(), "playlist.m3u8")
+	if err != nil {
+		// Still plays on outputs as large as the capture.
+		_, _ = fmt.Fprintln(screen.Debug, err)
+		playlist = "playlist.m3u8"
+	}
+
 	screen.screencastMu.Lock()
 	screen.screencastSession = session
 	screen.screencastMu.Unlock()
@@ -1296,7 +1303,7 @@ func startChromecastScreencast(screen *FyneScreen, device devType) (string, stri
 	screen.mediaDuration = 0
 	screen.SetMediaType("application/vnd.apple.mpegurl")
 
-	return utils.ListenBaseURL(whereToListen) + "/live/playlist.m3u8", "application/vnd.apple.mpegurl", serverStoppedCTX, nil
+	return utils.ListenBaseURL(whereToListen) + "/live/" + playlist, "application/vnd.apple.mpegurl", serverStoppedCTX, nil
 }
 
 // dlnaScreencastPlayAction starts desktop mirroring on DLNA devices. It
