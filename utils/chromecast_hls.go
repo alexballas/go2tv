@@ -690,11 +690,12 @@ func (h *ChromecastHLS) master(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ChromecastHLS.master: %w", err)
 	}
+	video, _ := info.track("vide")
 	return masterPlaylist(hlsVariant{
 		uri:        hlsStreamName,
 		codecs:     info.codecs(),
 		bandwidth:  chromecastHLSBandwidth,
-		resolution: info.resolution(),
+		resolution: chromecastAdvertisedResolution(video.width, video.height),
 	}, nil), nil
 }
 
