@@ -2,8 +2,6 @@ package devices
 
 import (
 	"context"
-	"io"
-	"log"
 	"net"
 	"sync"
 	"time"
@@ -20,16 +18,13 @@ const (
 	mdnsPollIntervalSlow = 4 * time.Second
 	// Interface refresh cadence for add/remove changes
 	mdnsIfaceRefreshInterval = 20 * time.Second
-	// mdnsEntryBuffer holds one query's answers until it returns.
-	mdnsEntryBuffer = 256
 	// fallbackIface stands for the OS default interface (nil).
 	fallbackIface = -1
 )
 
 // mdnsBrowser polls one DNS-SD service on every active IPv4 multicast
 // interface (plus a fallback worker when none qualifies) and feeds answers to
-// upsert. The hashicorp client emits any complete entry it hears, so upsert
-// must filter by service itself.
+// upsert.
 type mdnsBrowser struct {
 	// label names the protocol in logs.
 	label   string
@@ -50,37 +45,24 @@ type mdnsBrowser struct {
 	warmupOnce sync.Once
 }
 
-func (b *mdnsBrowser) params(entries chan<- *mdns.ServiceEntry, iface *net.Interface, timeout time.Duration) *mdns.QueryParam {
-	params := mdns.DefaultParams(b.service)
-	params.Entries = entries
-	params.Timeout = timeout
-	params.DisableIPv6 = true
-	params.WantUnicastResponse = true
-	params.Logger = log.New(io.Discard, "", 0)
-	if iface != nil {
-		params.Interface = iface
-	}
-	return params
-}
-
 // warmup runs one query round on every interface and waits for it.
 func (b *mdnsBrowser) warmup(ctx context.Context, timeout time.Duration) {
 	interfaces := getActiveNetworkInterfaces()
 
-	// One channel per interface: fill resolves on the interface that answered.
+	// One result per interface: fill resolves on the interface that answered.
 	// As in startWorker, only completed queries count towards expiry.
 	type result struct {
-		entries   chan *mdns.ServiceEntry
+		entries   []*mdns.ServiceEntry
 		completed bool
 	}
-	queryIface := func(iface *net.Interface) result {
-		r := result{entries: make(chan *mdns.ServiceEntry, mdnsEntryBuffer)}
+	queryIface := func(iface *net.Interface) (r result) {
 		if ctx.Err() != nil {
 			return r
 		}
-		params := b.params(r.entries, iface, timeout)
 		withMulticastGuard(func() {
-			r.completed = mdns.Query(params) == nil && linkUp(iface)
+			var err error
+			r.entries, err = queryMDNS(b.service, iface, timeout)
+			r.completed = err == nil && linkUp(iface)
 		})
 		return r
 	}
@@ -136,18 +118,12 @@ type mdnsAnswer struct {
 	entry *mdns.ServiceEntry
 }
 
-// collectAnswers appends the entries of a finished query. The hashicorp
-// client keeps writing to an entry after sending it while the query runs, so
-// entries are read only once their query has returned.
-func collectAnswers(dst []mdnsAnswer, entries <-chan *mdns.ServiceEntry, iface *net.Interface) []mdnsAnswer {
-	for {
-		select {
-		case entry := <-entries:
-			dst = append(dst, mdnsAnswer{iface: iface, entry: entry})
-		default:
-			return dst
-		}
+// collectAnswers appends the entries heard on iface.
+func collectAnswers(dst []mdnsAnswer, entries []*mdns.ServiceEntry, iface *net.Interface) []mdnsAnswer {
+	for _, entry := range entries {
+		dst = append(dst, mdnsAnswer{iface: iface, entry: entry})
 	}
+	return dst
 }
 
 // add fills the answers in parallel, as a fill may wait on a query, then
@@ -174,7 +150,6 @@ func (b *mdnsBrowser) pollInterval() time.Duration {
 
 // startWorker polls on iface (nil: OS default) until the returned cancel.
 func (b *mdnsBrowser) startWorker(parent context.Context, iface *net.Interface) context.CancelFunc {
-	entriesCh := make(chan *mdns.ServiceEntry, mdnsEntryBuffer)
 	workerCtx, cancel := context.WithCancel(parent)
 
 	go func() {
@@ -188,12 +163,12 @@ func (b *mdnsBrowser) startWorker(parent context.Context, iface *net.Interface) 
 			case <-pollTimer.C:
 			}
 
-			params := b.params(entriesCh, iface, mdnsQueryTimeout)
+			var entries []*mdns.ServiceEntry
 			var queryErr error
 			withMulticastGuard(func() {
-				queryErr = mdns.Query(params)
+				entries, queryErr = queryMDNS(b.service, iface, mdnsQueryTimeout)
 			})
-			b.add(collectAnswers(nil, entriesCh, iface))
+			b.add(collectAnswers(nil, entries, iface))
 			// A failing interface must not age the cache: only completed
 			// queries count towards expiry.
 			if queryErr == nil && linkUp(iface) {

@@ -152,6 +152,7 @@ var chromecastBrowser = &mdnsBrowser{
 	label:       "Chromecast",
 	service:     "_googlecast._tcp",
 	upsert:      func(_ int, entry *mdns.ServiceEntry) { upsertChromecastFromMDNSEntry(entry) },
+	fill:        fillMDNSv4,
 	finishRound: func(int) { finishChromecastRound() },
 	notify:      func() { feed.notifyChromecastScan() },
 	count:       chromecastCount,
