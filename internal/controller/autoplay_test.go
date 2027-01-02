@@ -499,6 +499,114 @@ func TestGaplessBackOnRestagesNext(t *testing.T) {
 	awaitSnapshotState(t, c, func(Snapshot) bool { return count(log.snapshot(), "next:b.mp4") == 2 })
 }
 
+// A renderer that refuses to clear its staged next may play it anyway. Playback
+// must follow the current settings, not the leftover item.
+func TestDLNAGaplessRejectsUnwantedNextAfterFailedClear(t *testing.T) {
+	stopped := func(s Snapshot) bool {
+		return !s.HasSession && s.PlaybackState == PlaybackStateStopped && s.TerminalReason == playback.TerminalFinished
+	}
+	promoted := func(s Snapshot) bool {
+		return s.HasSession && s.PlaybackState == PlaybackStatePlaying && s.Queue[1].IsActive
+	}
+	tt := []struct {
+		name   string
+		change func(c *Controller, nextID string) Result
+		want   func(Snapshot) bool
+		stops  int
+		loads  int
+	}{
+		{"autoplay off stops", func(c *Controller, _ string) Result {
+			return c.SetPolicy(context.Background(), PolicyRequest{Policy: Policy{ImageDurationSeconds: 10}})
+		}, stopped, 1, 1},
+		{"removed next stops", func(c *Controller, nextID string) Result {
+			return c.RemoveQueueItem(context.Background(), Mutation{}, nextID)
+		}, stopped, 1, 1},
+		{"replaced next plays the new one", func(c *Controller, nextID string) Result {
+			added := c.AddQueueItem(context.Background(), QueueAddRequest{Media: testMedia("c.mp3", mediamodel.MediaKindAudio)})
+			if !added.OK() {
+				return added.Result
+			}
+			return c.RemoveQueueItem(context.Background(), Mutation{}, nextID)
+		}, func(s Snapshot) bool {
+			return s.HasSession && s.PlaybackState == PlaybackStatePlaying && s.ActiveMediaName == "c.mp3"
+		}, 1, 2},
+		{"gapless off keeps wanted next", func(c *Controller, _ string) Result {
+			return c.SetPolicy(context.Background(), PolicyRequest{Policy: Policy{AutoPlayNext: true, ImageDurationSeconds: 10}})
+		}, promoted, 0, 1},
+		{"autoplay back on keeps next", func(c *Controller, _ string) Result {
+			if result := c.SetPolicy(context.Background(), PolicyRequest{Policy: Policy{ImageDurationSeconds: 10}}); !result.OK() {
+				return result
+			}
+			return c.SetPolicy(context.Background(), PolicyRequest{Policy: Policy{AutoPlayNext: true, GaplessEnabled: true, ImageDurationSeconds: 10}})
+		}, promoted, 0, 1},
+		{"loop repeats current", func(c *Controller, _ string) Result {
+			return c.SetPolicy(context.Background(), PolicyRequest{Policy: Policy{LoopSelected: true, ImageDurationSeconds: 10}})
+		}, func(s Snapshot) bool {
+			return s.HasSession && s.PlaybackState == PlaybackStatePlaying && s.Queue[0].IsActive
+		}, 1, 2},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			device := playback.Device{ID: "renderer", Protocol: "DLNA"}
+			c, log, factory := newTestController(device)
+			defer c.Close()
+			awaitDevices(t, c, 1)
+			c.SelectDevice(context.Background(), Mutation{}, device.ID)
+			addTestQueue(t, c,
+				testMedia("a.mp3", mediamodel.MediaKindAudio),
+				testMedia("b.mp3", mediamodel.MediaKindAudio),
+			)
+			queued, _ := c.Snapshot(context.Background())
+			policy := Policy{AutoPlayNext: true, GaplessEnabled: true, ImageDurationSeconds: 10}
+			if result := c.SetPolicy(context.Background(), PolicyRequest{Policy: policy}); !result.OK() {
+				t.Fatal(result)
+			}
+			if result := c.Play(context.Background(), PlayRequest{QueueItemID: queued.Queue[0].ID}); !result.OK() {
+				t.Fatal(result)
+			}
+			playing, _ := c.Snapshot(context.Background())
+			factory.mu.Lock()
+			transport := factory.opened[0]
+			factory.mu.Unlock()
+			transport.nextErr = errors.New("UPnP error 501")
+			transport.clearErr = transport.nextErr
+			if result := tc.change(c, queued.Queue[1].ID); !result.OK() {
+				t.Fatal(result)
+			}
+			awaitGaplessSettled(t, c)
+			if !slices.Contains(log.snapshot(), "next:clear") {
+				t.Fatalf("staged next not cleared: %v", log.snapshot())
+			}
+			// The renderer kept b.mp3 and starts it at the end of a.mp3.
+			handleControllerMonitor(t, c, playback.MonitorEvent{
+				Generation: playing.Generation, State: PlaybackStatePlaying,
+				GaplessPromoted: true, GaplessURI: transport.next.MediaURL,
+			})
+			awaitAutoplaySnapshot(t, c, tc.want)
+			events := log.snapshot()
+			if count(events, "stop:renderer") != tc.stops || count(events, "load:renderer") != tc.loads {
+				t.Fatalf("renderer calls = %v, want %d stops and %d loads", events, tc.stops, tc.loads)
+			}
+		})
+	}
+}
+
+// awaitGaplessSettled waits for the running update of the staged next item.
+func awaitGaplessSettled(t *testing.T, c *Controller) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		var settled bool
+		if _, err := c.callActor(context.Background(), nil, func(s *actorState) {
+			settled = s.active != nil && !s.active.gaplessQueueing
+		}); err == nil && settled {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("gapless update did not settle")
+}
+
 func TestAutoplayTransitionAnchorsActiveQueueID(t *testing.T) {
 	for _, protocol := range []string{"DLNA", "Chromecast"} {
 		t.Run(protocol, func(t *testing.T) {
