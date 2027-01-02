@@ -572,8 +572,8 @@ type airplaySeekTarget struct {
 }
 
 // airplaySeekPlan routes a seek to source second sec and returns the
-// receiver position for a native seek. Growing HLS seeks natively only
-// within what is produced; elsewhere it restarts from the target.
+// receiver position for a native seek. The receiver can still have a
+// short playlist after FFmpeg finishes. Session.Seek clamps to that range.
 func airplaySeekPlan(t airplaySeekTarget, sec int) (airplaySeekRoute, int) {
 	if t.Live || !t.Seekable {
 		return airplaySeekRefused, 0
@@ -585,7 +585,7 @@ func airplaySeekPlan(t airplaySeekTarget, sec int) (airplaySeekRoute, int) {
 	switch {
 	case rel < 0:
 		return airplaySeekRestart, 0
-	case t.Complete, rel <= t.SeekableEnd:
+	case rel <= t.SeekableEnd, t.Complete && t.SeekableEnd == 0:
 		return airplaySeekNative, int(math.Round(rel))
 	}
 	return airplaySeekRestart, 0
@@ -612,7 +612,7 @@ func airplaySeek(screen *FyneScreen, sec int, epoch uint64) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), airplayControlTimeout)
 	defer cancel()
-	if target.Form == airplaymedia.FormHLS && !target.Complete {
+	if target.Form == airplaymedia.FormHLS && target.Seekable && !target.Live {
 		if st, err := client.GetStatus(ctx); err == nil {
 			target.SeekableEnd = st.SeekableEnd
 		}
@@ -635,7 +635,7 @@ func airplaySeek(screen *FyneScreen, sec int, epoch uint64) error {
 }
 
 // airplayRestartAt re-prepares the playing item from source second sec on
-// the same client (beyond what the HLS job produced).
+// the same client when the receiver cannot seek there.
 func airplayRestartAt(screen *FyneScreen, client *airplaycast.Client, sec int, epoch uint64) error {
 	rt := airplayRT(screen)
 	rt.mu.Lock()
